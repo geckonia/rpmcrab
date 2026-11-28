@@ -483,6 +483,66 @@ fn glob_toml(dir: &Path, star_glob: bool, sort: bool) -> Vec<PathBuf> {
     found
 }
 
+/// What loading the configuration can fail with. The loader returns
+/// this instead of terminating the process: core has no exit-code
+/// policy (`docs/DESIGN.md` §7.1), and the binary maps each variant
+/// to its exit code. The rendering of [`Read`](ConfigError::Read) and
+/// [`Parse`](ConfigError::Parse) is the frozen stderr line (the
+/// `(none): E:` prefix is added by the binary);
+/// [`Invalid`](ConfigError::Invalid) carries the raw merge/finalize
+/// diagnostic, as before.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// A config file could not be read. The binary maps this to
+    /// exit 1, as rpmlint does.
+    Read {
+        /// The file's display path, as recorded in `conf_files`.
+        display: String,
+        /// The read failure.
+        source: std::io::Error,
+    },
+    /// A config file is not valid TOML. The binary maps this to
+    /// exit 4, as rpmlint does.
+    Parse {
+        /// The file's display path, as recorded in `conf_files`.
+        display: String,
+        /// The parse failure, boxed: the unboxed error would push
+        /// the `(ConfigError, Vec<String>)` error over clippy's
+        /// `result_large_err` threshold.
+        source: Box<toml::de::Error>,
+    },
+    /// A layer's values cannot be merged into the accumulated table
+    /// ([`merge_into`]) or the merged table is rejected by
+    /// [`Config::finalize`]: the diagnostic, as before.
+    Invalid(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::Read { display, source } => write!(
+                f,
+                "fatal error while reading configuration file {display}: {source}"
+            ),
+            ConfigError::Parse { display, source } => write!(
+                f,
+                "fatal error while parsing configuration file {display}: {source}"
+            ),
+            ConfigError::Invalid(diagnostic) => write!(f, "{diagnostic}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConfigError::Read { source, .. } => Some(source),
+            ConfigError::Parse { source, .. } => Some(source.as_ref()),
+            ConfigError::Invalid(_) => None,
+        }
+    }
+}
+
 /// Load only the bundled defaults, skipping XDG autoloading and the
 /// environment gates. For tests that must pin the shipped default values
 /// without depending on the ambient environment.
@@ -505,12 +565,13 @@ pub fn load_bundled() -> Config {
 /// Returns a diagnostic when a layer's values cannot be merged into the
 /// accumulated table ([`merge_into`]) or the merged table is rejected by
 /// [`Config::finalize`]; the caller renders it as a fatal configuration
-/// error. An unreadable file exits 1 and an unparsable TOML file exits 4 at
-/// the read site instead, as rpmlint does.
+/// error. An unreadable file and an unparsable TOML file are errors too —
+/// the binary maps them to exits 1 and 4, as rpmlint does — and the loader
+/// never terminates the process itself.
 pub fn load(extra: &[PathBuf]) -> Result<Config, String> {
     let (result, warnings) = match load_with_warnings(extra) {
         Ok((cfg, warnings)) => (Ok(cfg), warnings),
-        Err((e, warnings)) => (Err(e), warnings),
+        Err((e, warnings)) => (Err(e.to_string()), warnings),
     };
     for warning in &warnings {
         eprintln!("{warning}");
@@ -530,7 +591,7 @@ pub fn load(extra: &[PathBuf]) -> Result<Config, String> {
 /// deferred printing can still show them ahead of the fatal error.
 pub fn load_with_warnings(
     extra: &[PathBuf],
-) -> Result<(Config, Vec<String>), (String, Vec<String>)> {
+) -> Result<(Config, Vec<String>), (ConfigError, Vec<String>)> {
     let autoload = std::env::var("PYTEST_XDIST_TESTRUNUID").is_err()
         && std::env::var("CONFIG_DISABLE_AUTOLOADING").is_err();
     let mut cfg = load_inner(extra, &xdg_config_dirs(), autoload)?;
@@ -580,7 +641,7 @@ fn load_inner(
     extra: &[PathBuf],
     xdg_dirs: &[PathBuf],
     autoload: bool,
-) -> Result<Config, (String, Vec<String>)> {
+) -> Result<Config, (ConfigError, Vec<String>)> {
     // (is_defaults, display_path, source).
     let mut entries: Vec<(bool, String, Layer)> =
         vec![(true, "<builtin>".to_string(), Layer::Bundled)];
@@ -694,18 +755,28 @@ fn load_inner(
                 // Python's `open(cf, 'rb')` raises on an unreadable file
                 // (traceback, exit 1); a build gate must not fail open.
                 Err(e) => {
-                    eprintln!(
-                        "(none): E: fatal error while reading configuration file {display}: {e}"
-                    );
-                    std::process::exit(1);
+                    let warnings = cfg.take_load_warnings();
+                    return Err((
+                        ConfigError::Read {
+                            display: display.clone(),
+                            source: e,
+                        },
+                        warnings,
+                    ));
                 }
             },
         };
         let parsed: toml::Table = match toml::from_str(&text) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("(none): E: fatal error while parsing configuration file {display}: {e}");
-                std::process::exit(4);
+                let warnings = cfg.take_load_warnings();
+                return Err((
+                    ConfigError::Parse {
+                        display: display.clone(),
+                        source: Box::new(e),
+                    },
+                    warnings,
+                ));
             }
         };
         // _is_override_config checks the file NAME, not the full path.
@@ -717,7 +788,7 @@ fn load_inner(
         if let Err(e) = merge_into(&mut cfg.configuration, &parsed, is_override) {
             let warnings = cfg.take_load_warnings();
             return Err((
-                format!("{e} (while merging configuration file {display})"),
+                ConfigError::Invalid(format!("{e} (while merging configuration file {display})")),
                 warnings,
             ));
         }
@@ -726,7 +797,7 @@ fn load_inner(
 
     if let Err(e) = cfg.finalize() {
         let warnings = cfg.take_load_warnings();
-        return Err((e, warnings));
+        return Err((ConfigError::Invalid(e), warnings));
     }
     Ok(cfg)
 }
@@ -1416,6 +1487,10 @@ mod tests {
         std::fs::create_dir_all(&rpmlint_dir).unwrap();
         std::fs::write(rpmlint_dir.join("bad.toml"), "Checks = 42\n").unwrap();
         let (err, _warnings) = load_inner(&[], &[tmp.path().join("xdg")], true).unwrap_err();
+        let err = match err {
+            ConfigError::Invalid(err) => err,
+            other => panic!("merge failure must be Invalid, got {other:?}"),
+        };
         assert!(err.contains("'Checks'"), "error names the key: {err}");
         assert!(
             err.contains("an integer (42)"),
@@ -1439,6 +1514,10 @@ mod tests {
         )
         .unwrap();
         let (err, warnings) = load_inner(&[cfg_path], &[], false).unwrap_err();
+        let err = match err {
+            ConfigError::Invalid(err) => err,
+            other => panic!("finalize failure must be Invalid, got {other:?}"),
+        };
         assert!(
             err.contains("'SeverityOverrides' must be a table"),
             "error names the fatal key: {err}"
@@ -1448,6 +1527,31 @@ mod tests {
             warnings[0].contains("'BadnessThreshold' has no effect"),
             "the collected warning travels with the error: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn load_inner_returns_parse_error_instead_of_exiting() {
+        // Issue #1624: an unparsable TOML file used to terminate the
+        // process from inside the loader (`std::process::exit(4)`),
+        // which would kill the test harness. It returns a typed error
+        // now, and the binary maps it to exit 4.
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("bad.toml");
+        std::fs::write(&cfg_path, "x = [\n").unwrap();
+        let (err, warnings) = load_inner(&[cfg_path], &[], false).unwrap_err();
+        let (display, source) = match err {
+            ConfigError::Parse { display, source } => (display, source),
+            other => panic!("unparsable TOML must be Parse, got {other:?}"),
+        };
+        assert!(
+            display.contains("bad.toml"),
+            "error names the file: {display}"
+        );
+        assert!(
+            source.to_string().contains("unclosed array"),
+            "error carries the TOML failure: {source}"
+        );
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
     }
 
     #[test]
