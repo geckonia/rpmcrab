@@ -28,6 +28,10 @@ Clean run, or warnings and infos only. Errors also exit 0 when
 \fB\-P\fR/\fB\-\-permissive\fR was passed. Bare invocation,
 \fB\-\-help\fR, \fB\-p\fR and \fB\-e\fR exit 0 as well.
 .TP
+\fB1\fR
+Fatal setup error: unreadable config, invalid config contents, invalid
+filter or skip pattern, rpmdb open failure, JSON hand-back failure.
+.TP
 \fB2\fR
 Nonexistent positional path or \fB\-c\fR path, or an existing
 rpmlintrc file that fails to load.
@@ -36,7 +40,7 @@ rpmlintrc file that fails to load.
 A package could not be read (reported; the run continues with the rest).
 .TP
 \fB4\fR
-Unparsable TOML configuration.
+Config file is not valid TOML.
 .TP
 \fB64\fR
 An error was found (and \fB\-P\fR/\fB\-\-permissive\fR was not passed).

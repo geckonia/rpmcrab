@@ -303,7 +303,8 @@ draws a warning on stderr and the key is ignored.
 | Any error printed, `-P/--permissive` passed | 0 |
 | Internal crash reading a package | 3 (fatal-continue: reported, run continues, `rpmlint#1595`) |
 | Nonexistent positional or `-c` path | 2 |
-| Unparsable TOML config | 4 |
+| Fatal setup error: unreadable config, invalid config contents, invalid `Filters` or `SkipPackagePatterns`, rpmdb open failure, JSON hand-back failure | 1 |
+| Config file is not valid TOML | 4 |
 | Bare invocation / `--help` | 0 (prints help) |
 | `-p` / `-e` | 0 |
 | SIGINT | 130 |
@@ -907,7 +908,7 @@ entirely, so no finding keeps or renders a badness value —
 `invalid-license` carries no badness of 100000 and text output renders
 no `(Badness: N)` (§4.1); `[Scoring]` survives only as a
 promotion-only override (§4.9). The exit-code model was revised with
-it (§4.6): exits 65 and 66 are gone, the set is `0/2/3/4/64/130`, and
+it (§4.6): exits 65 and 66 are gone, the set is `0/1/2/3/4/64/130`, and
 any printed error fails the run by default.
 
 **0.4.0** carries the post-calibration divergence wave: several findings
