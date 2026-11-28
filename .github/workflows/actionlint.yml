@@ -41,3 +41,5 @@ jobs:
       - name: shellcheck
         # Unquoted glob: an emptied scripts/ must fail, not pass vacuously.
         run: shellcheck scripts/*.sh
+      - name: dev-env script tests
+        run: python3 scripts/test_dev_env.py
