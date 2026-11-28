@@ -93,7 +93,8 @@ jobs:
           workspaces: . -> target
       # Homebrew's rpm formula provides librpm and the headers.
       # librpm-sys links bare -lrpm/-lrpmio and bindgen needs the headers, so
-      # export the locations for the cargo steps below.
+      # the test step below derives both locations from pkg-config with the
+      # same script contributors use locally (scripts/dev-env.sh).
       # HOMEBREW_NO_AUTO_UPDATE=1 skips Homebrew's auto-update on every
       # install, which is pure overhead on a fresh runner.
       - name: Install RPM via Homebrew
@@ -108,13 +109,13 @@ jobs:
           # `[tools].present` in tests/parity/cases/*/meta.toml is recorded
           # at capture time (scripts/capture-parity.sh) for provenance;
           # nothing reads it yet and no parity runner gates on it.
-          echo "LIBRARY_PATH=$(brew --prefix rpm)/lib" >> "$GITHUB_ENV"
-          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$(brew --prefix rpm)/include -I$(brew --prefix popt)/include" >> "$GITHUB_ENV"
       # Spellcheck tests need real hunspell dictionaries; the spellchecker
       # looks in /opt/homebrew/share/hunspell on Apple Silicon Macs.
       - name: Install hunspell dictionaries
         run: sudo bash scripts/install-hunspell-dicts.sh /opt/homebrew/share/hunspell
-      - run: cargo test --workspace --all-targets --locked
+      - run: |
+          eval "$(bash scripts/dev-env.sh)"
+          cargo test --workspace --all-targets --locked
 
   # Devel (beta) compiler, non-failing: an early-warning leg for upcoming
   # toolchain breaks. rust-toolchain.toml outranks the dtolnay default, so the
