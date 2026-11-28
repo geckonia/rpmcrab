@@ -40,11 +40,20 @@ reserved for an utter breaking change (see `docs/DESIGN.md` §9).
 ## Building
 
 Requires a stable Rust toolchain (see `rust-toolchain.toml`), plus the RPM
-development headers (`rpm-devel` on openSUSE, `librpm-dev` on Debian/Ubuntu
-— `pkg-config` must find `rpm.pc`). The default build enables librpm's
-`build` feature for spec parsing, whose bindgen step also needs `popt.h`:
-add `popt-devel` (openSUSE) / `libpopt-dev` (Debian/Ubuntu); on
-Debian/Ubuntu `librpm-dev` already pulls popt in.
+development headers (`rpm-devel` on openSUSE, `librpm-dev` on Debian/Ubuntu).
+The headers and libraries must be on the default compiler and linker search
+paths (they are, for distro `-devel`/`-dev` packages); a non-default prefix
+needs the paths exported first. The default build
+enables librpm's `build` feature for spec parsing, whose bindgen step also
+needs `popt.h`: add `popt-devel` (openSUSE) / `libpopt-dev`
+(Debian/Ubuntu); on Debian/Ubuntu `librpm-dev` already pulls popt in.
+
+On macOS, `brew install rpm popt`, then derive the build paths from
+pkg-config first (the exports live only in the current shell):
+
+```sh
+eval "$(bash scripts/dev-env.sh)"
+```
 
 ```sh
 cargo build --workspace --locked

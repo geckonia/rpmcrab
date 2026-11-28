@@ -53,8 +53,8 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       # librpm-sys generates bindings with bindgen, so the compile check
-      # below needs the RPM development headers (pkg-config `rpm.pc`)
-      # installed first -- the same apt block as ci.yml. The
+      # below needs the RPM development headers on the default search
+      # paths, installed first -- the same apt block as ci.yml. The
       # cache-apt-pkgs-action key is md5(packages + version + repos
       # [+arch iff non-x86_64]) - no distro dimension. Fold the runner OS
       # release into `version` so a floating `ubuntu-latest` image

@@ -76,10 +76,12 @@ comparison (`version::{vercmp, Version}`), and dependency info
 itself a thin wrapper over librpm via rpm-python.
 
 **Costs, all accepted.** `librpm-sys` generates bindings with bindgen, so the
-build requires the RPM development headers (`rpm-devel` / `librpm-dev`, plus
-`rpm.pc`) on every host and CI runner; the binary links `librpm`/`librpmio` at
-runtime (present on any RPM distro); and on macOS the Homebrew `rpm` formula
-provides librpm, so the `rust-macos` CI leg builds and tests natively there.
+build requires the RPM development headers (`rpm-devel` / `librpm-dev`) on the
+default search paths of every host and CI runner; a non-default prefix needs
+the paths exported first (see `scripts/dev-env.sh`). The binary links
+`librpm`/`librpmio` at runtime (present on any RPM distro); and on macOS the
+Homebrew `rpm` formula provides librpm, so the `rust-macos` CI leg builds and
+tests natively there.
 `unsafe_code = "forbid"` still holds in `rpmcrab-core`: only the safe
 binding API is used, and `unsafe` stays inside the `librpm`/`librpm-sys`
 crates.

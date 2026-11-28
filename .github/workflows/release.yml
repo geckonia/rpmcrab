@@ -74,7 +74,7 @@ jobs:
       # A floating ubuntu-latest changes it without warning.
       matrix:
         include:
-          # librpm is Linux-only; there is no macOS build.
+          # No macOS release artifact is published.
           - { os: ubuntu-26.04, target: x86_64-unknown-linux-gnu }
           # Native arm64 runner: no cross toolchain to maintain.
           - { os: ubuntu-26.04-arm, target: aarch64-unknown-linux-gnu }
