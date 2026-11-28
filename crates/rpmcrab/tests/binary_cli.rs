@@ -624,18 +624,44 @@ fn sorted_lines(s: &str) -> Vec<&str> {
 /// compared exactly, so the section cannot be silently dropped.
 #[test]
 fn parallel_output_matches_sequential() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/parity/cases/llvm21-gold/input/llvm21-gold-21.1.8-9.2.aarch64.rpm");
-    let dir = tempfile::tempdir().unwrap();
-    // Distinct file names defeat duplicate-argument collapsing, so each copy
-    // is its own task; identical content means the findings share sort keys,
-    // which is exactly what a reassembly defect would reorder.
-    let args: Vec<String> = (0..4)
-        .map(|i| {
-            let dst = dir.path().join(format!("pkg{i}.rpm"));
-            std::fs::copy(&src, &dst).unwrap();
-            dst.to_str().unwrap().to_string()
-        })
+    // A mixed set of different packages that interact across packages
+    // (#1627): the old test ran -j1 vs -j4 over four byte-identical
+    // copies of one package, which never exercises the cross-package
+    // (`export_state`/`after_checks`) checks — and the shared-channel
+    // scheduling means even a good set might not split in a way that
+    // exposes a leaking check. The fixed-partition unit tests pin the
+    // splits; this test pins the end-to-end runs over the same shapes.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity");
+    let fixtures = [
+        "pkg/inputs/cmakeprobe-1.0-1.src.rpm",
+        "pkg/inputs/cmakeprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/cmakeprobe-devel-1.0-1.noarch.rpm",
+        "pkg/inputs/pkgconfigprobe-1.0-1.src.rpm",
+        "pkg/inputs/pkgconfigprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/pkgconfigprobe-devel-1.0-1.noarch.rpm",
+        "pkg/inputs/menuprobe-1.0-1.src.rpm",
+        "pkg/inputs/menuprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/menuprobe-app-1.0-1.noarch.rpm",
+        "pkg/inputs/libdepprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/libdepprobe-devel-1.0-1.noarch.rpm",
+        "pkg/inputs/dangling-session-main-1.0-1.noarch.rpm",
+        "pkg/inputs/dangling-session-lang-1.0-1.noarch.rpm",
+        "pkg/inputs/tags-emission-pins-obsolete-1.0-1.noarch.rpm",
+        "pkg/inputs/libslpprobe1-1.0-1.noarch.rpm",
+        "pkg/inputs/libslpprobe-devel-1.0-1.noarch.rpm",
+        "pkg/inputs/libslpprobe1-devel-1.0-1.noarch.rpm",
+        "pkg/inputs/sourceprobe-1.0-1.src.rpm",
+        "pkg/inputs/sourceprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/sourceprobe-false-1.0-1.noarch.rpm",
+        "pkg/inputs/python3-pyprobe-consumer-1.0-1.noarch.rpm",
+        "pkg/inputs/python3-bar-1.0-1.noarch.rpm",
+        "pkg/inputs/spellprobe-1.0-1.noarch.rpm",
+        "pkg/inputs/spellprobe-bin-1.0-1.noarch.rpm",
+        "cases/llvm21-gold/input/llvm21-gold-21.1.8-9.2.aarch64.rpm",
+    ];
+    let args: Vec<String> = fixtures
+        .iter()
+        .map(|rel| root.join(rel).to_str().unwrap().to_string())
         .collect();
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let seq_args: Vec<&str> = std::iter::once("-j1").chain(refs.iter().copied()).collect();
@@ -739,7 +765,7 @@ fn parallel_output_matches_sequential() {
     let seq_out = normalized(&seq);
     let par_out = normalized(&par);
     assert!(
-        seq_out.contains("4 packages and 0 specfiles checked"),
+        seq_out.contains("25 packages and 0 specfiles checked"),
         "footer counts missing from sequential output"
     );
     assert_eq!(seq_out, par_out, "stdout differs");

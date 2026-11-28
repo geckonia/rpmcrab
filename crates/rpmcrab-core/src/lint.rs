@@ -140,7 +140,35 @@ impl Lint {
         if tasks.is_empty() {
             return;
         }
-        for result in worker::run_tasks(tasks, jobs, &self.config, make_checks, self.color) {
+        let results = worker::run_tasks(tasks, jobs, &self.config, make_checks, self.color);
+        self.finish_batch(results, run_after_checks);
+    }
+
+    /// `check_batch` with an explicit worker partition (`#1627`):
+    /// each partition's tasks run on their own worker, in order, and
+    /// the results replay through the same `replay` + `after_checks`
+    /// path in task-index order. Test support only.
+    #[cfg(test)]
+    pub(crate) fn check_batch_partitioned(
+        &mut self,
+        tasks: Vec<worker::Task>,
+        partitions: &[Vec<usize>],
+        make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
+        run_after_checks: bool,
+    ) {
+        if tasks.is_empty() {
+            return;
+        }
+        let results =
+            worker::run_tasks_partitioned(tasks, partitions, &self.config, make_checks, self.color);
+        self.finish_batch(results, run_after_checks);
+    }
+
+    /// Replay a batch's results in task order, then `after_checks`
+    /// when asked, then drop the merged cross-package state so batches
+    /// stay independent.
+    fn finish_batch(&mut self, results: Vec<TaskResult>, run_after_checks: bool) {
+        for result in results {
             self.replay(result);
         }
         if run_after_checks {

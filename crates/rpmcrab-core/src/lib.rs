@@ -33,5 +33,8 @@ pub mod term;
 pub mod tools;
 pub mod worker;
 
+#[cfg(test)]
+mod partition_invariance;
+
 /// The crate version, used for the program's version line.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
