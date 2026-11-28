@@ -22,12 +22,9 @@ jobs:
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
-          # The project is GPL-2.0-or-later; deny licences that cannot be linked
-          # into it. The allow-list in deny.toml is the compile-time floor; this
-          # guards the PR-time graph.
-          deny-licenses: GPL-3.0-only, AGPL-3.0-only, AGPL-3.0-or-later, LGPL-3.0-only, SSPL-1.0, CC-BY-NC-4.0, CC-BY-NC-SA-4.0
-          # Path dep shares this repo's license; its bump trips the or-later match on the GPL-3.0-only entry.
-          # sequoia-openpgp and buffered-reader are LGPL-2.0-or-later, which links
-          # into this GPL-2.0-or-later project (deny.toml allows it); their
-          # or-later expression trips the matcher on the LGPL-3.0-only entry.
-          allow-dependencies-licenses: 'pkg:cargo/rpmcrab-core, pkg:cargo/sequoia-openpgp, pkg:cargo/buffered-reader'
+          # The project is GPL-2.0-or-later; the action only allows licences
+          # in this list. The list mirrors the allow-list in deny.toml, the
+          # compile-time floor; this guards the PR-time graph. `deny-licenses`
+          # is deprecated for possible removal in the action's next major
+          # release, so the guard is an allow list, not a deny list.
+          allow-licenses: GPL-2.0-or-later, LGPL-2.0-or-later, LGPL-2.1-only, LGPL-2.1-or-later, MIT, MIT-0, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, BSL-1.0, bzip2-1.0.6, ISC, Unicode-3.0, Unicode-DFS-2016, Zlib, MPL-2.0, CC0-1.0, 0BSD
