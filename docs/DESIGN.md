@@ -401,15 +401,18 @@ requires it.
 **`--errors-only`** (upstream rpmlint#134) skips warning-only checks entirely,
 for post-build runs that only care about errors. CLI-only
 (the filter lives in check loading, `check::load_with`). The filter is a
-**static pre-scoring bound** on each check's declared `max_severity`
-(`BashismsCheck`, `ConfigFilesCheck`, `FHSCheck`, `SourceCheck`,
-`SystemdInstallCheck`, `TmpFilesCheck` — every
-`add_info` call site audited): runtime promotions a finding may receive at emit
-time (`Scoring>0`, severity overrides) are invisible at load time, so a finding
-that promotion would have raised to E on a skipped check never runs
-(recorded in the parity ledger). `--strict` promotes every finding to E at emit
-time, so under `--strict` the effective maximum of every check is Error and the
-filter is disabled — combining `--strict --errors-only` runs everything.
+**static pre-scoring bound** on each check's declared `max_severity`,
+verified against the emitted levels the severity inventory derives
+(`crates/rpmcrab-core/tests/severity_inventory.rs`): a warning-only check
+is kept when a runtime promotion (`Scoring>0`, severity overrides) raises
+one of its tags to Error, decided through the generated check→tags table
+(`crates/rpmcrab-core/src/check_tags_generated.rs`); a check with an
+unresolvable emission site is kept whenever any promotion is configured.
+With no promotion configured, such a check is still skipped: an
+unresolvable site could emit E, but the filter cannot see it.
+`--strict` promotes every finding to E at emit time, so under `--strict`
+the effective maximum of every check is Error and the filter is disabled —
+combining `--strict --errors-only` runs everything.
 The header still reports the configured check count (§4.5). The
 `unused-rpmlintrc-filter` audit only sees findings that ran: a pattern naming a
 skipped check's finding reports as unused. Selecting only warning-only checks

@@ -40,6 +40,17 @@
 //!
 //! Regenerate the snapshot after an intentional change:
 //!     UPDATE_SEVERITY_INVENTORY=1 cargo test -p rpmcrab-core --test severity_inventory
+//!
+//! Attribution: emissions are also attributed to their check, by source
+//! file (`checks/<module>.rs` → the `*Check` struct it defines, verified
+//! against the registry in `check::build`). The snapshot's
+//! `[check-max-level]` section records each check's maximum emitted level,
+//! and `check_max_severity_matches_inventory` asserts the declared
+//! `max_severity()` equals that maximum for fully resolvable checks, and
+//! is at least that maximum for checks with unresolvable sites. The same
+//! derivation renders the generated `src/check_tags_generated.rs` table
+//! the `--errors-only` selection reads at runtime, so a promoted tag
+//! keeps its check.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -335,15 +346,34 @@ fn is_tag(s: &str) -> bool {
     s.len() >= 3 && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '%'))
 }
 
+/// Everything the static scan derives, shared by the snapshot render, the
+/// `max_severity` guard and the generated check→tags table.
+struct Derived {
+    /// tag -> levels, over every emission site under `src/`.
+    by_tag: BTreeMap<String, BTreeSet<char>>,
+    /// Unresolved call windows, `{file}: {snippet}`.
+    unresolved: BTreeSet<String>,
+    /// file name -> (tag -> levels), for attribution to checks.
+    by_file: BTreeMap<String, BTreeMap<String, BTreeSet<char>>>,
+    /// file name -> unresolved sites in that file.
+    unresolved_by_file: BTreeMap<String, BTreeSet<String>>,
+}
+
 /// tag -> set of level letters, from every statically literal emission
 /// site under `src/`, plus the set of call windows that yielded no tag
 /// (recorded in the snapshot instead of being dropped silently).
-fn emitted_levels(src_root: &PathBuf) -> (BTreeMap<String, BTreeSet<char>>, BTreeSet<String>) {
+/// Per-file attribution rides along for the `max_severity` guard and the
+/// generated check→tags table.
+fn emitted_levels(src_root: &PathBuf) -> Derived {
     let mut files = Vec::new();
     collect_rs(src_root, &mut files);
     files.sort();
-    let mut inventory: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
-    let mut unresolved: BTreeSet<String> = BTreeSet::new();
+    let mut derived = Derived {
+        by_tag: BTreeMap::new(),
+        unresolved: BTreeSet::new(),
+        by_file: BTreeMap::new(),
+        unresolved_by_file: BTreeMap::new(),
+    };
     for file in files {
         let text =
             std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("read {}", file.display()));
@@ -354,16 +384,34 @@ fn emitted_levels(src_root: &PathBuf) -> (BTreeMap<String, BTreeSet<char>>, BTre
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        extract_from_file(
-            &file_name,
-            &chars,
-            &clean,
-            &strings,
-            &mut inventory,
-            &mut unresolved,
-        );
+        extract_from_file(&file_name, &chars, &clean, &strings, &mut derived);
     }
-    (inventory, unresolved)
+    derived
+}
+
+/// The derivation, computed once per test-binary run: the scan is the slow
+/// part and the snapshot, the `max_severity` guard and the generated-module
+/// drift test all read it.
+fn derived() -> &'static Derived {
+    static DERIVED: std::sync::OnceLock<Derived> = std::sync::OnceLock::new();
+    DERIVED.get_or_init(|| emitted_levels(&core_root().join("src")))
+}
+
+/// Record one statically resolvable (level, tag) emission, by tag and by
+/// file, so the snapshot and the per-check attribution read the same scan.
+fn record_emission(derived: &mut Derived, file: &str, tag: &str, letter: char) {
+    derived
+        .by_tag
+        .entry(tag.to_string())
+        .or_default()
+        .insert(letter);
+    derived
+        .by_file
+        .entry(file.to_string())
+        .or_default()
+        .entry(tag.to_string())
+        .or_default()
+        .insert(letter);
 }
 
 fn collect_rs(dir: &PathBuf, out: &mut Vec<PathBuf>) {
@@ -595,8 +643,7 @@ fn extract_from_file(
     original: &[char],
     clean: &[char],
     strings: &[StrLit],
-    inventory: &mut BTreeMap<String, BTreeSet<char>>,
-    unresolved: &mut BTreeSet<String>,
+    derived: &mut Derived,
 ) {
     let spans = span_ends(strings);
     let tokens: Vec<Vec<char>> = CALL_TOKENS.iter().map(|t| t.chars().collect()).collect();
@@ -669,7 +716,7 @@ fn extract_from_file(
             for lit in literals {
                 let tag = tag_text(original, lit);
                 if is_tag(&tag) {
-                    inventory.entry(tag).or_default().insert(letter);
+                    record_emission(derived, file_name, &tag, letter);
                     produced = true;
                 }
             }
@@ -694,7 +741,7 @@ fn extract_from_file(
                 *kind,
                 level.map(|(_, l)| l),
             ) {
-                inventory.entry(tag).or_default().insert(letter);
+                record_emission(derived, file_name, &tag, letter);
                 produced = true;
             }
         }
@@ -707,7 +754,12 @@ fn extract_from_file(
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            unresolved.insert(format!("{file_name}: {snippet}"));
+            derived.unresolved.insert(format!("{file_name}: {snippet}"));
+            derived
+                .unresolved_by_file
+                .entry(file_name.to_string())
+                .or_default()
+                .insert(snippet);
         }
         i = pos + tok_len;
     }
@@ -843,13 +895,164 @@ fn coerce_scoring_value(file: &std::path::Path, lineno: usize, line: &str, value
 }
 
 // ---------------------------------------------------------------------------
+// Attribution to checks: which registry check owns each file's emissions.
+// ---------------------------------------------------------------------------
+
+/// A level letter as a [`Level`].
+fn level_of_letter(letter: char) -> rpmcrab_core::level::Level {
+    use rpmcrab_core::level::Level;
+    match letter {
+        'E' => Level::Error,
+        'W' => Level::Warning,
+        'I' => Level::Info,
+        _ => panic!("unknown level letter {letter}"),
+    }
+}
+
+/// Severity rank: the maximum emitted level is the highest rank.
+fn rank_of_level(level: rpmcrab_core::level::Level) -> u8 {
+    use rpmcrab_core::level::Level;
+    match level {
+        Level::Error => 3,
+        Level::Warning => 2,
+        Level::Info => 1,
+    }
+}
+
+/// Severity rank of a level letter.
+fn rank_of_letter(letter: char) -> u8 {
+    rank_of_level(level_of_letter(letter))
+}
+
+/// What the scan derives per registered check: the maximum emitted level
+/// over its files' statically resolvable sites, the tags it can emit, and
+/// whether any of its sites is unresolvable (its maximum is then a lower
+/// bound, not the exact maximum).
+struct CheckDerivation {
+    /// Every registered check name, sorted.
+    names: Vec<String>,
+    /// check -> maximum emitted level letter, over literal sites only.
+    max_level: BTreeMap<String, char>,
+    /// check -> tags it can emit.
+    tags: BTreeMap<String, BTreeSet<String>>,
+    /// Checks with at least one unresolvable site.
+    with_unresolved: BTreeSet<String>,
+}
+
+/// file name -> the `Check` struct it defines (`checks/<module>.rs` ->
+/// registry name). Helper modules define no check and are absent; a file
+/// defining more than one `*Check` struct fails here instead of
+/// attributing silently. `#[cfg(test)]` blocks are blanked first, so test
+/// doubles never count.
+fn check_struct_by_file(checks_dir: &PathBuf) -> BTreeMap<String, String> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(checks_dir)
+        .unwrap_or_else(|_| panic!("read_dir {}", checks_dir.display()))
+        .map(|e| e.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for path in entries {
+        if !path.extension().is_some_and(|e| e == "rs") {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {}", path.display()));
+        let chars: Vec<char> = text.chars().collect();
+        let (mut clean, strings) = lex(&chars);
+        blank_test_blocks(&mut clean, &strings);
+        let needle: Vec<char> = "pub struct ".chars().collect();
+        let mut from = 0;
+        let mut found: Vec<String> = Vec::new();
+        while let Some(pos) = find_subslice(&clean, &needle, from) {
+            // A match inside a string literal is prose, not a definition.
+            if strings.iter().any(|l| pos >= l.start && pos < l.end) {
+                from = pos + needle.len();
+                continue;
+            }
+            let mut j = pos + needle.len();
+            let mut name = String::new();
+            while j < clean.len() && (clean[j].is_alphanumeric() || clean[j] == '_') {
+                name.push(clean[j]);
+                j += 1;
+            }
+            if name.ends_with("Check") {
+                found.push(name);
+            }
+            from = pos + needle.len();
+        }
+        assert!(
+            found.len() <= 1,
+            "{} defines several checks: {}",
+            path.display(),
+            found.join(", ")
+        );
+        if let Some(name) = found.into_iter().next() {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.insert(file_name, name);
+        }
+    }
+    out
+}
+
+/// Attribute the scan to registered checks: the maximum emitted level and
+/// the emittable tags per check, plus which checks have unresolvable
+/// sites. The struct/registry correspondence is verified both ways: every
+/// struct must be registered (else the check never runs) and every
+/// registered name must have its struct file (else the attribution has
+/// nowhere to come from).
+fn derive_checks() -> CheckDerivation {
+    let scan = derived();
+    let by_file = check_struct_by_file(&core_root().join("src/checks"));
+    let check_src = include_str!("../src/check.rs");
+    let registry = rpmcrab_core::check::parse_registry_names(check_src);
+    let struct_names: BTreeSet<&str> = by_file.values().map(String::as_str).collect();
+    let registry_names: BTreeSet<&str> = registry.iter().map(String::as_str).collect();
+    assert_eq!(
+        struct_names, registry_names,
+        "check struct/registry mismatch"
+    );
+    let mut out = CheckDerivation {
+        names: registry.clone(),
+        max_level: BTreeMap::new(),
+        tags: BTreeMap::new(),
+        with_unresolved: BTreeSet::new(),
+    };
+    for (file, check) in &by_file {
+        if let Some(file_tags) = scan.by_file.get(file) {
+            for (tag, levels) in file_tags {
+                out.tags
+                    .entry(check.clone())
+                    .or_default()
+                    .insert(tag.clone());
+                for level in levels {
+                    let entry = out.max_level.entry(check.clone()).or_insert(*level);
+                    if rank_of_letter(*level) > rank_of_letter(*entry) {
+                        *entry = *level;
+                    }
+                }
+            }
+        }
+        if scan.unresolved_by_file.contains_key(file) {
+            out.with_unresolved.insert(check.clone());
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // The snapshot and the guard.
 // ---------------------------------------------------------------------------
 
 fn render_inventory() -> String {
     let root = core_root();
-    let (emissions, unresolved) = emitted_levels(&root.join("src"));
+    let scan = derived();
+    let emissions = &scan.by_tag;
+    let unresolved = &scan.unresolved;
     let (scoring, overrides) = distro_tables(&root.join("data"));
+    let checks = derive_checks();
     let mut out = String::new();
     out.push_str(
         "# Severity inventory: emitted level(s) per finding tag and the vendored\n\
@@ -866,7 +1069,7 @@ fn render_inventory() -> String {
          # never dropped silently.\n",
     );
     out.push_str("\n[emitted-levels]\n");
-    for (tag, levels) in &emissions {
+    for (tag, levels) in emissions {
         let letters: Vec<String> = ['E', 'W', 'I']
             .iter()
             .filter(|l| levels.contains(l))
@@ -874,9 +1077,24 @@ fn render_inventory() -> String {
             .collect();
         out.push_str(&format!("{tag} = {}\n", letters.join(",")));
     }
+    out.push_str("\n[check-max-level]\n");
+    out.push_str(
+        "# Maximum emitted level per registered check, derived from the\n\
+         # literal sites attributed to its file (checks/<module>.rs):\n\
+         # a site whose level is computed at runtime does not raise\n\
+         # the value. `?` = no statically resolvable emission: the\n\
+         # check's max_severity is unverified by this inventory (its\n\
+         # sites are all unresolved).\n",
+    );
+    for name in &checks.names {
+        match checks.max_level.get(name) {
+            Some(letter) => out.push_str(&format!("{name} = {letter}\n")),
+            None => out.push_str(&format!("{name} = ?\n")),
+        }
+    }
     out.push_str("\n[unresolved-sites]\n");
     out.push_str(&format!("# count = {}\n", unresolved.len()));
-    for site in &unresolved {
+    for site in unresolved {
         out.push_str(&format!("{site}\n"));
     }
     for (rel, entries) in &scoring {
@@ -894,23 +1112,67 @@ fn render_inventory() -> String {
     out
 }
 
-#[test]
-fn severity_inventory_matches_snapshot() {
-    let snapshot_path = core_root().join("tests/data/severity-inventory.txt");
-    let derived = render_inventory();
+/// Whether `UPDATE_SEVERITY_INVENTORY=1` asked for a regeneration (panics
+/// on any other set value, like the snapshot guard did before it was
+/// shared).
+fn update_requested() -> bool {
     match std::env::var("UPDATE_SEVERITY_INVENTORY") {
-        Err(std::env::VarError::NotPresent) => {}
-        Ok(value) if value == "1" => {
-            std::fs::write(&snapshot_path, &derived).expect("write severity inventory snapshot");
-            return;
-        }
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(value) if value == "1" => true,
         Ok(value) => {
             panic!(
                 "UPDATE_SEVERITY_INVENTORY must be exactly \"1\" to regenerate the \
-                 severity inventory snapshot, got {value:?}; unset it to run the guard"
+                 severity inventory, got {value:?}; unset it to run the guards"
             );
         }
         Err(e) => panic!("UPDATE_SEVERITY_INVENTORY is not readable: {e}"),
+    }
+}
+
+/// The generated check→tags table, rendered from the same derivation as
+/// the snapshot, for the `--errors-only` selection: a warning-only check
+/// is kept when one of its tags is promoted to Error. Checked in at
+/// `src/check_tags_generated.rs`; the drift test fails when the derivation
+/// moves without a regeneration.
+fn render_check_tags_module() -> String {
+    let checks = derive_checks();
+    let mut out = String::new();
+    out.push_str(
+        "// Generated by the severity inventory derivation — do not edit by hand.\n\
+         //\n\
+         // (check, tag) pairs for every statically resolvable emission site,\n\
+         // and the checks with statically unresolvable sites. Regenerate with:\n\
+         //     UPDATE_SEVERITY_INVENTORY=1 cargo test -p rpmcrab-core --test severity_inventory\n\
+         // The severity_inventory test fails on drift.\n\n",
+    );
+    out.push_str("/// Every (check, tag) pair the inventory derives, sorted by check then tag.\n");
+    out.push_str("#[rustfmt::skip]\n");
+    out.push_str("pub static CHECK_TAGS: &[(&str, &str)] = &[\n");
+    // The tables carry `#[rustfmt::skip]`: the generator owns the layout
+    // and rustfmt's tuple-splitting heuristic would otherwise rewrite it.
+    for (check, tags) in &checks.tags {
+        for tag in tags {
+            out.push_str(&format!("    ({check:?}, {tag:?}),\n"));
+        }
+    }
+    out.push_str("];\n\n");
+    out.push_str("/// Checks with at least one statically unresolvable emission site.\n");
+    out.push_str("#[rustfmt::skip]\n");
+    out.push_str("pub static CHECKS_WITH_UNRESOLVED_SITES: &[&str] = &[\n");
+    for check in &checks.with_unresolved {
+        out.push_str(&format!("    {check:?},\n"));
+    }
+    out.push_str("];\n");
+    out
+}
+
+#[test]
+fn severity_inventory_matches_snapshot() {
+    let snapshot_path = core_root().join("tests/data/severity-inventory.txt");
+    let rendered = render_inventory();
+    if update_requested() {
+        std::fs::write(&snapshot_path, &rendered).expect("write severity inventory snapshot");
+        return;
     }
     let expected = std::fs::read_to_string(&snapshot_path).unwrap_or_else(|_| {
         panic!(
@@ -918,9 +1180,9 @@ fn severity_inventory_matches_snapshot() {
             snapshot_path.display()
         )
     });
-    if expected != derived {
+    if expected != rendered {
         let exp: Vec<&str> = expected.lines().collect();
-        let got: Vec<&str> = derived.lines().collect();
+        let got: Vec<&str> = rendered.lines().collect();
         let mut diff = String::from("severity inventory drifted from the snapshot:\n");
         let max = exp.len().max(got.len());
         let mut shown = 0;
@@ -945,4 +1207,71 @@ fn severity_inventory_matches_snapshot() {
         );
         panic!("{diff}");
     }
+}
+
+/// Every registered check's declared `max_severity()` is the maximum its
+/// files emit: a check that gains an Error site must declare Error, or
+/// `--errors-only` would silently skip it. A check with unresolvable sites
+/// is verified only as a lower bound — a variable-level site could emit
+/// above the derived maximum — so its declaration must be at least the
+/// derived maximum. A check with no resolvable emission at all is recorded
+/// as `?` in the snapshot and unverified here, unless it has no emission
+/// sites whatsoever, which fails: a check the inventory cannot see at all
+/// is either dead or scanner-blind, and needs explaining.
+#[test]
+fn check_max_severity_matches_inventory() {
+    let checks = derive_checks();
+    let config = rpmcrab_core::config::load_bundled();
+    for name in &checks.names {
+        let check = rpmcrab_core::check::build(name, &config)
+            .unwrap_or_else(|| panic!("registry check {name} does not build"));
+        let declared = check.max_severity();
+        match checks.max_level.get(name) {
+            Some(letter) => {
+                let derived_level = level_of_letter(*letter);
+                if checks.with_unresolved.contains(name) {
+                    assert!(
+                        rank_of_level(declared) >= rank_of_letter(*letter),
+                        "{name} declares {declared:?} below its derived maximum {letter}"
+                    );
+                } else {
+                    assert_eq!(
+                        declared, derived_level,
+                        "{name} declares {declared:?} but its files emit at most {letter}"
+                    );
+                }
+            }
+            None => {
+                assert!(
+                    checks.with_unresolved.contains(name),
+                    "{name} emits nothing the inventory can see: no literal sites and no \
+                     unresolved sites — a dead check or a scanner blind spot"
+                );
+            }
+        }
+    }
+}
+
+/// The generated check→tags table tracks the derivation: the
+/// `--errors-only` selection reads it at runtime, so a stale table would
+/// keep or drop checks on outdated tags.
+#[test]
+fn check_tags_module_matches_derivation() {
+    let module_path = core_root().join("src/check_tags_generated.rs");
+    let rendered = render_check_tags_module();
+    if update_requested() {
+        std::fs::write(&module_path, &rendered).expect("write check tags module");
+        return;
+    }
+    let expected = std::fs::read_to_string(&module_path).unwrap_or_else(|_| {
+        panic!(
+            "check tags module is checked in at {}",
+            module_path.display()
+        )
+    });
+    assert_eq!(
+        expected, rendered,
+        "check tags module drifted from the derivation; regenerate with \
+         UPDATE_SEVERITY_INVENTORY=1 cargo test -p rpmcrab-core --test severity_inventory"
+    );
 }
