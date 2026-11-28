@@ -99,6 +99,264 @@ def test_all_blocklisted_stanza_dropped_reports_only_blocklisted():
     assert skipped == []
 
 
+TXNUPD = (
+    '[[FileDigestGroup]]\n'
+    'package  = "txnupd-maintenance-tools"\n'
+    'note     = "forwards signals from transactional-update to a session D-Bus daemon"\n'
+    'bug      = "bsc#1268577"\n'
+    'type     = "dbus"\n'
+    '[[FileDigestGroup.digests]]\n'
+    'path     = "/usr/share/dbus-1/system.d/org.opensuse.tukit.Updated.conf"\n'
+    'digester = "xml"\n'
+    'hash     = "abf27e413feacafdb95e5b48ae2d75f501d506feb6a0a46a96fab338bde1fd13"\n'
+)
+
+
+def test_blocklisted_stanza_with_upstream_twin_kept():
+    """A blocklisted stanza present upstream is left alone, not removed.
+
+    Regression: the sync skipped the upstream twin as blocklisted and
+    then reported the local record as gone upstream, deleting it
+    (txnupd-maintenance-tools, #1620 reverted #1619).
+    """
+    local = SYSCTL_HEADER + TXNUPD + SURVIVOR
+    upstream = SYSCTL_HEADER + TXNUPD + SURVIVOR
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert not changed
+    assert new is None
+    assert added == 0
+    assert updated == []
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+
+
+def test_blocklisted_stanza_kept_at_upstream_twin_position():
+    """A kept stanza follows its upstream twin's position, not its local one."""
+    gone = '[[FileDigestGroup]]\npackage = "gone"\npath = "/y"\n'
+    added_stanza = '[[FileDigestGroup]]\npackage = "new"\npath = "/z"\n'
+    # Twin is last locally but first upstream: the kept record follows
+    # the twin, so it comes first in the output.
+    local = SYSCTL_HEADER + SURVIVOR + TXNUPD + gone
+    upstream = SYSCTL_HEADER + TXNUPD + SURVIVOR + added_stanza
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 1
+    assert removed == ["[[FileDigestGroup]] for gone"]
+    assert updated == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    assert '"txnupd-maintenance-tools"' in new
+    assert new.index('"txnupd-maintenance-tools"') < new.index('"kept"')
+    assert new.index('"kept"') < new.index('"new"')
+
+
+def test_blocklisted_stanza_changed_upstream_kept_verbatim():
+    """A blocklisted stanza never takes upstream content, even on change."""
+    digest = "abf27e413feacafdb95e5b48ae2d75f501d506feb6a0a46a96fab338bde1fd13"
+    old = TXNUPD.replace(digest, "A" * 64)
+    new_stanza = TXNUPD.replace(digest, "B" * 64)
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        SYSCTL_HEADER + old, SYSCTL_HEADER + new_stanza,
+        {"txnupd-maintenance-tools"})
+    assert not changed
+    assert new is None
+    assert added == 0
+    assert updated == []
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+
+
+def test_blocklisted_stanza_kept_between_updated_neighbours():
+    """Updated neighbours on both sides must not displace a kept stanza."""
+    u_old = '[[G]]\npackage = "uuu"\nhash = "AAAA"\n'
+    u_new = '[[G]]\npackage = "uuu"\nhash = "BBBB"\n'
+    v_old = '[[G]]\npackage = "vvv"\nhash = "CCCC"\n'
+    v_new = '[[G]]\npackage = "vvv"\nhash = "DDDD"\n'
+    local = SYSCTL_HEADER + u_old + TXNUPD + v_old
+    upstream = SYSCTL_HEADER + u_new + TXNUPD + v_new
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 0
+    assert removed == []
+    assert updated == ["[[G]] for uuu (content updated)",
+                       "[[G]] for vvv (content updated)"]
+    assert skipped == ["txnupd-maintenance-tools"]
+    assert (new.index('"uuu"') < new.index('"txnupd-maintenance-tools"')
+            < new.index('"vvv"'))
+
+
+def test_blocklisted_twin_package_order_irrelevant():
+    """A twin listing the same package set in another order is the same stanza."""
+    stanza = ('[[FileDigestGroup]]\npackages = ["snapd", "lxd"]\npath = "/x"\n')
+    swapped = ('[[FileDigestGroup]]\npackages = ["lxd", "snapd"]\npath = "/x"\n')
+    for local_stanza, upstream_stanza in ((stanza, stanza), (stanza, swapped)):
+        changed, new, added, updated, removed, skipped = sync.plan_merge(
+            SYSCTL_HEADER + local_stanza, SYSCTL_HEADER + upstream_stanza,
+            {"snapd", "lxd"})
+        assert not changed
+        assert new is None
+        assert added == 0
+        assert updated == []
+        assert removed == []
+        assert sorted(skipped) == ["lxd", "snapd"]
+
+
+def test_two_blocklisted_stanzas_with_upstream_twins_kept():
+    """Multiple kept stanzas follow their upstream twins' order."""
+    a = '[[FileDigestGroup]]\npackage = "snapd"\npath = "/x"\n'
+    b = '[[FileDigestGroup]]\npackage = "lxd"\npath = "/y"\n'
+    local = SYSCTL_HEADER + a + SURVIVOR + b
+    upstream = SYSCTL_HEADER + a + SURVIVOR + b
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"snapd", "lxd"})
+    assert not changed
+    assert new is None
+    assert removed == []
+    assert updated == []
+    assert skipped == ["snapd", "lxd"]
+    # On rewrite with swapped upstream order, the kept records follow
+    # their twins, not their local order.
+    new_stanza = '[[FileDigestGroup]]\npackage = "new"\npath = "/z"\n'
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        SYSCTL_HEADER + a + b, SYSCTL_HEADER + b + a + new_stanza,
+        {"snapd", "lxd"})
+    assert changed
+    assert added == 1
+    assert removed == []
+    assert updated == []
+    assert skipped == ["lxd", "snapd"]
+    pkgs = [p for _, p, _ in sync.split_stanzas(new)]
+    assert pkgs == [("lxd",), ("snapd",), ("new",)]
+
+
+def test_blocklisted_stanza_kept_before_added_neighbour():
+    """An added stanza upstream-placed after the twin must not jump it."""
+    added_stanza = '[[FileDigestGroup]]\npackage = "new"\npath = "/z"\n'
+    local = SYSCTL_HEADER + TXNUPD + SURVIVOR
+    upstream = SYSCTL_HEADER + TXNUPD + added_stanza + SURVIVOR
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 1
+    assert removed == []
+    assert updated == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    assert (new.index('"txnupd-maintenance-tools"') < new.index('"new"')
+            < new.index('"kept"'))
+
+
+def test_blocklisted_stanza_kept_after_added_neighbour():
+    """An added stanza upstream-placed before the twin must not jump it."""
+    added_stanza = '[[FileDigestGroup]]\npackage = "new"\npath = "/z"\n'
+    local = SYSCTL_HEADER + SURVIVOR + TXNUPD
+    upstream = SYSCTL_HEADER + SURVIVOR + added_stanza + TXNUPD
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 1
+    assert removed == []
+    assert updated == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    assert (new.index('"kept"') < new.index('"new"')
+            < new.index('"txnupd-maintenance-tools"'))
+
+
+def test_blocklisted_stanza_kept_between_added_neighbours():
+    """Added stanzas on both sides stay on their own side of the twin."""
+    new1 = '[[FileDigestGroup]]\npackage = "new1"\npath = "/n1"\n'
+    new2 = '[[FileDigestGroup]]\npackage = "new2"\npath = "/n2"\n'
+    kept2 = '[[FileDigestGroup]]\npackage = "kept2"\npath = "/y2"\n'
+    local = SYSCTL_HEADER + SURVIVOR + TXNUPD + kept2
+    upstream = SYSCTL_HEADER + SURVIVOR + new1 + TXNUPD + new2 + kept2
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 2
+    assert removed == []
+    assert updated == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    assert (new.index('"kept"') < new.index('"new1"')
+            < new.index('"txnupd-maintenance-tools"')
+            < new.index('"new2"') < new.index('"kept2"'))
+
+
+def test_blocklisted_stanza_between_duplicate_identity_twins():
+    """Same-identity neighbours stay in upstream order around the twin."""
+    a_old = '[[G]]\npackage = "foo"\npath = "/x"\nhash = "AAAA"\n'
+    a_new = '[[G]]\npackage = "foo"\npath = "/x"\nhash = "BBBB"\n'
+    b_old = '[[G]]\npackage = "foo"\npath = "/y"\nhash = "CCCC"\n'
+    b_new = '[[G]]\npackage = "foo"\npath = "/y"\nhash = "DDDD"\n'
+    local = SYSCTL_HEADER + a_old + TXNUPD + b_old
+    upstream = SYSCTL_HEADER + a_new + TXNUPD + b_new
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    pkgs = [p for _, p, _ in sync.split_stanzas(new)]
+    assert pkgs == [("foo",), ("txnupd-maintenance-tools",), ("foo",)]
+
+
+def test_blocklisted_stanza_kept_before_updated_packageless_neighbour():
+    """An updated packageless neighbour keeps its upstream position."""
+    p_old = '[[G]]\npath = "/x"\n'
+    p_new = '[[G]]\npath = "/y"\n'
+    local = SYSCTL_HEADER + TXNUPD + p_old
+    upstream = SYSCTL_HEADER + TXNUPD + p_new
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    pkgs = [p for _, p, _ in sync.split_stanzas(new)]
+    assert pkgs == [("txnupd-maintenance-tools",), None]
+
+
+def test_blocklisted_stanza_first_when_only_stanza_locally():
+    """A lone local stanza stays first when upstream adds after it."""
+    new1 = '[[FileDigestGroup]]\npackage = "new1"\npath = "/n1"\n'
+    new2 = '[[FileDigestGroup]]\npackage = "new2"\npath = "/n2"\n'
+    local = SYSCTL_HEADER + TXNUPD
+    upstream = SYSCTL_HEADER + TXNUPD + new1 + new2
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 2
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    pkgs = [p for _, p, _ in sync.split_stanzas(new)]
+    assert pkgs == [("txnupd-maintenance-tools",), ("new1",), ("new2",)]
+
+
+def test_duplicate_blocklisted_stanzas_both_kept():
+    """Two local records sharing a twin are both kept, in local order."""
+    twin2 = TXNUPD.replace(
+        '"/usr/share/dbus-1/system.d/org.opensuse.tukit.Updated.conf"',
+        '"/usr/share/dbus-1/system.d/org.opensuse.tukit.Other.conf"')
+    local = SYSCTL_HEADER + TXNUPD + SURVIVOR + twin2
+    upstream = SYSCTL_HEADER + TXNUPD + SURVIVOR
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, upstream, {"txnupd-maintenance-tools"})
+    assert not changed
+    assert new is None
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    # On rewrite both records are still kept, grouped at the twin.
+    new_stanza = '[[FileDigestGroup]]\npackage = "new"\npath = "/z"\n'
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        local, SYSCTL_HEADER + TXNUPD + SURVIVOR + new_stanza,
+        {"txnupd-maintenance-tools"})
+    assert changed
+    assert added == 1
+    assert removed == []
+    assert skipped == ["txnupd-maintenance-tools"]
+    pkgs = [p for _, p, _ in sync.split_stanzas(new)]
+    assert pkgs == [("txnupd-maintenance-tools",),
+                    ("txnupd-maintenance-tools",), ("kept",), ("new",)]
+
+
 def test_changed_stanza_counts_as_updated_not_added():
     """Same (table, packages) identity, new content: the summary must
     report one update and zero additions, not both."""

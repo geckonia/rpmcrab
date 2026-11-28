@@ -8,7 +8,9 @@ under crates/rpmcrab-core/data/distro/opensuse/.
 This is a SMART merge, not a blind copy:
 - New stanzas not present locally are added in their upstream position.
 - Stanzas naming blocklisted packages (.github/whitelist-blocklist.txt)
-  are never (re)introduced.
+  are left alone in both directions: never (re)introduced from
+  upstream, and a local record with an upstream twin is never
+  removed as gone upstream.
 - Digest records adjudicated from Factory content (the generator's
   DIGEST_ADJUDICATIONS) are applied to both sides before merging, so a
   stale upstream record never re-enters and a corrected local record
@@ -223,6 +225,19 @@ def normalize_stanza(text):
     return "\n".join(sorted(lines))
 
 
+def _stanza_ident(table, packages):
+    """Identity of a stanza for twin matching: the package list,
+    compared order-insensitively (duplicates still count).
+
+    Used only by the blocklist preservation in plan_merge: an upstream
+    twin listing the same packages in a different order is the same
+    stanza, not a deletion.
+    """
+    if packages is None:
+        return (table, None)
+    return (table, tuple(sorted(packages)))
+
+
 def plan_merge(local_text, upstream_text, blocklist, filename=None,
                gen_mod=None):
     """Pure stanza merge.
@@ -231,6 +246,7 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
     - added: genuinely new stanzas (new identity),
     - updated: same (table, packages) identity, new content (e.g. hash bump),
     - removed: descriptions of stanzas gone upstream (identity also gone),
+      except blocklisted stanzas with an upstream twin, which are kept,
     - skipped: only the actually-blocklisted packages.
     new_text is None when nothing changed.
     Raises RuntimeError on an empty upstream response: zero stanzas must
@@ -282,6 +298,7 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
     added = 0
     updated = []
     skipped_blocklisted = []
+    preserved_norms = set()
 
     for table, packages, stanza_text in upstream_stanzas:
         if packages is None:
@@ -304,6 +321,21 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
             skipped_blocklisted.extend(
                 p for p in packages if p in effective_blocklist
             )
+            # The local record with this twin is left alone in both
+            # directions: emit it here, at its upstream twin's
+            # position, so it stays ordered with its upstream
+            # neighbours (including added stanzas) and is never
+            # reported as removed. A blocklisted stanza with no
+            # upstream twin is still a removal (genuinely gone
+            # upstream).
+            for t, pkgs, text in local_stanzas:
+                if _stanza_ident(t, pkgs) != _stanza_ident(table, packages):
+                    continue
+                norm = normalize_stanza(text)
+                if norm in preserved_norms:
+                    continue
+                preserved_norms.add(norm)
+                new_stanzas.append((t, pkgs, text))
             continue
         norm = normalize_stanza(stanza_text)
         if norm in seen_norms:
