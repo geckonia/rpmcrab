@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub(crate) mod check_tags_generated;
 pub mod checks;
 pub mod color;
 pub mod config;

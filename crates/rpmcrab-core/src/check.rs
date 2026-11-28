@@ -120,12 +120,13 @@ pub trait Check: Send {
     /// can never emit an error must not claim otherwise.
     ///
     /// The bound is static (pre-scoring): `--errors-only` is applied at check
-    /// load time, before any finding exists, so runtime promotions a finding
+    /// load time, before any finding exists. Runtime promotions a finding
     /// may receive at emit time (`Scoring>0`, severity overrides) are
-    /// invisible to the filter — a finding that promotion would have raised
-    /// to E on a skipped check never runs. `--strict` promotes every finding
-    /// to E at emit time, so under `--strict` the effective maximum of every
-    /// check is Error and the filter is disabled (see `errors_only_skips`).
+    /// visible to the filter through the generated check→tags table (see
+    /// `errors_only_skips`): a warning-only check is kept when one of its
+    /// tags is promoted to Error. `--strict` promotes every finding to E at
+    /// emit time, so under `--strict` the effective maximum of every check
+    /// is Error and the filter is disabled (see `errors_only_skips`).
     fn max_severity(&self) -> Level {
         Level::Error
     }
@@ -376,18 +377,38 @@ pub fn load(config: &Config, selected: Option<&str>) -> Vec<Box<dyn Check>> {
     load_with(config, selected, |name| build(name, config))
 }
 
-/// Whether `--errors-only` (upstream rpmlint#134) drops this check: a static
-/// pre-scoring bound on the check's declared [`Check::max_severity`].
-///
-/// Runtime promotions (`Scoring>0`, severity overrides) apply per finding at
-/// emit time and are invisible here — deciding them would need every check to
-/// declare its emittable finding names, so the filter stays a static bound
-/// and the limitation is documented (`docs/DESIGN.md` §4.10, parity ledger).
-/// `--strict` is the exception it can see: strict promotes every finding to E
-/// at emit time, so under `--strict` no check is warning-only and the filter
-/// is disabled.
+/// The tags the inventory attributes to a check, from the generated
+/// check→tags table (see `severity_inventory.rs`).
+fn tags_of(check_name: &str) -> impl Iterator<Item = &'static str> {
+    crate::check_tags_generated::CHECK_TAGS
+        .iter()
+        .filter(move |(check, _)| *check == check_name)
+        .map(|(_, tag)| *tag)
+}
+
+/// Whether the inventory attributes any statically unresolvable emission
+/// site to a check: such a site's tag is unknown, so no promotion lookup
+/// can clear it.
+fn check_has_unresolved_sites(check_name: &str) -> bool {
+    crate::check_tags_generated::CHECKS_WITH_UNRESOLVED_SITES.contains(&check_name)
+}
+
+/// Whether `--errors-only` (upstream rpmlint#134) drops this check: a
+/// warning-only check is dropped unless a runtime promotion raises one of
+/// its tags to Error — the same promotion the emit path applies
+/// (`Config::promotes_to_error`, scoring then overrides, overrides final).
+/// A check with an unresolvable emission site keeps running whenever any
+/// promotion is configured at all: its unknown tag could be the promoted
+/// one. `--strict` promotes every finding to E at emit time, so under
+/// `--strict` no check is warning-only and the filter is disabled.
 fn errors_only_skips(check: &dyn Check, config: &Config) -> bool {
-    config.errors_only && !config.strict && check.max_severity() != Level::Error
+    if !config.errors_only || config.strict || check.max_severity() == Level::Error {
+        return false;
+    }
+    if check_has_unresolved_sites(check.name()) {
+        return !config.has_any_promotion();
+    }
+    !tags_of(check.name()).any(|tag| config.promotes_to_error(tag))
 }
 
 /// Split a `--checks` selection on `,`, trimming whitespace and
@@ -531,48 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn warning_only_checks_report_warning_max_severity() {
-        // Every `add_info` call site in these eight passes `Level::Warning`
-        // (verified by audit); the annotation must match or `--errors-only`
-        // would wrongly keep them.
-        let config = Config::default();
-        assert_eq!(
-            crate::checks::cmake_config::CMakeConfigCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::bashisms::BashismsCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::shell_syntax::ShellSyntaxCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::config_files::ConfigFilesCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::fhs::FHSCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        // `SourceCheck::new` requires `CompressExtension`, which only the
-        // bundled defaults provide.
-        assert_eq!(
-            crate::checks::source::SourceCheck::new(&crate::config::load_bundled()).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::systemd_install::SystemdInstallCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-        assert_eq!(
-            crate::checks::tmpfiles::TmpFilesCheck::new(&config).max_severity(),
-            Level::Warning
-        );
-    }
-
-    #[test]
     fn max_severity_defaults_to_error() {
         let c = SyntheticCheck::new("x", "p", None, vec![]);
         // empty findings: conservative default, the check still runs.
@@ -680,19 +659,70 @@ mod tests {
     }
 
     #[test]
-    fn scoring_promotion_does_not_rescue_a_skipped_check() {
-        // The `--errors-only` bound is static (pre-scoring): a `Scoring`
-        // entry promoting the warning finding to E is invisible at load
-        // time, so the check is still skipped. Documented in
-        // `docs/DESIGN.md` §4.10; pinned here so the limitation cannot
-        // silently change shape.
-        let mut config = cfg_with(&["WarnCheck"]);
+    fn scoring_promotion_rescues_a_skipped_check() {
+        // The `--errors-only` filter sees runtime promotions through the
+        // generated check→tags table: a `Scoring` entry promoting the
+        // warning finding to E keeps the check. Mutation guard: removing
+        // the promotion leg in `errors_only_skips` fails this.
+        let mut config = cfg_with(&["BashismsCheck"]);
         config.errors_only = true;
         config
             .scoring
-            .insert("w-check".to_string(), toml::Value::Integer(50));
-        let built = load_with(&config, None, synthetic_factory());
-        assert!(built.is_empty());
+            .insert("bin-sh-syntax-error".to_string(), toml::Value::Integer(50));
+        assert_eq!(load(&config, None).len(), 1);
+    }
+
+    #[test]
+    fn severity_override_beats_scoring_for_promotion() {
+        // An override is the final word at emit time: an override of W
+        // keeps the finding a warning even with `Scoring>0`, so the check
+        // is still skipped.
+        let mut config = cfg_with(&["BashismsCheck"]);
+        config.errors_only = true;
+        config
+            .scoring
+            .insert("bin-sh-syntax-error".to_string(), toml::Value::Integer(50));
+        config
+            .severity_overrides
+            .insert("bin-sh-syntax-error".to_string(), Level::Warning);
+        assert!(load(&config, None).is_empty());
+    }
+
+    #[test]
+    fn unrelated_promotion_does_not_rescue_a_skipped_check() {
+        // The rescue is per tag, not per config: promoting a tag the check
+        // never emits leaves it skipped. Uses the real registry so the tag
+        // lookup runs against the generated table.
+        let mut config = cfg_with(&["BashismsCheck"]);
+        config.errors_only = true;
+        config
+            .scoring
+            .insert("not-a-bashisms-tag".to_string(), toml::Value::Integer(50));
+        assert!(load(&config, None).is_empty());
+    }
+
+    #[test]
+    fn promoted_bashisms_tag_rescues_the_check() {
+        let mut config = cfg_with(&["BashismsCheck"]);
+        config.errors_only = true;
+        config
+            .severity_overrides
+            .insert("bin-sh-syntax-error".to_string(), Level::Error);
+        assert_eq!(load(&config, None).len(), 1);
+    }
+
+    #[test]
+    fn unresolved_site_check_is_kept_when_any_promotion_exists() {
+        // FHSCheck emits nothing the inventory can resolve statically
+        // (snapshot `?`), so its unknown sites could carry the promoted
+        // tag: any configured promotion keeps it.
+        let mut config = cfg_with(&["FHSCheck"]);
+        config.errors_only = true;
+        assert!(load(&config, None).is_empty());
+        config
+            .scoring
+            .insert("not-an-fhs-tag".to_string(), toml::Value::Integer(50));
+        assert_eq!(load(&config, None).len(), 1);
     }
 
     #[test]

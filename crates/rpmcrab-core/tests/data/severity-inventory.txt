@@ -424,6 +424,61 @@ wrong-tag-found = W
 zero-perms = W
 zero-perms-ghost = W
 
+[check-max-level]
+# Maximum emitted level per registered check, derived from the
+# literal sites attributed to its file (checks/<module>.rs):
+# a site whose level is computed at runtime does not raise
+# the value. `?` = no statically resolvable emission: the
+# check's max_severity is unverified by this inventory (its
+# sites are all unresolved).
+AlternativesCheck = E
+AppDataCheck = E
+AtomicUpdateCheck = W
+BashismsCheck = W
+BinariesCheck = E
+BrandingPolicyCheck = E
+BuildRootAndDateCheck = E
+CMakeConfigCheck = W
+ConfigFilesCheck = W
+DBusPolicyCheck = E
+DeviceFilesCheck = ?
+DocCheck = E
+DuplicatesCheck = E
+ErlangCheck = E
+FHSCheck = ?
+FileDigestCheck = ?
+FilelistCheck = E
+FilesCheck = E
+I18NCheck = ?
+IconSizesCheck = E
+KMPPolicyCheck = E
+LibraryDependencyCheck = E
+LogrotateCheck = E
+MenuCheck = E
+MenuXDGCheck = E
+MixedOwnershipCheck = ?
+PAMModulesCheck = ?
+PkgConfigCheck = E
+PolkitCheck = E
+PostCheck = W
+PythonCheck = W
+SELinuxIndependentModuleCheck = E
+SUIDPermissionsCheck = E
+SharedLibraryPolicyCheck = E
+ShellSyntaxCheck = W
+SignatureCheck = E
+SourceCheck = W
+SpecCheck = E
+SysVInitOnSystemdCheck = E
+SystemdInstallCheck = W
+SystemdTmpfilesCheck = E
+TagsCheck = E
+TmpFilesCheck = W
+WorldWritableCheck = ?
+XinetdDepCheck = E
+ZipCheck = ?
+ZyppSyntaxCheck = ?
+
 [unresolved-sites]
 # count = 48
 alternatives.rs: add_info( out, level, pkg, "li

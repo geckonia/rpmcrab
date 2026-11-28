@@ -2121,6 +2121,83 @@ fn strict_reenables_warning_only_checks_under_errors_only() {
     );
 }
 
+/// `--errors-only` with a `[SeverityOverrides]` promotion: `bin-sh-syntax-error`
+/// is a Warning from BashismsCheck, so the check is skipped by default — but
+/// the override raises the tag to E, and the filter keeps the check, so the
+/// promoted finding runs and the exit code is 64.
+///
+/// The Mac's `dash` accepts `[[ ]]`, so `dash -n` never fails there and the
+/// finding can never fire with the real tool: the run uses a fake `dash` on
+/// PATH that fails exactly when the file contains `[[`.
+#[test]
+#[cfg(unix)]
+fn errors_only_severity_override_promotion_rescues_bashisms_check() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bindir = dir.path().join("bin");
+    std::fs::create_dir(&bindir).unwrap();
+    let dash = bindir.join("dash");
+    std::fs::write(
+        &dash,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 0; fi\ngrep -qF '[[' \"$2\" && exit 2\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&dash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A just-written script can still be "text file busy" (ETXTBSY) on
+    // first spawn under parallel load; settle it so the probe below sees
+    // an exec-ready tool.
+    let mut settled = false;
+    for _ in 0..100 {
+        match std::process::Command::new(&dash).arg("--version").output() {
+            Ok(_) => {
+                settled = true;
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(e) => panic!("fake dash {} failed: {e}", dash.display()),
+        }
+    }
+    assert!(settled, "fake dash {} stayed busy", dash.display());
+    let cfg = dir.path().join("override.toml");
+    std::fs::write(&cfg, "[SeverityOverrides]\nbin-sh-syntax-error = \"E\"\n").unwrap();
+    let rpm = pkg_input_fixture("w6-bashisms-1.0-1.noarch.rpm");
+    let path = format!(
+        "{}:{}",
+        bindir.to_str().unwrap(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = rpmcrab_env(
+        &[
+            "--errors-only",
+            "-c",
+            cfg.to_str().unwrap(),
+            rpm.to_str().unwrap(),
+        ],
+        &[("PATH", &path)],
+    );
+    assert_eq!(out.status.code(), Some(64));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("E: bin-sh-syntax-error") && stdout.contains("/usr/bin/w6bashism"),
+        "promoted finding must run: {stdout}"
+    );
+
+    // Control: without the override the check stays skipped and the tag
+    // never appears (the run still exits 64 on the fixture's own error).
+    let out = rpmcrab_env(
+        &["--errors-only", rpm.to_str().unwrap()],
+        &[("PATH", &path)],
+    );
+    assert_eq!(out.status.code(), Some(64));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("bin-sh-syntax-error"),
+        "unpromoted check must stay skipped: {stdout}"
+    );
+}
+
 /// `--format json --errors-only`: the finding multiset matches the full run,
 /// the JSON `checks` field reports the configured count, and the summary
 /// exit code matches the process. This pins the observable outcome only:

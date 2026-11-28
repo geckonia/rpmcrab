@@ -282,6 +282,68 @@ impl Config {
         entry_flavor.is_none_or(|f| f == self.flavor)
     }
 
+    /// Whether the configured promotions raise `tag` to Error at emit time,
+    /// mirroring the order `filter::Filter::add_info` applies them in: a
+    /// positive `[Scoring]` value promotes to E, and a `[SeverityOverrides]`
+    /// entry is the final word — an override to W or I wins over a positive
+    /// scoring value, so the tag is not promoted. `--strict` is not
+    /// considered here: it promotes every finding, and the `--errors-only`
+    /// filter is disabled outright under it. The build-environment cap is
+    /// not considered either: it applies per package in the worker, after
+    /// load, and can only demote. Used by the `--errors-only`
+    /// selection, so a warning-only check whose tag is promoted still runs.
+    pub fn promotes_to_error(&self, tag: &str) -> bool {
+        if let Some(level) = self.severity_overrides.get(tag) {
+            return *level == Level::Error;
+        }
+        self.scoring.get(tag).is_some_and(Self::scoring_promotes)
+    }
+
+    /// Whether any promotion is configured at all: a positive `[Scoring]`
+    /// value or a `[SeverityOverrides]` entry of E, on any tag. The
+    /// conservative leg of the `--errors-only` selection: a warning-only
+    /// check with statically unresolvable emission sites is kept whenever
+    /// any promotion exists, because one of its unknown tags could be the
+    /// promoted one.
+    pub fn has_any_promotion(&self) -> bool {
+        self.severity_overrides
+            .values()
+            .any(|level| *level == Level::Error)
+            || self.scoring.values().any(Self::scoring_promotes)
+    }
+
+    /// Whether a raw `[Scoring]` value promotes its finding to E: the value
+    /// coerced the way `filter.rs` coerces it (Python `int()` semantics —
+    /// integers pass through, strings parse with PEP 515 underscores,
+    /// floats truncate toward zero within the i64 range, booleans are 1/0)
+    /// and positive. An
+    /// uncoercible value is not a promotion here; the run fails on it at
+    /// filter construction anyway.
+    fn scoring_promotes(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::Integer(i) => *i > 0,
+            toml::Value::Float(f) => {
+                f.is_finite() && f.trunc() > 0.0 && f.trunc() < i64::MAX as f64
+            }
+            toml::Value::Boolean(b) => *b,
+            toml::Value::String(s) => {
+                let trimmed = s.trim();
+                let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+                let underscored = !digits.is_empty()
+                    && digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+                    && !digits.starts_with('_')
+                    && !digits.ends_with('_')
+                    && !digits.contains("__");
+                if underscored {
+                    trimmed.replace('_', "").parse::<i64>().is_ok_and(|i| i > 0)
+                } else {
+                    trimmed.parse::<i64>().is_ok_and(|i| i > 0)
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// `ExtractDir` — where payloads are unpacked. `""` (the default) means the
     /// system temp dir, resolved as rpmlint does in `lint.py`.
     pub fn extract_dir(&self) -> PathBuf {
@@ -1275,6 +1337,57 @@ mod tests {
         let mut cfg = Config::default();
         cfg.finalize().unwrap();
         assert!(cfg.severity_overrides.is_empty());
+    }
+
+    #[test]
+    fn promotes_to_error_mirrors_emit_time_promotion() {
+        // Integer scoring: positive promotes, zero and negative do not.
+        let mut config = Config::default();
+        config
+            .scoring
+            .insert("a".to_string(), toml::Value::Integer(50));
+        config
+            .scoring
+            .insert("b".to_string(), toml::Value::Integer(0));
+        config
+            .scoring
+            .insert("c".to_string(), toml::Value::Integer(-1));
+        assert!(config.promotes_to_error("a"));
+        assert!(!config.promotes_to_error("b"));
+        assert!(!config.promotes_to_error("c"));
+        assert!(!config.promotes_to_error("absent"));
+        // Strings and floats coerce like Python int(): "50" promotes,
+        // 2.9 truncates to 2 and promotes, 0.5 truncates to 0.
+        config
+            .scoring
+            .insert("d".to_string(), toml::Value::String("50".to_string()));
+        config
+            .scoring
+            .insert("e".to_string(), toml::Value::Float(2.9));
+        config
+            .scoring
+            .insert("f".to_string(), toml::Value::Float(0.5));
+        assert!(config.promotes_to_error("d"));
+        assert!(config.promotes_to_error("e"));
+        assert!(!config.promotes_to_error("f"));
+        // An out-of-range float is not a promotion: the filter errors on
+        // it at construction, so the run fails either way.
+        config
+            .scoring
+            .insert("h".to_string(), toml::Value::Float(1e30));
+        assert!(!config.promotes_to_error("h"));
+        // An override is the final word: E promotes, W beats scoring.
+        config
+            .severity_overrides
+            .insert("g".to_string(), Level::Error);
+        config
+            .severity_overrides
+            .insert("a".to_string(), Level::Warning);
+        assert!(config.promotes_to_error("g"));
+        assert!(!config.promotes_to_error("a"));
+        // has_any_promotion: any E override or positive scoring.
+        assert!(config.has_any_promotion());
+        assert!(!Config::default().has_any_promotion());
     }
 
     #[test]
