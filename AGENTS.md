@@ -94,7 +94,7 @@ machine-enforceable list is `docs/DESIGN.md`; the headline items are:
   regexes run against.
 - The footer template (no badness total since #699; the `exceeds threshold,
   aborting.` banner is gone).
-- The exit-code set `0/2/3/4/64/130`.
+- The exit-code set `0/1/2/3/4/64/130`.
 - The sort order (check name reverse-alphabetical, then severity reverse).
 - The TOML config merge order and the `rpmlintrc` two-directive scraper.
 

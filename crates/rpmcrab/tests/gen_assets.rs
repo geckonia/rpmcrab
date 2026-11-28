@@ -95,8 +95,8 @@ fn man_page_documents_exit_status() {
         "man page has an EXIT STATUS section"
     );
     // The exit-code contract (docs/DESIGN.md §4.6, revised by #699:
-    // 65 and 66 no longer exist).
-    for code in ["0", "2", "3", "4", "64", "130"] {
+    // 65 and 66 no longer exist; 1 documented by #1625).
+    for code in ["0", "1", "2", "3", "4", "64", "130"] {
         assert!(
             man.contains(&format!("\\fB{code}\\fR")),
             "man page is missing exit code {code}"
