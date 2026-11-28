@@ -21,19 +21,29 @@ The second clippy line is **not optional**: `--all-targets` silently skips the
 feature-gated `rpmcrab-gen` bin, so it must be built explicitly with the `gen`
 feature on.
 
-The build needs the RPM development headers, because `librpm-sys` runs bindgen
-(`pkg-config` must find `rpm.pc`): install `rpm-devel` (openSUSE) or
-`librpm-dev` (Debian/Ubuntu) first, and note that `librpm` is **Linux-only**.
+The build needs the RPM development headers, because `librpm-sys` runs bindgen:
+install `rpm-devel` (openSUSE) or `librpm-dev` (Debian/Ubuntu) first. The
+headers and libraries must be on the default compiler and linker search paths
+(they are, for distro `-devel`/`-dev` packages); `librpm-sys` never consults
+pkg-config, so a non-default prefix needs the paths exported first.
 The enabled librpm `build` feature (for `Spec::parse`;
 see `crates/rpmcrab-core/Cargo.toml`) additionally pulls in `librpmbuild-sys`,
 whose bindgen step needs `popt.h`: install `popt-devel` (openSUSE) or
 `libpopt-dev` (Debian/Ubuntu) too. On Debian/Ubuntu `librpm-dev` already drags
 popt in; on openSUSE it does not, so a build-root build with the `build`
-feature fails with an opaque `'popt.h' file not found` bindgen error. (On
-macOS: `brew install popt` plus its include dir in `BINDGEN_EXTRA_CLANG_ARGS`.)
-The tests additionally need the `rpm` CLI (signature check) and `file`
-(libmagic); payload extraction is native, so no `rpm2archive`/`rpm2cpio` or
-`cpio` is needed.
+feature fails with an opaque `'popt.h' file not found` bindgen error.
+On macOS, `brew install rpm popt`, then derive the two paths from pkg-config:
+
+```sh
+eval "$(bash scripts/dev-env.sh)"
+```
+
+The script prints `BINDGEN_EXTRA_CLANG_ARGS` and `LIBRARY_PATH` from `rpm.pc`
+for the current shell and is a no-op where pkg-config cannot find it. The tests additionally need
+the `rpm` CLI (signature check) and `file` (libmagic); payload extraction is
+native, so no `rpm2archive`/`rpm2cpio` or `cpio` is needed. The spellcheck
+tests need the hunspell dictionaries (`scripts/install-hunspell-dicts.sh`);
+the suite passes without them, with reduced spellcheck coverage.
 
 The toolchain lives in `rust-toolchain.toml`; the MSRV is declared once in the
 root `Cargo.toml` (`rust-version`) and enforced by a dedicated CI job. Use

@@ -41,7 +41,7 @@ jobs:
           workspaces: . -> target
           prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
       # librpm-sys generates bindings with bindgen, so the build needs the RPM
-      # development headers (pkg-config `rpm.pc`); the tests also need the
+      # development headers on the default search paths; the tests also need the
       # `rpm` CLI (signature check) and `file` (libmagic). Extraction is
       # native now: no rpm2archive/rpm2cpio or cpio needed.
       # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
