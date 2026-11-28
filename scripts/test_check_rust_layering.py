@@ -30,14 +30,30 @@ HEADER_FORMS = [
 
 def _run_full(manifest):
     """Run the gate against a synthetic manifest; return the process."""
+    return _run_full_src(manifest, {"lib.rs": "// clean core\n"})
+
+
+def _run_full_src(manifest, sources):
+    """Run the gate against a synthetic manifest and core sources
+    (`sources` maps a path under `src/` to its content); return the
+    process."""
     with tempfile.TemporaryDirectory() as tmp:
         core = os.path.join(tmp, "crates", "rpmcrab-core")
-        os.makedirs(core)
+        srcdir = os.path.join(core, "src")
+        os.makedirs(srcdir)
         with open(os.path.join(core, "Cargo.toml"), "w", encoding="utf-8") as fh:
             fh.write(manifest)
+        for rel, content in sources.items():
+            path = os.path.join(srcdir, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
         return subprocess.run(
             ["bash", SCRIPT], cwd=tmp, capture_output=True, text=True
         )
+
+
+CLEAN_MANIFEST = "[package]\nname = \"rpmcrab-core\"\n\n[dependencies]\nserde = \"1\"\n"
 
 
 def _run(manifest):
@@ -165,6 +181,38 @@ def test_grep_error_fails():
         core = os.path.join(tmp, "crates", "rpmcrab-core")
         os.makedirs(os.path.join(core, "Cargo.toml"))
         assert _run_in(tmp) == 1
+
+
+def test_process_exit_in_core_src_fails():
+    """A `process::exit` call under the core tree is a layering
+    violation (#1624)."""
+    proc = _run_full_src(
+        CLEAN_MANIFEST, {"lib.rs": "fn f() {\n    std::process::exit(1);\n}\n"}
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+def test_process_exit_comment_mention_passes():
+    """Naming the call in a comment (the `lint.rs` module doc states
+    the rule that way) does not trip the gate."""
+    proc = _run_full_src(
+        CLEAN_MANIFEST,
+        {"lib.rs": "// This crate never calls `std::process::exit`.\n"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = _run_full_src(
+        CLEAN_MANIFEST,
+        {"lib.rs": "//! Never calls `std::process::exit()`.\n"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_process_exit_in_nested_module_fails():
+    """The check covers nested modules, not just the crate root."""
+    proc = _run_full_src(
+        CLEAN_MANIFEST, {"checks/mod.rs": "std::process::exit(4);\n"}
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
 def test_real_manifest_passes():

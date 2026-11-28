@@ -491,8 +491,27 @@ pub fn run() -> ExitCode {
             for warning in &warnings {
                 eprintln!("{warning}");
             }
-            warn!(color, "(none): E: fatal error in configuration: {e}");
-            return ExitCode::from(1);
+            // The exit-code mapping lives here, in the binary
+            // (`docs/DESIGN.md` §7.1): core returns the typed error
+            // and never terminates the process itself (#1624). The
+            // read/parse lines are printed plain, exactly as the
+            // loader printed them before the refactor, so the frozen
+            // stderr surface does not change.
+            let code = match &e {
+                config::ConfigError::Read { .. } => {
+                    eprintln!("(none): E: {e}");
+                    1
+                }
+                config::ConfigError::Parse { .. } => {
+                    eprintln!("(none): E: {e}");
+                    4
+                }
+                config::ConfigError::Invalid(_) => {
+                    warn!(color, "(none): E: fatal error in configuration: {e}");
+                    1
+                }
+            };
+            return ExitCode::from(code);
         }
     };
 

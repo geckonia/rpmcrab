@@ -31,6 +31,20 @@ fn rpmcrab(args: &[&str]) -> std::process::Output {
     cmd.output().expect("spawn rpmcrab")
 }
 
+/// `rpmcrab` with autoloading enabled and XDG pointed at `xdg`: the
+/// flavor pre-pass runs, but no ambient config leaks in. For tests
+/// that need a warning raised earlier in the load (#1624).
+fn rpmcrab_with_autoload(args: &[&str], xdg: &Path) -> std::process::Output {
+    let mut cmd = rpmcrab_command();
+    cmd.args(args)
+        .env("XDG_CONFIG_HOME", xdg)
+        .env("XDG_CONFIG_DIRS", xdg)
+        .env("RPMCRAB_DISABLE_NGRAM_SUGGESTIONS", "1")
+        .env_remove("CONFIG_DISABLE_AUTOLOADING")
+        .env_remove("PYTEST_XDIST_TESTRUNUID");
+    cmd.output().expect("spawn rpmcrab")
+}
+
 #[test]
 fn bare_invocation_prints_help_and_exits_zero() {
     let out = rpmcrab(&[]);
@@ -63,6 +77,106 @@ fn nonexistent_positional_exits_two() {
 fn nonexistent_config_exits_two() {
     let out = rpmcrab(&["-c", "/no/such.toml", "x.rpm"]);
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// Unparsable TOML exits 4 with the frozen stderr line (#1624).
+#[test]
+fn unparsable_config_exits_four() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.toml");
+    std::fs::write(&good, "Flavor = \"opensuse\"\n").unwrap();
+    let bad = dir.path().join("bad.toml");
+    std::fs::write(&bad, "x = [\n").unwrap();
+    let out = rpmcrab(&[
+        "-c",
+        good.to_str().unwrap(),
+        "-c",
+        bad.to_str().unwrap(),
+        good.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut lines = stderr.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(
+            "(none): E: fatal error while parsing configuration file {}: TOML parse error at line 1, column 6",
+            bad.display()
+        )
+    );
+    assert!(
+        stderr.contains("unclosed array, expected `]`"),
+        "stderr names the TOML failure: {stderr}"
+    );
+}
+
+/// A warning raised earlier in the load is printed ahead of the fatal
+/// line instead of being dropped with it (#1624). The warning comes
+/// from the flavor pre-pass, so this runs with autoloading enabled;
+/// with autoloading disabled the warning is a `finalize` warning that
+/// never runs when the merge fails, so there is nothing to flush.
+#[test]
+fn config_warning_prints_ahead_of_fatal_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    std::fs::create_dir(&xdg).unwrap();
+    let bogus = dir.path().join("a.toml");
+    std::fs::write(&bogus, "Flavor = \"bogus\"\n").unwrap();
+    let bad = dir.path().join("b.toml");
+    std::fs::write(&bad, "x = [\n").unwrap();
+    let out = rpmcrab_with_autoload(
+        &[
+            "-c",
+            bogus.to_str().unwrap(),
+            "-c",
+            bad.to_str().unwrap(),
+            bogus.to_str().unwrap(),
+        ],
+        &xdg,
+    );
+    assert_eq!(out.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut lines = stderr.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "warning: unknown Flavor \"bogus\", falling back to \"opensuse\""
+    );
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("(none): E: fatal error while parsing configuration file"),
+        "fatal line follows the warning: {stderr}"
+    );
+}
+
+/// An unreadable config file exits 1 with the frozen stderr line
+/// (#1624). Unix-only: mode 000 does not block reads for root, and
+/// Windows has no equivalent mode bit.
+#[test]
+#[cfg(unix)]
+fn unreadable_config_exits_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unreadable.toml");
+    std::fs::write(&path, "Flavor = \"opensuse\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads through mode 000: skip instead of failing there.
+    if std::fs::read_to_string(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let out = rpmcrab(&["-c", path.to_str().unwrap(), path.to_str().unwrap()]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.trim(),
+        format!(
+            "(none): E: fatal error while reading configuration file {}: Permission denied (os error 13)",
+            path.display()
+        )
+    );
 }
 
 #[test]

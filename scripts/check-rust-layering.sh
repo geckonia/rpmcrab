@@ -53,4 +53,28 @@ if [[ $key_rc -eq 0 || $table_rc -eq 0 || $package_rc -eq 0 ]]; then
   exit 1
 fi
 
+# Core must not terminate the process either: the exit-code mapping
+# lives in the binary (`docs/DESIGN.md` §7.1), so a `process::exit`
+# call under `crates/rpmcrab-core/src` is a layering violation
+# (#1624). The match needs the call paren, and comment-only lines
+# are filtered first -- the `lint.rs` module doc states the rule by
+# naming the call -- so a bare mention in prose does not trip it.
+core_src="crates/rpmcrab-core/src"
+if [[ ! -d "$core_src" || ! -r "$core_src" ]]; then
+  echo "layering: cannot read $core_src" >&2
+  exit 1
+fi
+exit_out=""
+exit_rc=0
+exit_out="$(grep -rnE 'process::exit[[:space:]]*\(' "$core_src" --include='*.rs' 2>&1)" || exit_rc=$?
+if [[ $exit_rc -eq 2 ]]; then
+  echo "layering: error reading $core_src" >&2
+  exit 1
+fi
+exit_hits="$(printf '%s\n' "$exit_out" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*)' || true)"
+if [[ -n "$exit_hits" ]]; then
+  echo "layering violation: rpmcrab-core must not call process::exit" >&2
+  exit 1
+fi
+
 echo "layering: ok"
