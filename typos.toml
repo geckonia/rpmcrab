@@ -96,3 +96,11 @@ extend-words = { informations = "informations", libary = "libary", somethin = "s
 [type.patern-fixture]
 extend-glob = ["**/defect_pattern.rs"]
 extend-words = { patern = "patern" }
+
+# ba is the rpmbuild -ba flag (build source and binary packages) in
+# the shared fixture build body, not a typo for by/be. Scoped to that
+# file — the per-fixture wrappers carry no "ba" token, so the
+# allow-list does not silence a real "ba" typo repo-wide.
+[type.rpmbuild-ba-flag]
+extend-glob = ["**/build-fixtures-lib.sh"]
+extend-words = { ba = "ba" }

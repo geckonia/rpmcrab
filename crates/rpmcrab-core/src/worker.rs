@@ -455,6 +455,52 @@ pub fn run_tasks(
     results.into_iter().map(|(_, r)| r).collect()
 }
 
+/// Check packages with an explicit, deterministic partition of task
+/// indices across workers, instead of the shared-channel pickup
+/// `run_tasks` uses (`#1627`): which packages land on which worker
+/// then depends only on the partition, never on timing. Each worker
+/// checks its partition's tasks in order; results come back in task
+/// order, exactly like `run_tasks`, so the caller replays them through
+/// the same path.
+///
+/// Test support only: the production pool is `run_tasks`.
+#[cfg(test)]
+pub(crate) fn run_tasks_partitioned(
+    tasks: Vec<Task>,
+    partitions: &[Vec<usize>],
+    config: &Config,
+    make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
+    color: Color,
+) -> Vec<TaskResult> {
+    // Every task is checked exactly once: a missing or repeated index
+    // would silently drop or duplicate a package's findings.
+    let mut seen = vec![false; tasks.len()];
+    for partition in partitions {
+        for &i in partition {
+            assert!(i < tasks.len(), "partition index {i} out of range");
+            assert!(!seen[i], "task {i} in two partitions");
+            seen[i] = true;
+        }
+    }
+    assert!(
+        seen.iter().all(|&s| s),
+        "partition omits {} of {} tasks",
+        seen.iter().filter(|&&s| !s).count(),
+        tasks.len()
+    );
+    let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
+    let mut results: Vec<(usize, TaskResult)> = Vec::with_capacity(tasks.len());
+    for partition in partitions {
+        let mut worker = Worker::new(config, make_checks(), color);
+        for &i in partition {
+            let task = tasks[i].take().expect("index checked above");
+            results.push((i, worker.check_package(task)));
+        }
+    }
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, r)| r).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
