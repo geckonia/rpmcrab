@@ -158,3 +158,4 @@ sentences.
 ## Follow-ups
 
 - Blocking findings stay on the PR. Anything else — a follow-up, a nit, a future improvement — gets filed as a GitHub issue so it is not lost. Check for duplicates first; link the existing issue instead of opening a new one.
+- Security-sensitive findings stay on the PR — never file attack details, hidden-bug information, or anything the audit stream redacts as a public issue.
