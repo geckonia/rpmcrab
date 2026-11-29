@@ -18,7 +18,7 @@ unmaintained = "workspace"
 #
 # RUSTSEC-2026-0387 is secret-dependent branching in crypto-bigint
 # arithmetic (subtraction, division, Montgomery multiplication,
-# invert). It reaches the tree only through sequoia-openpgp 2.4.2
+# invert). It reaches the tree only through sequoia-openpgp 2.5.0
 # (via elliptic-curve 0.13), which is the newest sequoia release and
 # pins crypto-bigint 0.5.x, for which no fixed release exists (the
 # fix ships in 0.7.6, which nothing in the tree can yet use). The
