@@ -48,11 +48,10 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install zstd
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
           packages: zstd
           version: ${{ steps.apt-cache-version.outputs.version }}
-          execute_install_scripts: true
       # Primary filenames are content hashes that change with every
       # publish, so resolve them through repomd.xml at run time.
       - name: Fetch Tumbleweed primary metadata
