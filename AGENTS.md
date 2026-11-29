@@ -154,3 +154,7 @@ primary commit subject. Every PR requests review from both maintainers (see
 open-code-review pass (`ocr delegate`) is recommended, but any substantive
 review (AI or human) satisfies this. Keep the PR description to one or two
 sentences.
+
+## Follow-ups
+
+- Blocking findings stay on the PR. Anything else — a follow-up, a nit, a future improvement — gets filed as a GitHub issue so it is not lost. Check for duplicates first; link the existing issue instead of opening a new one.
