@@ -223,6 +223,59 @@ def test_real_manifest_passes():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_forbidden_key_with_leading_whitespace_fails():
+    """An indented forbidden key fails like a flush one: the pattern
+    must tolerate leading whitespace on every grep."""
+    manifest = (
+        "[package]\nname = \"rpmcrab-core\"\n\n"
+        "[dependencies]\n  clap = \"4\"\n"
+    )
+    assert _run(manifest) == 1, manifest
+
+
+def test_forbidden_table_with_leading_whitespace_fails():
+    """An indented forbidden table header fails like a flush one."""
+    manifest = (
+        "[package]\nname = \"rpmcrab-core\"\n\n"
+        "  [dependencies.clap]\nversion = \"4\"\n"
+    )
+    assert _run(manifest) == 1, manifest
+
+
+def test_violation_output_names_the_hit():
+    """A TOML violation prints the offending file:line, not just the
+    generic message."""
+    proc = _run_full(
+        "[package]\nname = \"rpmcrab-core\"\n\n[dependencies]\nclap = \"4\"\n"
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Cargo.toml:5:" in proc.stderr, proc.stderr
+
+
+def test_no_command_fails_closed():
+    """With no external commands on PATH (grep missing, so every
+    lookup fails 127), the gate fails instead of passing vacuously."""
+    import shutil
+
+    bash = shutil.which("bash")
+    assert bash is not None
+    with tempfile.TemporaryDirectory() as tmp:
+        core = os.path.join(tmp, "crates", "rpmcrab-core")
+        os.makedirs(os.path.join(core, "src"))
+        with open(os.path.join(core, "Cargo.toml"), "w", encoding="utf-8") as fh:
+            fh.write(CLEAN_MANIFEST)
+        with open(os.path.join(core, "src", "lib.rs"), "w", encoding="utf-8") as fh:
+            fh.write("// clean core\n")
+        proc = subprocess.run(
+            [bash, SCRIPT],
+            cwd=tmp,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/nonexistent"},
+        )
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]
