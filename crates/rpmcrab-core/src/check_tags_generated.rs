@@ -346,6 +346,8 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "patch-macro-old-format"),
     ("SpecCheck", "patch-not-applied"),
     ("SpecCheck", "patch-not-defined"),
+    ("SpecCheck", "patch-tag"),
+    ("SpecCheck", "patch-version-macro"),
     ("SpecCheck", "prereq-use"),
     ("SpecCheck", "python-module-def"),
     ("SpecCheck", "python-setup-install"),
