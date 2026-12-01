@@ -201,6 +201,11 @@ invalid-suse-version-check="""
 The specfile contains a comparison of %suse_version against a suse release
 that does not exist. Please double check.
 """
+sle-version-check="""
+The specfile contains a comparison of %sle_version or %sles_version
+against an SLE release. Such guards need a human audit: check whether
+the guarded code is still needed and whether the version is still right.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing

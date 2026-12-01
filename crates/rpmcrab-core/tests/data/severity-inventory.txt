@@ -341,6 +341,7 @@ shlib-policy-wrong-library-version = E
 shlib-unversioned-lib = W
 shlib-with-non-pic-code = E
 siteperl-in-perl-module = W
+sle-version-check = W
 source-archive-contains-bidi-control = W
 source-archive-contains-lfs-pointer = W
 source-archive-contains-vcs-metadata = W

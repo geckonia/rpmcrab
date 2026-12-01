@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "d76daafd4b7c02cbfdb3f09b41ced42bdfd04c252d308551eee5a2733e9a4169",
+                "6a5a44e380920597f7622ff5553e9c6a1e4d0e6282cc9c50bde0e838e409459d",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -559,14 +559,13 @@ mod tests {
     #[test]
     fn port_only_findings_have_description_coverage() {
         let corpus = staged_descriptions();
-        let text = corpus
-            .get("translated-description")
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            !text.trim().is_empty(),
-            "port-only finding `translated-description` has no staged --explain description"
-        );
+        for finding in ["translated-description", "sle-version-check"] {
+            let text = corpus.get(finding).cloned().unwrap_or_default();
+            assert!(
+                !text.trim().is_empty(),
+                "port-only finding `{finding}` has no staged --explain description"
+            );
+        }
     }
 
     /// The parse `every_registered_check_has_description_coverage` guards
