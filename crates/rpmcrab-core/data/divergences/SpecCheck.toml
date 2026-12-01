@@ -53,6 +53,13 @@ since = "0.1.0"
 
 [[divergence]]
 case = "global"
+check = "sle-version-check"
+kind = "behaviour"
+reason = "A new `sle-version-check` warning fires on every `%sle_version` / `%sles_version` comparison, so SLE-only guards get a human audit; the frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "buildarch-instead-of-exclusivearch-tag"
 kind = "behaviour"
 reason = "Fixed behaviour per unmerged rpmlint#1600 (fixes rpmlint#698): a trailing line-continuation backslash is stripped before comparing, so 'BuildArch: noarch \\' inside a multi-line macro is not reported as a real architecture. The frozen 2.10.0 reference reports it."
