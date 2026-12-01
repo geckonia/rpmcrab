@@ -184,6 +184,7 @@ manpage-empty-after-decompression = W
 manpage-gzip-magic-mismatch = W
 manpage-not-compressed = W
 manual-page-in-subfolder = E
+manual-strip-in-install = W
 menu-command-not-in-package = W
 menu-in-wrong-dir = E
 menu-longtitle-not-capitalized = W

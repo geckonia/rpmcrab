@@ -81,7 +81,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   The two date entries are reworded (the reference phrasing is garbled;
   the harm is non-reproducible builds). Ledgered in
   `tests/parity/divergences.toml`.
-- `SpecCheck.toml` — the reference file, plus twenty-one port-only entries:
+- `SpecCheck.toml` — the reference file, plus twenty-two port-only entries:
   `translated-description` (upstream rpmlint#2), `license-file-as-doc`
   and `no-license-file-in-spec` (#821), the five %check-soundness
   entries `check-exit-status-masked`, `check-pipeline-status-masked`,
@@ -92,8 +92,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   (#1646), `dead-configure-flag` (#1654), `obsolete-scriptlet-macro`
   (#1663), `suse-version-gt-guard` (#1666), `parse-time-construct-in-tag`
   (#1667), `buildroot-write-in-check` (#1664),
-  `rust-tier1-arches-empty-fallback` (#1656), and
-  `redundant-gcc-cxx-with-kf6-extra-cmake-modules` (#1658). The reference has no such
+  `rust-tier1-arches-empty-fallback` (#1656),
+  `redundant-gcc-cxx-with-kf6-extra-cmake-modules` (#1658), and `manual-strip-in-install` (#1650). The reference has no such
   findings, so `--explain` would print `Unknown message` for them;
   minus the eleven entries dropped with their deliberately-removed findings
   (`no-buildroot-tag`, `hardcoded-path-in-buildroot-tag`,

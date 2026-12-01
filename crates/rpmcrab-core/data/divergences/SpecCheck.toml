@@ -457,3 +457,10 @@ check = "redundant-gcc-cxx-with-kf6-extra-cmake-modules"
 kind = "behaviour"
 reason = "A new `redundant-gcc-cxx-with-kf6-extra-cmake-modules` warning fires once per spec when an unversioned `BuildRequires: gcc-c++` and a `BuildRequires: kf6-extra-cmake-modules` can hold in the same build: `kf6-extra-cmake-modules` Requires the C++ compiler `%cmake_kf6` uses, so the explicit `gcc-c++` adds nothing. The two deps are compared by exact name (`gccNN-c++` never matches), a versioned `gcc-c++ >= 13` pin is not redundant, and deps in mutually exclusive branches of one `%if` stay quiet (via `cond_contexts_compatible`). Line-based like the other dep checks: a dep on a backslash-continuation line is not seen, and neither is a dep wrapped in a `%{?...}` conditional. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "manual-strip-in-install"
+kind = "behaviour"
+reason = "A new `manual-strip-in-install` warning fires on a manual `strip` call in `%install`: bare `strip`, `/usr/bin/strip` and `%{__strip}`, and the in-place options `-s`/`-g`/`--strip-unneeded`/`--strip-all` and bare `--only-keep-debug`, at command position, after `&&`/`||`/`;`/`|`, as an `if` condition, and in loop bodies, one finding per line. A manual strip fights the build's own stripping: rpm strips the installed binaries itself and produces -debuginfo packages automatically, and a bare `strip` with no file argument breaks the build. Stays quiet outside `%install`, in RPM `%if`-family conditionals, shell `if`/`then`/`elif`/`fi` arms, here-doc bodies, and for non-stripping options (`-o`/`--output`, `--version`/`--help`/`--info`); `llvm-strip` and `strip-nondeterminism` are different commands. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"

@@ -133,6 +133,12 @@ make-check-outside-check-section="""
 Make check or other automated regression test should be run in %check, as
 they can be disabled with a rpm macro for short circuiting purposes.
 """
+manual-strip-in-install="""
+Do not call strip by hand in %install: rpm strips the installed binaries
+itself and produces -debuginfo packages automatically, so a manual strip
+is redundant and a footgun (a bare strip with no file argument dumps its
+usage and breaks the build). Remove the call.
+"""
 "macro-in-%changelog"="""
 Macros are expanded in %changelog too, which can in unfortunate cases lead
 to the package not building at all, or other subtle unexpected conditions that
