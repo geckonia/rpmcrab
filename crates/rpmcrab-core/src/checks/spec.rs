@@ -1664,7 +1664,6 @@ fn cond_contexts_compatible(a: &[CondFrame], b: &[CondFrame]) -> bool {
     true
 }
 
-
 /// `patch-version-macro` / `patch-tag` (#1646): the `PATCH-*` tag and
 /// `%{version}` checks for `Patch:` lines.
 ///
@@ -1708,9 +1707,13 @@ fn find_patch_tag(line: &str) -> Option<(&'static str, bool)> {
         for tag in PATCH_TAGS {
             if line[i..].starts_with(tag) {
                 let after = i + tag.len();
+                // A tag is followed by `:` or whitespace: a `-`
+                // continues the tag (`PATCH-FIX-UPSTREAM-FOO` is not
+                // `PATCH-FIX-UPSTREAM`).
                 let bounded = match line[after..].chars().next() {
                     None => true,
-                    Some(c) => !patch_is_word_char(c),
+                    Some(':') => true,
+                    Some(c) => c.is_whitespace(),
                 };
                 if bounded {
                     return Some((tag, tag.contains("UPSTREAM")));
@@ -1942,7 +1945,8 @@ fn patch_tag_verdict(
         Some(format!("the PATCH-* tag above {file} does not name it"))
     } else {
         let last = naming[naming.len() - 1];
-        let (_, is_upstream) = find_patch_tag(&block[last]).expect("naming index came from find_tag");
+        let (_, is_upstream) =
+            find_patch_tag(&block[last]).expect("naming index came from find_tag");
         if is_upstream {
             let mut cited_lines: Vec<&str> = block[last..].iter().map(String::as_str).collect();
             cited_lines.push(value);
@@ -2040,18 +2044,20 @@ fn expand_patch_macros_once(value: &str, defines: &[(String, String)]) -> String
                 continue;
             };
             let inner: String = chars[i + 2..close].iter().collect();
-            let (prefix, rest) = match inner.strip_prefix('?') {
-                Some(rest) => (Some('?'), rest),
-                None => match inner.strip_prefix('!') {
-                    Some(rest) => (Some('!'), rest),
-                    None => (None, inner.as_str()),
-                },
+            // The prefix is `!` (negation) and/or `?` (conditional
+            // test): `%{!?name:...}` expands its branch when `name` is
+            // NOT defined; a bare `!` is dropped.
+            let (negated, rest) = match inner.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, inner.as_str()),
+            };
+            let (conditional, rest) = match rest.strip_prefix('?') {
+                Some(rest) => (true, rest),
+                None => (false, rest),
             };
             let name_len = rest
                 .bytes()
-                .take_while(|b| {
-                    b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-'
-                })
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-')
                 .count();
             let name = &rest[..name_len];
             let after = &rest[name_len..];
@@ -2065,16 +2071,21 @@ fn expand_patch_macros_once(value: &str, defines: &[(String, String)]) -> String
                 Some(expanded) => {
                     if after.is_empty() {
                         // `%{name}`, `%{?name}`, `%{!name}`: the value.
-                        out.push_str(expanded);
+                        // `%{!?name}`: empty, `name` is defined.
+                        if !(conditional && negated) {
+                            out.push_str(expanded);
+                        }
                     } else if let Some(branch) = after.strip_prefix(':') {
-                        if prefix == Some('?') {
+                        if conditional && !negated {
                             // `%{?name:...}`: the branch is live.
                             out.push_str(&expand_patch_macros_once(branch, defines));
-                        } else if prefix == Some('!') {
-                            // `%{!?name:...}`: the branch is dead.
+                        } else if conditional && negated {
+                            // `%{!?name:...}`: the branch is dead,
+                            // `name` is defined.
                         } else {
-                            // `%{name:...}`: the suffix is an ignored
-                            // argument, the macro expands to its value.
+                            // `%{name:...}` / `%{!name:...}`: the suffix
+                            // is an ignored argument, the macro expands
+                            // to its value.
                             out.push_str(expanded);
                         }
                     } else {
@@ -2088,7 +2099,7 @@ fn expand_patch_macros_once(value: &str, defines: &[(String, String)]) -> String
                     i = close + 1;
                 }
                 None => {
-                    if after.is_empty() && prefix == Some('?') {
+                    if after.is_empty() && conditional && !negated {
                         // `%{?name}` with no definition: empty.
                     } else {
                         // Unknown macro: keep it, with its inside
@@ -2157,35 +2168,45 @@ fn has_version_macro(name: &str) -> bool {
                 continue;
             };
             let inner: String = chars[i + 2..close].iter().collect();
-            let (prefix, rest) = match inner.strip_prefix('?') {
-                Some(rest) => (Some('?'), rest),
-                None => match inner.strip_prefix('!') {
-                    Some(rest) => (Some('!'), rest),
-                    None => (None, inner.as_str()),
-                },
+            // The prefix is `!` (negation) and/or `?` (conditional
+            // test): `%{!?name:...}` expands its branch when `name` is
+            // NOT defined; a bare `!` is dropped.
+            let (negated, rest) = match inner.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, inner.as_str()),
+            };
+            let (conditional, rest) = match rest.strip_prefix('?') {
+                Some(rest) => (true, rest),
+                None => (false, rest),
             };
             let name_len = rest
                 .bytes()
-                .take_while(|b| {
-                    b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-'
-                })
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-')
                 .count();
             let head = &rest[..name_len];
             let after = &rest[name_len..];
             if head == "version" {
                 if after.is_empty() {
-                    return true;
+                    // `%{version}`, `%{?version}`, `%{!version}`: the
+                    // value. `%{!?version}`: empty, `version` is always
+                    // defined.
+                    if !(conditional && negated) {
+                        return true;
+                    }
+                    i = close + 1;
+                    continue;
                 }
                 if after.starts_with(':') {
                     // `%{!?version:...}`: the branch is dead,
                     // `version` is always defined.
-                    if prefix == Some('!') {
+                    if conditional && negated {
                         i = close + 1;
                         continue;
                     }
-                    // `%{version:...}`: the suffix is an ignored
-                    // argument, the macro expands to the version.
-                    if prefix.is_none() {
+                    // `%{version:...}` / `%{!version:...}`: the suffix
+                    // is an ignored argument, the macro expands to the
+                    // version.
+                    if !conditional {
                         return true;
                     }
                     // `%{?version:...}`: the branch is live, scan it.
@@ -7390,6 +7411,199 @@ Requires:       foo<bar\n";
             "line: {}",
             lines[0]
         );
+    }
+
+    /// (level, line number) of every finding for `check`, from the
+    /// structured findings: the rendered line carries neither.
+    fn findings_for(text: &str, check: &str) -> Vec<(Level, Option<u32>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.spec");
+        std::fs::write(&path, text).unwrap();
+        let pkg = SpecPkg::open(&path).unwrap();
+        let config = config_mini();
+        let mut spec_check = SpecCheck::new(&config);
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        spec_check.check_spec(&pkg, &config, &mut out);
+        out.findings()
+            .iter()
+            .filter(|f| f.check == check)
+            .map(|f| (f.level, f.line))
+            .collect()
+    }
+
+    /// A minimal spec carrying `patch` (a `Patch:` line, plus any
+    /// `%define`s or comment lines above it) after the `Source0:` line.
+    fn patch_spec(patch: &str) -> String {
+        let mut spec = String::from(
+            "Name:           wobble\nVersion:        1.0\nRelease:        1\nSummary:        Wobble\nLicense:        MIT\nSource0:        wobble-1.0.tar.gz\n",
+        );
+        spec.push_str(patch);
+        spec.push_str("\n\n%description\nWobble.\n\n%prep\n%setup -q\n\n%files\n%{_bindir}/*\n\n%changelog\n* Mon Jan 01 2024 Someone <someone@example.com> - 1.0-1\n- Initial version.\n");
+        spec
+    }
+
+    #[test]
+    fn patch_version_macro_spellings() {
+        // Every spelling rpm expands to the version (verified with
+        // `rpm --eval`): braced, unbraced, conditional, and through a
+        // `%define`.
+        let cases: &[&str] = &[
+            "Patch0: fix-%{version}.patch",
+            "Patch0: fix-%version.patch",
+            "Patch0: fix-%{?version}.patch",
+            "Patch0: fix-%{version:-1.0}.patch",
+            "Patch0: fix-%{version:+1.0}.patch",
+            "Patch0: fix-%{version:?x}.patch",
+            "Patch0: fix-%{version:bar}.patch",
+            "Patch0: fix-%{?version:%{version}}.patch",
+            // A bare `!` is dropped, so `%{!version}` is the value.
+            "Patch0: fix-%{!version}.patch",
+            "Patch0: fix-%{!version:bar}.patch",
+            "%define myver %{version}\nPatch0: fix-%{myver}.patch",
+            "%define myver 9\nPatch0: fix-%{?myver:%{version}}.patch",
+            // `%{myver:-%{version}}` expands the inner `%{version}` to
+            // the version number, so the name still changes on a bump.
+            "Patch0: fix-%{myver:-%{version}}.patch",
+            // A conditional on an unknown macro is fail-closed: the
+            // branch may be live in the build environment.
+            "Patch0: fix-%{!?myver:%{version}}.patch",
+            "Patch0: fix-%{?myver:%{version}}.patch",
+        ];
+        for case in cases {
+            let lines = lines_for(&run_mini(&patch_spec(case)), "patch-version-macro");
+            assert_eq!(lines.len(), 1, "case {case}: lines: {lines:?}");
+            assert!(
+                lines[0].contains("E: patch-version-macro Patch0:"),
+                "case {case}: line: {}",
+                lines[0]
+            );
+        }
+    }
+
+    #[test]
+    fn patch_version_macro_literal_spellings_are_quiet() {
+        // Spellings rpm leaves literal, or that expand away from the
+        // version (verified with `rpm --eval`): a different macro name,
+        // an escaped `%%`, a branch that expands to its own text, and a
+        // dead `!?version` branch.
+        let cases: &[&str] = &[
+            "Patch0: fix-%{version-foo}.patch",
+            "Patch0: fix-%{version.1}.patch",
+            "Patch0: fix-%{versioned}.patch",
+            "Patch0: fix-%%{version}.patch",
+            "Patch0: fix-%{?version:bar}.patch",
+            "Patch0: fix-%{!?version:%{version}}.patch",
+            // `%{!?version}` is empty: `version` is always defined.
+            "Patch0: fix-%{!?version}.patch",
+            // `%{!?myver:...}` with `myver` defined: the branch is dead.
+            "%define myver 9
+Patch0: fix-%{!?myver:%{version}}.patch",
+            "%define myver %{version}
+Patch0: fix-%{!?myver}.patch",
+            "Patch0: fix-1.0.patch",
+        ];
+        for case in cases {
+            let results = run_mini(&patch_spec(case));
+            assert!(
+                !has(&results, "patch-version-macro"),
+                "case {case}: {:?}",
+                lines_for(&results, "patch-version-macro")
+            );
+        }
+    }
+
+    #[test]
+    fn patch_version_macro_ignores_sources() {
+        // `%{version}` in a source URL is the standard convention.
+        let spec = "Name:           wobble\nVersion:        1.0\nRelease:        1\nSummary:        Wobble\nLicense:        MIT\nSource0:        https://example.com/wobble-%{version}.tar.gz\nPatch0:         fix-1.0.patch\n\n%description\nWobble.\n\n%prep\n%setup -q\n\n%files\n%{_bindir}/*\n\n%changelog\n* Mon Jan 01 2024 Someone <someone@example.com> - 1.0-1\n- Initial version.\n";
+        let results = run_mini(spec);
+        assert!(
+            !has(&results, "patch-version-macro"),
+            "{:?}",
+            lines_for(&results, "patch-version-macro")
+        );
+    }
+
+    #[test]
+    fn patch_version_macro_reports_the_patch_line_as_an_error() {
+        // The `Patch:` line is line 7 of the spec below.
+        let findings = findings_for(
+            &patch_spec("Patch0: fix-%{version}.patch"),
+            "patch-version-macro",
+        );
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0], (Level::Error, Some(7)));
+    }
+
+    #[test]
+    fn patch_tag_missing() {
+        let cases: &[(&str, &str)] = &[
+            // No comment above the line at all.
+            ("Patch0: fix-it.patch", "has no PATCH-* tag"),
+            // A longer category is not the tag it starts with.
+            (
+                "# PATCH-FIX-UPSTREAM-FOO: fix-it.patch https://example.com/x\nPatch0: fix-it.patch",
+                "has no PATCH-* tag",
+            ),
+            // The tag names a different file.
+            (
+                "# PATCH-FIX-UPSTREAM: other.patch https://github.com/foo/bar/pull/1\nPatch0: fix-it.patch",
+                "does not name it",
+            ),
+            // The tag names a shorter file than the patch.
+            (
+                "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\nPatch0: fix-it-1.2.3.patch",
+                "does not name it",
+            ),
+            // An UPSTREAM tag with no reference.
+            (
+                "# PATCH-FIX-UPSTREAM: fix-it.patch\nPatch0: fix-it.patch",
+                "cites no reference",
+            ),
+        ];
+        for (patch, message) in cases {
+            let lines = lines_for(&run_mini(&patch_spec(patch)), "patch-tag");
+            assert_eq!(lines.len(), 1, "patch {patch}: lines: {lines:?}");
+            assert!(
+                lines[0].contains(message),
+                "patch {patch}: line: {}",
+                lines[0]
+            );
+        }
+    }
+
+    #[test]
+    fn patch_tag_quiet() {
+        // A tag naming the file, with a reference where one is due, is
+        // quiet -- and so are the tags that need no reference.
+        let cases: &[&str] = &[
+            "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\nPatch0: fix-it.patch",
+            "# PATCH-FIX-UPSTREAM: fix-it.patch bsc#1234567\nPatch0: fix-it.patch",
+            "# PATCH-FIX-UPSTREAM: fix-it.patch abcdef1234567890abcdef1234567890abcdef12\nPatch0: fix-it.patch",
+            "# PATCH-FIX-OPENSUSE: fix-it.patch\nPatch0: fix-it.patch",
+            "# PATCH-FEATURE-SLE: fix-it.patch\nPatch0: fix-it.patch",
+            "# PATCH-NEEDS-REBASE: fix-it.patch\nPatch0: fix-it.patch",
+            // A URL patch value is matched by its base name.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\nPatch0: https://example.com/fix-it.patch",
+            // A conditional around the `Patch:` line does not end the
+            // comment block.
+            "%if 0%{?suse_version}\n# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\n%endif\nPatch0: fix-it.patch",
+        ];
+        for case in cases {
+            let results = run_mini(&patch_spec(case));
+            assert!(
+                !has(&results, "patch-tag"),
+                "case {case}: {:?}",
+                lines_for(&results, "patch-tag")
+            );
+        }
+    }
+
+    #[test]
+    fn patch_tag_reports_a_warning_on_the_patch_line() {
+        let findings = findings_for(&patch_spec("Patch0: fix-it.patch"), "patch-tag");
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0], (Level::Warning, Some(7)));
     }
 
     #[test]
