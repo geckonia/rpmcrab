@@ -99,6 +99,20 @@ upstream = "https://github.com/rpm-software-management/rpmlint/issues/2"
 
 [[divergence]]
 case = "global"
+check = "SpecCheck"
+kind = "behaviour"
+reason = "A new port-only `patch-tag` warning flags a PatchN: line without a PATCH-* tag naming its file in the comment above it, and an UPSTREAM tag citing no reference. The frozen 2.10.0 reference has no patch-tag check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "SpecCheck"
+kind = "behaviour"
+reason = "A new port-only `patch-version-macro` error flags a Patch: file name carrying %{version} in any spelling, including through a %define: the file is renamed on every version bump. The frozen 2.10.0 reference has no patch-name check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "patch-not-applied"
 kind = "behaviour"
 reason = "Fixed behaviour per upstream rpmlint#1074: spec macros that wrap %autosetup (default: %forgeautosetup) count as patch-applying, so patch-not-applied stays quiet when they appear in %prep. The list lives in the config (PatchApplyingMacros) so distros can extend it; the frozen 2.10.0 reference only knows %autosetup/%autopatch."
