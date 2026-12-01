@@ -333,6 +333,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "macro-in-%changelog"),
     ("SpecCheck", "macro-in-comment"),
     ("SpecCheck", "make-check-outside-check-section"),
+    ("SpecCheck", "manual-strip-in-install"),
     ("SpecCheck", "more-than-one-%changelog-section"),
     ("SpecCheck", "no-%changelog-section"),
     ("SpecCheck", "no-copyright-comment"),

@@ -2784,6 +2784,13 @@ pub struct SpecCheck {
     saw_cmake_kf: bool,
     build_testing_on: bool,
     install_post_nil: bool,
+    /// #1650: shell-`if` nesting depth inside `%install` for the
+    /// manual-strip scan: a strip on a line the depth covers sits in
+    /// a conditional arm.
+    strip_if_depth: u32,
+    /// #1650: the here-document delimiter the manual-strip scan is
+    /// inside, if any: a heredoc body is content, not a command.
+    strip_heredoc: Option<String>,
     // Silent-constructs scan (#1020) state.
     sc_defines: Vec<(String, String)>,
     sc_main_name: Option<String>,
@@ -2932,6 +2939,8 @@ impl SpecCheck {
             saw_cmake_kf: false,
             build_testing_on: false,
             install_post_nil: false,
+            strip_if_depth: 0,
+            strip_heredoc: None,
             sc_defines: Vec::new(),
             sc_main_name: None,
             sc_version: None,
@@ -3248,6 +3257,8 @@ impl Check for SpecCheck {
         self.saw_cmake_kf = false;
         self.build_testing_on = false;
         self.install_post_nil = false;
+        self.strip_if_depth = 0;
+        self.strip_heredoc = None;
         self.sc_defines.clear();
         self.sc_main_name = None;
         self.sc_version = None;
@@ -3600,6 +3611,7 @@ impl SpecCheck {
         self.checkline_rust_tier1_arches_empty_fallback(pkg, out, line);
         self.checkline_make_check(pkg, out, line);
         self.checkline_dead_configure_flag(pkg, out, line);
+        self.checkline_manual_strip(pkg, out, line);
         self.checkline_setup(pkg, out, line);
         self.checkline_autopatch(pkg, out, line);
         self.checkline_patch_applying_macros(pkg, out, line);
@@ -3850,6 +3862,82 @@ impl SpecCheck {
         if let Ok(Some(caps)) = self.dead_configure_flag_re.captures(line) {
             let flag = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             self.info(out, pkg, Level::Warning, "dead-configure-flag", &[flag]);
+        }
+    }
+
+    /// #1650: a manual `strip` in `%install` fights the build's own
+    /// stripping -- rpm strips the installed binaries and splits the
+    /// debug info into `-debuginfo` itself -- and is a reviewer
+    /// finding. Only an unconditional strip of an installed file
+    /// fires: a strip inside an rpm conditional (`%if`-family, via
+    /// `cond_stack`) or a shell conditional arm (`if`/`then`/`fi`,
+    /// tracked across lines in `strip_if_depth`) is a deliberate
+    /// scoped choice the checker does not second-guess, a
+    /// here-document body is content rather than a command, and an
+    /// invocation that strips nothing in place (`-o`/`--output`,
+    /// `--version`/`--help`/`--info`, `-h`/`-V`) is not a manual
+    /// strip of the installed file. A bare `--only-keep-debug` still
+    /// strips in place, so it fires. A bare `strip` with no file
+    /// argument fires too: it dumps its usage and breaks the build
+    /// (cyrus-sasl). One finding per line, at the first unconditional
+    /// strip on it.
+    fn checkline_manual_strip(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if self.current_section != "install" {
+            self.strip_if_depth = 0;
+            self.strip_heredoc = None;
+            return;
+        }
+        if !self.cond_stack.is_empty() {
+            return;
+        }
+        // A here-document body is content, not a command: only its
+        // terminator line ends the body.
+        if let Some(delim) = &self.strip_heredoc {
+            if without_newline(line).trim() == delim {
+                self.strip_heredoc = None;
+            }
+            return;
+        }
+        let code = match comment_start_pos(line) {
+            Some(pos) => &line[..pos],
+            None => line,
+        };
+        let mut depth = self.strip_if_depth;
+        let mut fired = false;
+        for stmt in split_statements(code) {
+            match effective_keyword(&stmt.text).as_deref() {
+                Some("if") => {
+                    // The strip in the condition itself runs
+                    // unconditionally, so it is judged here; the arm
+                    // the `if` opens starts after `then`.
+                    if !fired && depth == 0 && strip_use_of(&stmt.text) == Some(StripUse::Manual) {
+                        fired = true;
+                    }
+                    depth = depth.saturating_add(1);
+                }
+                Some("fi") => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {
+                    if !fired && depth == 0 && strip_use_of(&stmt.text) == Some(StripUse::Manual) {
+                        fired = true;
+                    }
+                }
+            }
+        }
+        self.strip_if_depth = depth;
+        // A here-document opened on this line starts after it.
+        if self.strip_heredoc.is_none() {
+            self.strip_heredoc = heredoc_delimiter(code);
+        }
+        if fired {
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "manual-strip-in-install",
+                &[without_newline(line).trim()],
+            );
         }
     }
 
@@ -6270,6 +6358,46 @@ fn command_word(stmt: &str) -> Option<String> {
     None
 }
 
+/// The keyword a statement opens with, if any: the first word past
+/// assignments, `env`, `!` and a leading `do`/`then`/`else`/`elif`.
+/// `if`/`fi` can share a statement with those (`for f ...; do if ...
+/// ; then`, `then if ...; then`), and only the word after them counts
+/// for the `if` depth -- otherwise the `if` is missed and a strip in
+/// its arm is judged at the outer depth. A statement opening with `(`
+/// is a subshell (or arithmetic): any `if`/`fi` after it on that
+/// line lives inside the parens, and `split_statements` never splits
+/// there, so looking inside would leak the depth for the rest of
+/// %install. (A subshell `if` split across lines is not tracked; see
+/// the multi-line subshell limitation noted in the review.) Returns the
+/// basename, the way `command_word` does.
+fn effective_keyword(stmt: &str) -> Option<String> {
+    for raw in stmt.split_whitespace() {
+        // Scan the raw words for the subshell opener: `stmt_words`
+        // trims the parens away, so it cannot see it. The opener can
+        // hide behind `!`/`env`/assignments, so the check runs before
+        // the skip below.
+        if raw.starts_with('(') {
+            return None;
+        }
+        let word = if raw.starts_with('%') {
+            raw
+        } else {
+            raw.trim_matches(|c| matches!(c, '(' | ')' | '{' | '}' | ';'))
+        };
+        if word.is_empty()
+            || word == "!"
+            || word == "env"
+            || word == "do"
+            || matches!(word, "then" | "else" | "elif")
+            || is_assignment(word)
+        {
+            continue;
+        }
+        return Some(word.rsplit('/').next().unwrap_or(word).to_string());
+    }
+    None
+}
+
 /// The runner a statement invokes, if any. Only the statement's
 /// command position counts: prose mentioning a runner is not a run.
 fn runner_of(stmt: &str) -> Option<Runner> {
@@ -6337,6 +6465,126 @@ fn runner_of(stmt: &str) -> Option<Runner> {
         return Some(Runner::Pyunittest);
     }
     None
+}
+
+/// How a statement uses `strip`, if it invokes it at all (#1650).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StripUse {
+    /// An unconditional strip of an installed file.
+    Manual,
+    /// The strip sits in a shell conditional arm (`then`/`else`/`elif`).
+    Conditional,
+    /// The strip strips nothing in place (`-o`/`--output`,
+    /// `--version`/`--help`/`--info`).
+    NonStripping,
+}
+
+/// The words of a statement, trimmed the way `command_word` trims
+/// them: macro words keep their braces, other words lose surrounding
+/// group punctuation.
+fn stmt_words(stmt: &str) -> Vec<&str> {
+    stmt.split_whitespace()
+        .map(|t| {
+            if t.starts_with('%') {
+                t
+            } else {
+                t.trim_matches(|c| matches!(c, '(' | ')' | '{' | '}' | ';'))
+            }
+        })
+        .collect()
+}
+
+/// The `strip` invocation a statement carries, if any. The command
+/// word must be `strip` -- bare, absolute (`/usr/bin/strip`), or the
+/// `%{__strip}`/`%__strip` macro -- reached past assignments, `env`,
+/// `!`, a leading `if` (whose condition runs unconditionally) and a
+/// leading `do` (a loop body runs). A strip after `then`/`else`/`elif`
+/// is conditional; one whose options redirect the output or only
+/// report strips nothing in place.
+fn strip_use_of(stmt: &str) -> Option<StripUse> {
+    let words = stmt_words(stmt);
+    let mut i = 0;
+    let mut after_branch = false;
+    while i < words.len() {
+        let word = words[i];
+        if word.is_empty()
+            || word == "!"
+            || word == "env"
+            || word == "if"
+            || word == "do"
+            || is_assignment(word)
+        {
+            i += 1;
+            continue;
+        }
+        if matches!(word, "then" | "else" | "elif") {
+            after_branch = true;
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let word = words.get(i)?;
+    let base = word.rsplit('/').next().unwrap_or(word);
+    if base != "strip" && *word != "%{__strip}" && *word != "%__strip" {
+        return None;
+    }
+    if after_branch {
+        return Some(StripUse::Conditional);
+    }
+    if strip_redirects_output(&words[i + 1..]) {
+        return Some(StripUse::NonStripping);
+    }
+    Some(StripUse::Manual)
+}
+
+/// Whether `strip`'s options keep it from stripping an installed
+/// file in place: `-o`/`--output` writes the stripped copy elsewhere,
+/// and `--version`/`--help`/`--info` only report. Every other option
+/// (`-s`, `-g`, `--strip-unneeded`, `-R`, `-N`, `-K`, `-p`, ...) still
+/// strips the file in place -- including bare `--only-keep-debug`,
+/// which strips everything but the debug info from the file itself
+/// (binutils: "Strip everything but the debug information"; only
+/// `-o`/`--output` writes elsewhere). Option parsing stops at `--`; a
+/// short option that takes a value (`-F`, `-R`, `-N`, `-K`, `-o`)
+/// consumes the rest of its token, or the next word when the token
+/// ends there.
+fn strip_redirects_output(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "--" {
+            return false;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or(long);
+            if matches!(name, "output" | "version" | "help" | "info") {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.len() > 1 && arg.starts_with('-') {
+            let mut consumes_next = false;
+            for (idx, c) in arg[1..].char_indices() {
+                match c {
+                    'o' | 'h' | 'V' => return true,
+                    'F' | 'R' | 'N' | 'K' => {
+                        consumes_next = idx + 1 == arg.len() - 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+            if consumes_next {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The operator preceding a statement in its logical line.
@@ -12710,6 +12958,185 @@ Patch0: foo.patch
         assert!(
             flat.contains("no-ops") && flat.contains("Drop them"),
             "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn manual_strip_in_install_1650() {
+        // Fires: a bare strip of an installed binary in %install.
+        let fired = run_mini("Name: foo\n%install\nstrip %{buildroot}%{_bindir}/foo\n");
+        let lines = lines_for(&fired, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {fired:?}");
+        assert!(
+            lines[0].contains("W: manual-strip-in-install"),
+            "line: {}",
+            lines[0]
+        );
+        // Fires: absolute path, the %{__strip} macro form, and no
+        // file argument at all (cyrus-sasl: a bare /usr/bin/strip
+        // dumped its usage and broke the build).
+        for cmd in [
+            "/usr/bin/strip %{buildroot}%{_bindir}/foo",
+            "%{__strip} %{buildroot}%{_bindir}/foo",
+            "/usr/bin/strip",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // Fires: options that still strip the file in place, a strip
+        // after &&, and two strips on one line (one finding).
+        for cmd in [
+            "strip -s %{buildroot}%{_bindir}/foo",
+            "strip -g %{buildroot}%{_bindir}/foo",
+            "strip --strip-unneeded %{buildroot}%{_bindir}/foo",
+            "strip --only-keep-debug %{buildroot}%{_bindir}/foo",
+            "strip --only-keep-debug %{buildroot}%{_bindir}/foo.debug %{buildroot}%{_bindir}/foo",
+            "%make_install && strip %{buildroot}%{_bindir}/foo",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        let twice = run_mini(
+            "Name: foo\n%install\nstrip %{buildroot}%{_bindir}/a; strip %{buildroot}%{_bindir}/b\n",
+        );
+        assert_eq!(
+            lines_for(&twice, "manual-strip-in-install").len(),
+            1,
+            "results: {twice:?}"
+        );
+        // Fires: a strip as an `if` condition runs unconditionally,
+        // and a strip after the closing `fi` on the same line.
+        let cond_run = run_mini(
+            "Name: foo\n%install\nif strip %{buildroot}%{_bindir}/foo; then echo ok; fi\n",
+        );
+        assert!(
+            has(&cond_run, "manual-strip-in-install"),
+            "results: {cond_run:?}"
+        );
+        let after_fi = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then echo hi; fi; strip %{buildroot}%{_bindir}/foo\n",
+        );
+        assert!(
+            has(&after_fi, "manual-strip-in-install"),
+            "results: {after_fi:?}"
+        );
+        // Quiet: an `if` sharing its statement with `do`/`then`/
+        // `else` still opens an arm -- a strip inside it is
+        // conditional, not a manual strip.
+        for line in [
+            "for f in a b; do if [ -f \"$f\" ]; then strip %{buildroot}%{_bindir}/foo; fi; done",
+            "if [ -f a ]; then if [ -f b ]; then strip %{buildroot}%{_bindir}/foo; fi; fi",
+            "if [ -f a ]; then echo a; else if [ -f b ]; then strip %{buildroot}%{_bindir}/foo; fi; fi",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{line}\n"));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{line}: {results:?}"
+            );
+        }
+        // Quiet: the same `do if` arm split across lines -- the
+        // strip on the middle line sits inside the arm. This is the
+        // case that pins the fix: on the pre-fix code the `if`
+        // sharing its statement with `do` is missed, the depth stays
+        // 0, and the strip on the next line fires.
+        let do_if_multi = run_mini(
+            "Name: foo\n%install\nfor f in a b; do if [ -f \"$f\" ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi; done\n",
+        );
+        assert!(
+            !has(&do_if_multi, "manual-strip-in-install"),
+            "results: {do_if_multi:?}"
+        );
+        // Fires: the depth recovers after the arm closes, and a strip
+        // in a `do if` condition runs unconditionally.
+        for line in [
+            "for f in a b; do if [ -f \"$f\" ]; then echo x; fi; strip %{buildroot}%{_bindir}/foo; done",
+            "for f in a b; do if strip %{buildroot}%{_bindir}/foo; then echo x; fi; done",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{line}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{line}: {results:?}"
+            );
+        }
+        // Quiet: outside %install.
+        for sec in ["%prep", "%build", "%check", "%post"] {
+            let results = run_mini(&format!(
+                "Name: foo\n{sec}\nstrip %{{buildroot}}%{{_bindir}}/foo\n"
+            ));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{sec}: {results:?}"
+            );
+        }
+        // Quiet: inside an rpm conditional.
+        let rpm_cond = run_mini(
+            "Name: foo\n%install\n%ifarch x86_64\nstrip %{buildroot}%{_bindir}/foo\n%endif\n",
+        );
+        assert!(
+            !has(&rpm_cond, "manual-strip-in-install"),
+            "results: {rpm_cond:?}"
+        );
+        // Quiet: a shell conditional arm, on one line and across lines.
+        let shell_one = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then strip %{buildroot}%{_bindir}/foo; fi\n",
+        );
+        assert!(
+            !has(&shell_one, "manual-strip-in-install"),
+            "results: {shell_one:?}"
+        );
+        let shell_multi = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
+        );
+        assert!(
+            !has(&shell_multi, "manual-strip-in-install"),
+            "results: {shell_multi:?}"
+        );
+        // Quiet: invocations that strip nothing in place --
+        // -o/--output writes the stripped copy elsewhere, and
+        // --version only reports. `--only-keep-debug` on its own
+        // still strips in place; it only stays quiet combined
+        // with -o, which writes elsewhere.
+        for cmd in [
+            "strip -o /tmp/foo.stripped %{buildroot}%{_bindir}/foo",
+            "strip --output=/tmp/foo.stripped %{buildroot}%{_bindir}/foo",
+            "strip --only-keep-debug -o /tmp/foo.dbg %{buildroot}%{_bindir}/foo",
+            "strip --version",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // Quiet: a comment, prose mentioning strip, and other
+        // commands (only the `strip` command itself is covered).
+        for text in [
+            "Name: foo\n%install\n# strip %{buildroot}%{_bindir}/foo\n",
+            "Name: foo\n%install\necho strip the binaries\n",
+            "Name: foo\n%install\nllvm-strip %{buildroot}%{_bindir}/foo\n",
+            "Name: foo\n%install\nstrip-nondeterminism %{buildroot}%{_bindir}/foo\n",
+        ] {
+            let results = run_mini(text);
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{text}: {results:?}"
+            );
+        }
+        // Quiet: a strip in a here-document body is content, not a
+        // command -- and the strip after the terminator still fires.
+        let heredoc = run_mini(
+            "Name: foo\n%install\ncat > README <<EOF\nstrip the paint\nEOF\nstrip %{buildroot}%{_bindir}/foo\n",
+        );
+        assert_eq!(
+            lines_for(&heredoc, "manual-strip-in-install").len(),
+            1,
+            "results: {heredoc:?}"
         );
     }
 
