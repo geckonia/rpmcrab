@@ -155,7 +155,8 @@ case or an explicit ledger entry):
 - `PAMModulesCheck`: ghost files now emit `E: pam-ghost-module` instead of
   being skipped.
 - `SpecCheck`: new `E: obsolete-suse-version-check` / `E:
-  invalid-suse-version-check` from `%suse_version` comparisons.
+  invalid-suse-version-check` from `%suse_version` comparisons, and new
+  `W: sle-version-check` from `%sle_version` / `%sles_version` comparisons.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`.
 - `FilesCheck`: `/var/spool/mail` dropped from `STANDARD_DIRS`.
 - `LogrotateCheck`: `/usr/etc/logrotate.d/` is now also accepted.

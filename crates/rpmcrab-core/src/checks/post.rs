@@ -2882,15 +2882,16 @@ fn posttrans_mention_tokens(posttrans: &str) -> HashSet<String> {
     )))
 }
 
-/// The icon-theme cache ghost: `/usr/share/icons/<theme>/icon-theme.cache`,
+/// The icon-theme cache path: `/usr/share/icons/<theme>/icon-theme.cache`,
 /// with exactly one path component (the theme name) between the icons
 /// directory and the cache file. openSUSE creates these caches with a
 /// file trigger (gtk3-tools, over `/usr/share/icons`); the package's
 /// own `%post` never creates them, so the cache ghost is the
 /// trigger's to create and does not count toward
-/// `ghost-files-without-postin` (#1172). Deeper or shallower shapes
-/// are ordinary ghosts.
-fn is_icon_theme_cache(path: &str) -> bool {
+/// `ghost-files-without-postin` (#1172), and a real empty cache is the
+/// `zero-length-icon-theme-cache` finding in FilesCheck. Deeper or
+/// shallower shapes are ordinary paths.
+pub(crate) fn is_icon_theme_cache(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/usr/share/icons/") else {
         return false;
     };

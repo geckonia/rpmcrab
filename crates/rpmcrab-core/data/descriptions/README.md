@@ -80,14 +80,14 @@ Provenance, verified against the pinned reference (`84848c0`):
   The two date entries are reworded (the reference phrasing is garbled;
   the harm is non-reproducible builds). Ledgered in
   `tests/parity/divergences.toml`.
-- `SpecCheck.toml` — the reference file, plus eleven port-only entries:
+- `SpecCheck.toml` — the reference file, plus twelve port-only entries:
   `translated-description` (upstream rpmlint#2), `license-file-as-doc`
   and `no-license-file-in-spec` (#821), the five %check-soundness
   entries `check-exit-status-masked`, `check-pipeline-status-masked`,
   `negated-command-not-last`, `with-macro-expands-empty` and
   `ctest-with-testing-disabled` (#1019), and `subpackage-without-files`,
   `comment-in-continued-command` and `spec-tag-as-shell-variable`
-  (#1020). The reference has no such
+  (#1020), and `sle-version-check` (#1648). The reference has no such
   findings, so `--explain` would print `Unknown message` for them;
   minus the eleven entries dropped with their deliberately-removed findings
   (`no-buildroot-tag`, `hardcoded-path-in-buildroot-tag`,
@@ -129,7 +129,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   `symlink-crontab-file` entries dropped
   with their deliberately-removed findings (issue #883). Plus the
   port-only `manpage-dangling-so-ref`, `sysconfig-fillup-usage`,
-  `systemd-preset-packaged` and `symlink-loop` entries: the reference has no such findings, so `--explain` would
+  `systemd-preset-packaged`, `symlink-loop` and
+  `zero-length-icon-theme-cache` entries: the reference has no such findings, so `--explain` would
   print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`.
 - `SourceCheck.toml` — the reference file, minus the

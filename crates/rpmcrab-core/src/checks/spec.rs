@@ -32,11 +32,14 @@
 //! openSUSE-only
 //! `obsolete-suse-version-check` / `invalid-suse-version-check` are part of
 //! the reference flavour and are implemented. Deliberate divergences are
-//! ledgered in `tests/parity/divergences.toml`.
+//! ledgered in `tests/parity/divergences.toml`. `sle-version-check` is a
+//! port-only audit flag over `%sle_version` / `%sles_version`
+//! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! One finding has no reference counterpart: `translated-description` for
+//! Two findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
-//! rpm-software-management/rpmlint#2).
+//! rpm-software-management/rpmlint#2) and `sle-version-check` for
+//! `%sle_version` / `%sles_version` comparisons (#1648).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -128,6 +131,14 @@ static SUSE_VERSION_RE: OnceLock<Regex> = OnceLock::new();
 fn suse_version_re() -> &'static Regex {
     SUSE_VERSION_RE.get_or_init(|| {
         Regex::new(r"%({|{\?)?suse_version}?\s*[<>=]+\s*(?P<version>\d+)").expect("static regex")
+    })
+}
+
+static SLE_VERSION_RE: OnceLock<Regex> = OnceLock::new();
+fn sle_version_re() -> &'static Regex {
+    SLE_VERSION_RE.get_or_init(|| {
+        Regex::new(r"%({|{\?)?(sles|sle)_version}?\s*[!<>=]+\s*(?P<version>\d+)")
+            .expect("static regex")
     })
 }
 
@@ -1661,6 +1672,7 @@ pub struct SpecCheck {
     buildprereq_re: Regex,
     prereq_re: Regex,
     suse_version_re: Regex,
+    sle_version_re: Regex,
     make_check_re: Regex,
     rpm_buildroot_re: Regex,
     libdir_re: Regex,
@@ -1811,6 +1823,7 @@ impl SpecCheck {
             buildprereq_re: buildprereq_re().clone(),
             prereq_re: prereq_re().clone(),
             suse_version_re: suse_version_re().clone(),
+            sle_version_re: sle_version_re().clone(),
             make_check_re: make_check_re().clone(),
             rpm_buildroot_re: rpm_buildroot_re().clone(),
             libdir_re: libdir_re().clone(),
@@ -2805,6 +2818,7 @@ impl SpecCheck {
         self.checkline_package_buildarch(pkg, out, line);
         self.checkline_package_packager(pkg, out, line);
         self.checkline_package_suse_prefix(pkg, out, line);
+        self.checkline_package_sle_version(pkg, out, line);
         self.checkline_package_prereq(pkg, out, line);
         self.checkline_package_buildprereq(pkg, out, line);
         self.checkline_package_requires(pkg, out, line);
@@ -2893,6 +2907,25 @@ impl SpecCheck {
                     &[&detail],
                 );
             }
+        }
+    }
+
+    fn checkline_package_sle_version(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        // A commented-out guard is not a guard.
+        if line.trim_start().starts_with('#') {
+            return;
+        }
+        if let Ok(Some(caps)) = self.sle_version_re.captures(line) {
+            // The detail is the matched version string: the parse
+            // round-trip only normalised leading zeros, and collapsed
+            // absurd digit strings to `0` on `i64` overflow.
+            let detail = caps.name("version").map(|m| m.as_str()).unwrap_or("");
+            // Every `%sle_version` / `%sles_version` comparison is an
+            // audit flag, not a verdict on the version: unlike
+            // `suse_version` there is no obsolete/invalid boundary to
+            // draw, so the finding asks a human to check whether the
+            // guarded code is still needed and the version still right.
+            self.info(out, pkg, Level::Warning, "sle-version-check", &[detail]);
         }
     }
 
@@ -6432,6 +6465,141 @@ mod tests {
         // misses the common `%{suse_version}` form; we match it too.
         let results = run_mini("Name: foo\n%if %{suse_version} < 1000\n%endif\n");
         assert!(has(&results, "obsolete-suse-version-check"), "{results:?}");
+    }
+
+    #[test]
+    fn sle_version_check_fires() {
+        // #1648: the canonical guard spelling, with the `0%{?...}`
+        // wrapping, fires with the compared version as detail, and does
+        // not trip either suse-version check.
+        let results = run_mini("Name: foo\n%if 0%{?sle_version} >= 150000\n%endif\n");
+        let lines = lines_for(&results, "sle-version-check");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(lines[0].contains("W: sle-version-check 150000"));
+        assert!(
+            !has(&results, "obsolete-suse-version-check")
+                && !has(&results, "invalid-suse-version-check"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn sle_version_check_fires_for_sles_spelling() {
+        let results = run_mini("Name: foo\n%if 0%{?sles_version} >= 150000\n%endif\n");
+        let lines = lines_for(&results, "sle-version-check");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(lines[0].contains("W: sle-version-check 150000"));
+    }
+
+    #[test]
+    fn sle_version_check_fires_for_every_macro_spelling() {
+        // Bare `%sle_version`, braced `%{sle_version}` and
+        // `%{?sle_version}` all count, as do the `sles_version` forms;
+        // the check mirrors the suse-version regex, which matches the
+        // same three spellings.
+        for guard in [
+            "%sle_version >= 150000",
+            "%{sle_version} >= 150000",
+            "%{?sle_version} >= 150000",
+            "%sles_version >= 150000",
+            "%{sles_version} >= 150000",
+            "%{?sles_version} >= 150000",
+        ] {
+            let spec = format!("Name: foo\n%if {guard}\n%endif\n");
+            let results = run_mini(&spec);
+            assert!(has(&results, "sle-version-check"), "{guard}: {results:?}");
+        }
+    }
+
+    #[test]
+    fn sle_version_check_fires_for_other_operators() {
+        // `<`, `==`, `!=`, `<=` and `>` guards need the audit as much as
+        // `>=` ones.
+        for guard in [
+            "%{?sle_version} < 150000",
+            "%{?sle_version} == 150000",
+            "%{?sle_version} != 150000",
+            "%{?sle_version} <= 150000",
+            "%{?sle_version} > 150000",
+        ] {
+            let spec = format!("Name: foo\n%if {guard}\n%endif\n");
+            let results = run_mini(&spec);
+            assert!(has(&results, "sle-version-check"), "{guard}: {results:?}");
+        }
+    }
+
+    #[test]
+    fn sle_version_check_stays_quiet() {
+        // #1648: other version macros, bare mentions without a
+        // comparison, and mentions in comments/prose stay quiet.
+        let quiet = [
+            // Another version macro entirely.
+            "Name: foo\n%if %{?suse_version} >= 150000\n%endif\n",
+            // Bare macro, no comparison: presence, not a guard.
+            "Name: foo\n%if 0%{?sle_version}\n%endif\n",
+            // Comment mention without a comparison.
+            "Name: foo\n# sle_version guards need audit\n",
+            // A comparison spelled out in %description prose: the
+            // package-section check never sees it.
+            "Name: foo\n%description\n%if 0%{?sle_version} >= 150000\n",
+            // Conditional-with-text form: a default value, not a guard.
+            "Name: foo\n%if %{?sle_version:150000}\n%endif\n",
+            // A macro as the compared version: no literal version, no guard.
+            "Name: foo\n%if %{?sle_version} >= %{sle_version}\n%endif\n",
+        ];
+        for spec in quiet {
+            let results = run_mini(spec);
+            assert!(!has(&results, "sle-version-check"), "{spec}: {results:?}");
+        }
+    }
+
+    #[test]
+    fn sle_version_check_stays_quiet_for_commented_comparison() {
+        // A commented-out guard is not a guard.
+        for spec in [
+            "Name: foo\n# %if 0%{?sle_version} >= 150000\n",
+            "Name: foo\n  # %if 0%{?sle_version} >= 150000\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(!has(&results, "sle-version-check"), "{spec}: {results:?}");
+        }
+    }
+
+    #[test]
+    fn sle_version_check_stays_quiet_outside_package_section() {
+        // The check mirrors the suse-version checks: it only runs on
+        // preamble lines, so guards in script sections stay quiet.
+        for section in ["%build", "%prep", "%install", "%check"] {
+            let spec = format!("Name: foo\n{section}\n%if 0%{{?sle_version}} >= 150000\n");
+            let results = run_mini(&spec);
+            assert!(
+                !has(&results, "sle-version-check"),
+                "{section}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sle_version_check_detail_uses_matched_version() {
+        // The detail is the matched version string, not a parse
+        // round-trip: leading zeros survive and absurd digit strings do
+        // not collapse to `0` on `i64` overflow.
+        let results = run_mini("Name: foo\n%if 0%{?sle_version} >= 0150000\n%endif\n");
+        let lines = lines_for(&results, "sle-version-check");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(
+            lines[0].contains("W: sle-version-check 0150000"),
+            "{results:?}"
+        );
+        let huge = "99999999999999999999999999";
+        let spec = format!("Name: foo\n%if 0%{{?sle_version}} >= {huge}\n%endif\n");
+        let results = run_mini(&spec);
+        let lines = lines_for(&results, "sle-version-check");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(
+            lines[0].contains(&format!("W: sle-version-check {huge}")),
+            "{results:?}"
+        );
     }
 
     #[test]

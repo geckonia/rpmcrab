@@ -409,6 +409,10 @@ section.
 http://ftp.rpm.org/max-rpm/s1-rpm-anywhere-specifying-file-attributes.html
 """
 
+zero-length-icon-theme-cache="""
+The package ships an empty icon-theme.cache file. The cache is generated at install time by the icon-theme file trigger, so the package must list it as %ghost instead: use %icon_theme_cache_create_ghost in %install and %ghost %{_datadir}/icons/<theme>/icon-theme.cache in %files.
+"""
+
 debug-files-in-non-debug-package="""
 The package contains debug files but is not a debug package. Debug files belong in a separate debuginfo package.
 """
