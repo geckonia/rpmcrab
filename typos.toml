@@ -67,11 +67,11 @@ extend-glob = ["**/filter.rs"]
 extend-words = { recieve = "recieve", patern = "patern" }
 
 # SPDX ID table tokens: "iMatix" tokenizes as i + Matix, ND is "No
-# Derivatives" in CC IDs, CAPEC-TOU is a genuine ID. Scoped to the table
+# Derivatives" in CC IDs, CAPEC-TOU is a genuine ID, BaKoMa is a genuine ID. Scoped to the table
 # so the allow-list does not silence these tokens repo-wide.
 [type.spdx]
 extend-glob = ["**/spdx.rs"]
-extend-words = { matix = "matix", nd = "nd", tou = "tou" }
+extend-words = { matix = "matix", nd = "nd", tou = "tou", ba = "ba" }
 
 # informations and libary are deliberate misspellings in the spelling
 # tests in spellcheck.rs: they prove the supplementary wordlist does
