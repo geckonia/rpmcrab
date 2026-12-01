@@ -98,8 +98,8 @@ UPSTREAM_REPO = "rpm-software-management/rpmlint"
 PINS = {
     # flavor: (sha, date, branch, config_subdir)
     "opensuse": (
-        "6cd551cdfe9e1d56e84074c45d247f7f192cef90",
-        "2026-11-09",
+        "a3213a188d1183d77d0bcc4b4ea940e22cef67ff",
+        "2026-11-26",
         "opensuse",
     ),
 }

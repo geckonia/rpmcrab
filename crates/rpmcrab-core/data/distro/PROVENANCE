@@ -2,7 +2,7 @@
 # Upstream owns these configs until rpmlint is fully superseded;
 # the monthly distro-config-sync CI job refreshes them.
 # upstream_repo = https://github.com/rpm-software-management/rpmlint
-# opensuse: opensuse @ 6cd551cdfe9e1d56e84074c45d247f7f192cef90 (2026-11-09)
+# opensuse: opensuse @ a3213a188d1183d77d0bcc4b4ea940e22cef67ff (2026-11-26)
 # opensuse-whitelists: opensuse @ a3213a188d1183d77d0bcc4b4ea940e22cef67ff (2026-11-26)
 #
 # Extra Filters appended (not from upstream; see EXTRA_FILTERS):
@@ -169,14 +169,10 @@
 # Pruned whitelist stanzas (packages gone from Tumbleweed):
 #   whitelist: dropped [[FileDigestGroup]] stanza for 'rpmlint-integration-test' (rpmlint’s own synthetic integration-test package; not real distro policy, not shipped in Factory or Leap)
 #   whitelist: dropped [[FileDigestGroup]] stanza for 'sddm-kalpa' (removed from Factory (bsc#1232647))
-#   whitelist: dropped [[FileDigestGroup]] stanza for 'foomuuri' (removed from Factory (bsc#1254385))
-#   whitelist: dropped [[FileDigestGroup]] stanza for 'foomuuri-firewalld' (removed from Factory (bsc#1254385))
 #   whitelist: dropped [[FileDigestGroup]] stanza for 'snapd' (removed from Factory (bsc#1256175, bsc#1248682, bsc#1261739))
 #   whitelist: KEPT [[FileDigestGroup]] stanza for txnupd-maintenance-tools — package present in Factory, needs a fresh audit before any allowance is trusted
 #   whitelist: dropped [[DeviceFilesWhitelist]] stanza for 'rpmlint-integration-test' (rpmlint’s own synthetic integration-test package; not real distro policy, not shipped in Factory or Leap)
-#   whitelist: dropped [[FileDigestGroup]] stanza for 'pam_userpass' (removed from Factory; legacy: not audited)
 #   whitelist: dropped [[FileDigestGroup]] stanza for 'pam-ssh-agent' (removed from Factory (bsc#1274633))
-#   whitelist: dropped [[FileDigestGroup]] stanza for 'lxd' (removed from Factory after the Canonical license change (replaced by incus); not in SLE 16)
 #   whitelist: dropped [[SystemdTmpfilesWhitelist]] stanza for 'rpmlint-integration-test' (rpmlint’s own synthetic integration-test package; not real distro policy, not shipped in Factory or Leap)
 #   whitelist: dropped [[SystemdTmpfilesWhitelist]] stanza for 'snapd' (removed from Factory (bsc#1256175, bsc#1248682, bsc#1261739))
 #   whitelist: dropped [[WorldWritableWhitelist]] stanza for 'rpmlint-integration-test' (rpmlint’s own synthetic integration-test package; not real distro policy, not shipped in Factory or Leap)

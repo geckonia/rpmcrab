@@ -59,6 +59,7 @@ nodigests = [
     "glob:*/security/pam_u2f.so",
 ]
 
+
 [[FileDigestGroup]]
 package = "pam_mount"
 type = "pam"
@@ -544,3 +545,4 @@ nodigests = [
     "glob:*/security/pam_debuginfo.so",
     "glob:*/security/pam_unix_ng.so"
 ]
+
