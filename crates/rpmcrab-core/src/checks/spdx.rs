@@ -8,7 +8,7 @@
 /// Non-deprecated SPDX license IDs: the suggestion pool for
 /// `invalid-license-spellcheck`.
 ///
-/// SPDX license list version: 8791eda
+/// SPDX license list version: 4103e93
 /// Regenerate with `scripts/generate-spdx-list.py`; do not edit the list by hand.
 pub const SPDX_LICENSE_IDS: &[&str] = &[
     // BEGIN GENERATED SPDX IDs
@@ -86,6 +86,7 @@ pub const SPDX_LICENSE_IDS: &[&str] = &[
     "BSD-3-Clause-Tso",
     "BSD-3-Clause-acpica",
     "BSD-3-Clause-flex",
+    "BSD-3-Clause-pos-unchanged",
     "BSD-4-Clause",
     "BSD-4-Clause-Shortened",
     "BSD-4-Clause-UC",
@@ -105,6 +106,7 @@ pub const SPDX_LICENSE_IDS: &[&str] = &[
     "BSD-ask-to-endorse",
     "BSL-1.0",
     "BUSL-1.1",
+    "BaKoMa",
     "Baekmuk",
     "Bahyph",
     "Barr",
@@ -324,6 +326,7 @@ pub const SPDX_LICENSE_IDS: &[&str] = &[
     "HPND-SMC",
     "HPND-UC",
     "HPND-UC-export-US",
+    "HPND-X11",
     "HPND-doc",
     "HPND-doc-sell",
     "HPND-export-US",
@@ -414,6 +417,7 @@ pub const SPDX_LICENSE_IDS: &[&str] = &[
     "MIT-advertising",
     "MIT-enna",
     "MIT-feh",
+    "MIT-kdevelop-ideal",
     "MIT-open-group",
     "MIT-testregex",
     "MITNFA",
@@ -526,6 +530,7 @@ pub const SPDX_LICENSE_IDS: &[&str] = &[
     "OpenVision",
     "PADL",
     "PDDL-1.0",
+    "PDL-Japan-1.0",
     "PHP-3.0",
     "PHP-3.01",
     "PPL",
