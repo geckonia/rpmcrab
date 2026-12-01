@@ -1664,25 +1664,25 @@ fn cond_contexts_compatible(a: &[CondFrame], b: &[CondFrame]) -> bool {
     true
 }
 
-/// `patch-version-macro` / `patch-tag` (#1646): the `PATCH-*` tag and
-/// `%{version}` checks for `Patch:` lines.
-///
-/// The tag vocabulary is the openSUSE convention: `FIX` / `FEATURE`
-/// × `UPSTREAM` / `OPENSUSE` / `SLE`, plus `NEEDS-REBASE` for
-/// temporarily-disabled patches. The tag comment sits on the line(s)
-/// directly above the `Patch:` line and names the file it tags; an
-/// UPSTREAM tag cites a reference (URL, forge link, commit hash, bug
-/// id). The version-macro matcher follows rpm's expansion, verified
-/// against `rpm --eval` with `version` 1.2.3: `%version`,
-/// `%{version}`, `%{?version}` and `%{version:<anything>}` expand to
-/// the version (a `:suffix` on a non-parametric macro is an ignored
-/// argument), while `%{version-foo}`, `%{version.1}` and
-/// `%{versioned}` are different macros left literal,
-/// `%{?version:bar}` expands to the branch, and `%%{version}` is an
-/// escaped literal. A nested `%{version}` inside another macro's
-/// branch still expands -- even when the outer macro stays literal --
-/// so the scan descends into every non-plain brace; the only dead
-/// branch is `%{!?version:...}`, where `version` is always defined.
+// `patch-version-macro` / `patch-tag` (#1646): the `PATCH-*` tag and
+// `%{version}` checks for `Patch:` lines.
+//
+// The tag vocabulary is the openSUSE convention: `FIX` / `FEATURE`
+// × `UPSTREAM` / `OPENSUSE` / `SLE`, plus `NEEDS-REBASE` for
+// temporarily-disabled patches. The tag comment sits on the line(s)
+// directly above the `Patch:` line and names the file it tags; an
+// UPSTREAM tag cites a reference (URL, forge link, commit hash, bug
+// id). The version-macro matcher follows rpm's expansion, verified
+// against `rpm --eval` with `version` 1.2.3: `%version`,
+// `%{version}`, `%{?version}` and `%{version:<anything>}` expand to
+// the version (a `:suffix` on a non-parametric macro is an ignored
+// argument), while `%{version-foo}`, `%{version.1}` and
+// `%{versioned}` are different macros left literal,
+// `%{?version:bar}` expands to the branch, and `%%{version}` is an
+// escaped literal. A nested `%{version}` inside another macro's
+// branch still expands -- even when the outer macro stays literal --
+// so the scan descends into every non-plain brace; the only dead
+// branch is `%{!?version:...}`, where `version` is always defined.
 
 /// A `PATCH-*` tag: `FIX` / `FEATURE` × `UPSTREAM` / `OPENSUSE` /
 /// `SLE`, plus `NEEDS-REBASE` for temporarily-disabled patches.
@@ -1777,10 +1777,10 @@ fn patch_tag_has_url_reference(text: &str) -> bool {
     for prefix in ["http://", "https://"] {
         for (i, _) in lower.match_indices(prefix) {
             let after = &lower[i + prefix.len()..];
-            if let Some(c) = after.chars().next() {
-                if !c.is_whitespace() {
-                    return true;
-                }
+            if let Some(c) = after.chars().next()
+                && !c.is_whitespace()
+            {
+                return true;
             }
         }
     }
