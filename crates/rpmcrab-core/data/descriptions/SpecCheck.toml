@@ -33,6 +33,20 @@ apply patches are, in order:
  * %setup / %patch -P <N> -p 1 (upper case P denotes patch number,
    lower case is the usual patch -p<num> strip level)
 """
+patch-tag="""
+The Patch: line has no PATCH-* tag in the comment above it, the tag
+does not name the patch file, or an UPSTREAM tag cites no reference.
+Tag the patch so its origin stays traceable: PATCH-FIX-UPSTREAM,
+PATCH-FIX-OPENSUSE, PATCH-FIX-SLE, PATCH-FEATURE-UPSTREAM,
+PATCH-FEATURE-OPENSUSE, PATCH-FEATURE-SLE, or PATCH-NEEDS-REBASE,
+naming the file, with a URL, forge link, commit hash, or bug id for
+UPSTREAM tags.
+"""
+patch-version-macro="""
+The Patch: file name contains %{version} in any spelling, including
+through a %define. The file is renamed on every version bump; spell
+the current file name literally.
+"""
 obsolete-tag="""
 The following tags are obsolete: Copyright and Serial. They must
 be replaced by License and Epoch respectively.
