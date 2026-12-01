@@ -80,14 +80,15 @@ Provenance, verified against the pinned reference (`84848c0`):
   The two date entries are reworded (the reference phrasing is garbled;
   the harm is non-reproducible builds). Ledgered in
   `tests/parity/divergences.toml`.
-- `SpecCheck.toml` — the reference file, plus twelve port-only entries:
+- `SpecCheck.toml` — the reference file, plus fourteen port-only entries:
   `translated-description` (upstream rpmlint#2), `license-file-as-doc`
   and `no-license-file-in-spec` (#821), the five %check-soundness
   entries `check-exit-status-masked`, `check-pipeline-status-masked`,
   `negated-command-not-last`, `with-macro-expands-empty` and
-  `ctest-with-testing-disabled` (#1019), and `subpackage-without-files`,
+  `ctest-with-testing-disabled` (#1019), `subpackage-without-files`,
   `comment-in-continued-command` and `spec-tag-as-shell-variable`
-  (#1020), and `sle-version-check` (#1648). The reference has no such
+  (#1020), sle-version-check (#1648), and `patch-tag` and `patch-version-macro`
+  (#1646). The reference has no such
   findings, so `--explain` would print `Unknown message` for them;
   minus the eleven entries dropped with their deliberately-removed findings
   (`no-buildroot-tag`, `hardcoded-path-in-buildroot-tag`,
