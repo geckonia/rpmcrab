@@ -1732,10 +1732,6 @@ fn find_patch_tag_from(line: &str, from: usize) -> Option<(&'static str, bool, u
     None
 }
 
-fn find_patch_tag(line: &str) -> Option<(&'static str, bool)> {
-    find_patch_tag_from(line, 0).map(|(tag, is_upstream, _)| (tag, is_upstream))
-}
-
 /// Every `PATCH-*` tag on a line, in order: a second tag may follow
 /// the first on the same line.
 fn find_patch_tags(line: &str) -> Vec<(&'static str, bool)> {
