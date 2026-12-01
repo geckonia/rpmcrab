@@ -129,7 +129,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   `symlink-crontab-file` entries dropped
   with their deliberately-removed findings (issue #883). Plus the
   port-only `manpage-dangling-so-ref`, `sysconfig-fillup-usage`,
-  `systemd-preset-packaged` and `symlink-loop` entries: the reference has no such findings, so `--explain` would
+  `systemd-preset-packaged`, `symlink-loop` and
+  `zero-length-icon-theme-cache` entries: the reference has no such findings, so `--explain` would
   print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`.
 - `SourceCheck.toml` — the reference file, minus the

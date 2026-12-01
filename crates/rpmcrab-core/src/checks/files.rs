@@ -28,6 +28,7 @@ use indexmap::IndexMap;
 use super::fhs::cross_sysroot_matches;
 use super::filelist::sysconfig_good_matches;
 use super::is_match;
+use super::post::is_icon_theme_cache;
 use super::shared::{
     class_header_detail, devel_regex, is_ghost_file, is_mingw_package, macro_regex,
     python_str_repr, source_pkg_name,
@@ -4868,6 +4869,7 @@ impl FilesCheck {
         self.check_file_link(pkg, fname, pkgfile, st, out);
         self.check_file_crond(pkg, fname, pkgfile, out);
         self.check_file_zero_perms(pkg, fname, pkgfile, out);
+        self.check_file_zero_length_icon_theme_cache(pkg, fname, pkgfile, out);
     }
 }
 
@@ -7464,6 +7466,38 @@ impl FilesCheck {
                     &[fname, &format!("{:o}", perm)],
                 );
             }
+        }
+    }
+
+    fn check_file_zero_length_icon_theme_cache(
+        &self,
+        pkg: &Pkg,
+        fname: &str,
+        pkgfile: &PkgFile,
+        out: &mut Filter,
+    ) {
+        // A real empty icon-theme.cache: the cache is generated at
+        // install time by the icon-theme file trigger, so the package
+        // must list it as %ghost (%icon_theme_cache_create_ghost in
+        // %install); shipping the empty file is a packaging error the
+        // reference called `zero-length`. Narrow to the cache path
+        // only: the general `zero-length` finding stays removed
+        // (#479) -- every other empty file is empty by design. A
+        // %ghost cache is the correct shape and stays quiet, as is a
+        // cache whose size is unknown.
+        if is_icon_theme_cache(fname)
+            && is_reg(pkgfile.mode)
+            && pkgfile.size == Some(0)
+            && !pkgfile.is_ghost()
+            && !pkg.ghost_files.contains(fname)
+        {
+            add_info(
+                out,
+                Level::Warning,
+                pkg,
+                "zero-length-icon-theme-cache",
+                &[fname],
+            );
         }
     }
 
@@ -21085,6 +21119,115 @@ KERNEL==\"hidraw*\", MODE=\"0660\"
             &pkg,
             "/etc/selinux/targeted/modules/file"
         ));
+    }
+
+    #[test]
+    fn zero_length_icon_theme_cache_fires() {
+        // Listing the created cache as a real file instead of %ghost
+        // ships an empty icon-theme.cache; the cache is
+        // trigger-generated, so the package must list it as %ghost.
+        let (pkg, _dir) = pkg_with_files(vec![PkgFile {
+            size: Some(0),
+            ..mkfile("/usr/share/icons/hicolor/icon-theme.cache", 0o100644, 1)
+        }]);
+        let results = run_check_binary(&pkg);
+        let lines: Vec<_> = results
+            .iter()
+            .filter(|(n, _)| n == "zero-length-icon-theme-cache")
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(lines.len(), 1, "unexpected: {results:?}");
+        assert!(
+            lines[0].contains(
+                ": W: zero-length-icon-theme-cache /usr/share/icons/hicolor/icon-theme.cache"
+            ),
+            "name, level and detail: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn zero_length_icon_theme_cache_ghost_is_quiet() {
+        // A %ghost cache is the correct shape: the trigger creates it.
+        let (pkg, _dir) = pkg_with_files(vec![PkgFile {
+            size: Some(0),
+            flags: RPMFILE_GHOST,
+            ..mkfile("/usr/share/icons/hicolor/icon-theme.cache", 0o100644, 1)
+        }]);
+        let results = run_check_binary(&pkg);
+        assert!(
+            !results
+                .iter()
+                .any(|(n, _)| n == "zero-length-icon-theme-cache"),
+            "ghost cache must stay quiet: {results:?}"
+        );
+    }
+
+    #[test]
+    fn zero_length_icon_theme_cache_ghost_list_only_is_quiet() {
+        // The ghost-list conjunct alone quiets the finding: the file
+        // carries no RPMFILE_GHOST flag, only the ghost list names it.
+        let (mut pkg, _dir) = pkg_with_files(vec![PkgFile {
+            size: Some(0),
+            ..mkfile("/usr/share/icons/hicolor/icon-theme.cache", 0o100644, 1)
+        }]);
+        pkg.ghost_files = vec!["/usr/share/icons/hicolor/icon-theme.cache".to_string()].into();
+        let results = run_check_binary(&pkg);
+        assert!(
+            !results
+                .iter()
+                .any(|(n, _)| n == "zero-length-icon-theme-cache"),
+            "ghost-listed cache must stay quiet: {results:?}"
+        );
+    }
+
+    #[test]
+    fn zero_length_icon_theme_cache_stays_narrow() {
+        // Only the real empty cache at the theme depth fires: a
+        // non-empty cache, an unknown size, deeper or shallower
+        // shapes, another empty file, and directory and symlink entries
+        // all stay quiet -- the general zero-length finding stays
+        // removed (#479).
+        let (pkg, _dir) = pkg_with_files(vec![
+            PkgFile {
+                size: Some(100),
+                ..mkfile("/usr/share/icons/hicolor/icon-theme.cache", 0o100644, 1)
+            },
+            PkgFile {
+                ..mkfile("/usr/share/icons/breeze/icon-theme.cache", 0o100644, 2)
+            },
+            PkgFile {
+                size: Some(0),
+                ..mkfile(
+                    "/usr/share/icons/oxygen/48x48/icon-theme.cache",
+                    0o100644,
+                    3,
+                )
+            },
+            PkgFile {
+                size: Some(0),
+                ..mkfile("/usr/share/icons/icon-theme.cache", 0o100644, 4)
+            },
+            PkgFile {
+                size: Some(0),
+                ..mkfile("/usr/share/icons/hicolor/index.theme", 0o100644, 5)
+            },
+            PkgFile {
+                size: Some(0),
+                ..mkfile("/usr/share/icons/adwaita/icon-theme.cache", 0o040755, 6)
+            },
+            PkgFile {
+                size: Some(0),
+                ..mkfile("/usr/share/icons/hicolor/icon-theme.cache", 0o120777, 7)
+            },
+        ]);
+        let results = run_check_binary(&pkg);
+        assert!(
+            !results
+                .iter()
+                .any(|(n, _)| n == "zero-length-icon-theme-cache"),
+            "narrow shapes must stay quiet: {results:?}"
+        );
     }
 
     #[test]
