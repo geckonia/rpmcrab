@@ -1705,13 +1705,22 @@ fn patch_is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The first `PATCH-*` tag in the line, if any: the tag text and
-/// whether it is an UPSTREAM tag. A tag must end on a word boundary.
-/// The first `PATCH-*` tag on a line at or after `from`: the tag,
-/// whether it is an UPSTREAM tag, and the byte index just past it.
-fn find_patch_tag_from(line: &str, from: usize) -> Option<(&'static str, bool, usize)> {
+/// The first `PATCH-*` tag on a line at or after `from`, if any: the
+/// tag, whether it is an UPSTREAM tag, and the byte range it spans.
+/// A tag must end on a word boundary and must not be the tail of a
+/// longer token.
+fn find_patch_tag_from(line: &str, from: usize) -> Option<(&'static str, bool, usize, usize)> {
     for (i, _) in line[from..].match_indices("PATCH-") {
         let i = from + i;
+        // A tag is not the tail of a longer token (`XPATCH-...`, or
+        // a hyphenated prefix like `FOO-PATCH-FIX-UPSTREAM`).
+        let left_ok = match line[..i].chars().next_back() {
+            None => true,
+            Some(c) => !(patch_is_word_char(c) || c == '.' || c == '+' || c == '-' || c == '/'),
+        };
+        if !left_ok {
+            continue;
+        }
         for tag in PATCH_TAGS {
             if line[i..].starts_with(tag) {
                 let after = i + tag.len();
@@ -1724,7 +1733,7 @@ fn find_patch_tag_from(line: &str, from: usize) -> Option<(&'static str, bool, u
                     Some(c) => c.is_whitespace(),
                 };
                 if bounded {
-                    return Some((tag, tag.contains("UPSTREAM"), after));
+                    return Some((tag, tag.contains("UPSTREAM"), i, after));
                 }
             }
         }
@@ -1732,16 +1741,46 @@ fn find_patch_tag_from(line: &str, from: usize) -> Option<(&'static str, bool, u
     None
 }
 
-/// Every `PATCH-*` tag on a line, in order: a second tag may follow
-/// the first on the same line.
-fn find_patch_tags(line: &str) -> Vec<(&'static str, bool)> {
+/// Every `PATCH-*` tag on a line, in order: the tag, whether it is
+/// an UPSTREAM tag, and the byte range it spans. A second tag may
+/// follow the first on the same line.
+fn find_patch_tags(line: &str) -> Vec<(&'static str, bool, usize, usize)> {
     let mut tags = Vec::new();
     let mut from = 0;
-    while let Some((tag, is_upstream, after)) = find_patch_tag_from(line, from) {
-        tags.push((tag, is_upstream));
+    while let Some((tag, is_upstream, start, after)) = find_patch_tag_from(line, from) {
+        tags.push((tag, is_upstream, start, after));
         from = after;
     }
     tags
+}
+
+/// Whether the occurrence of a name at byte `i` with length `len`
+/// in `text` is a whole token: not part of a longer name, not
+/// `name.orig`.
+fn patch_tag_is_whole_token(text: &str, i: usize, len: usize) -> bool {
+    let before_ok = match text[..i].chars().next_back() {
+        None => true,
+        Some(c) => !(patch_is_word_char(c) || c == '.' || c == '+' || c == '-'),
+    };
+    if !before_ok {
+        return false;
+    }
+    let after = &text[i + len..];
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some(c) => {
+            if patch_is_word_char(c) || c == '+' || c == '-' {
+                false
+            } else if c == '.' {
+                // A `.` followed by a word char extends the name
+                // (`fix.patch.orig`); a bare `.` does not.
+                !chars.next().map(patch_is_word_char).unwrap_or(false)
+            } else {
+                true
+            }
+        }
+    }
 }
 
 /// Whether `name` occurs in `text` as a whole token: not part of a
@@ -1750,50 +1789,37 @@ fn patch_tag_names_file(text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    for (i, _) in text.match_indices(name) {
-        let before_ok = match text[..i].chars().next_back() {
-            None => true,
-            Some(c) => !(patch_is_word_char(c) || c == '.' || c == '+' || c == '-'),
-        };
-        if !before_ok {
-            continue;
-        }
-        let after = &text[i + name.len()..];
-        let mut chars = after.chars();
-        let after_ok = match chars.next() {
-            None => true,
-            Some(c) => {
-                if patch_is_word_char(c) || c == '+' || c == '-' {
-                    false
-                } else if c == '.' {
-                    // A `.` followed by a word char extends the name
-                    // (`fix.patch.orig`); a bare `.` does not.
-                    !chars.next().map(patch_is_word_char).unwrap_or(false)
-                } else {
-                    true
-                }
-            }
-        };
-        if after_ok {
-            return true;
-        }
-    }
-    false
+    text.match_indices(name)
+        .any(|(i, _)| patch_tag_is_whole_token(text, i, name.len()))
 }
 
-/// Whether `text` cites a reference: a URL, a `gh#owner/repo#N` /
-/// `glgo#group/project!N` forge link, a bug id (`bsc#N`, `fdo#N`), or
-/// a commit hash.
-fn patch_tag_has_reference(text: &str) -> bool {
-    patch_tag_has_url_reference(text)
-        || patch_tag_has_forge_host_reference(text)
-        || patch_tag_has_forge_or_bug_reference(text)
-        || patch_tag_has_hex_reference(text)
+/// `text` with `name` blanked out, but only where it sits as a whole
+/// token: a forge path segment named like the patch file
+/// (`gh#foo/fix-it.patch#1`) keeps its reference.
+fn patch_tag_blank_name(text: &str, name: &str) -> String {
+    if name.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(name) {
+        if patch_tag_is_whole_token(rest, i, name.len()) {
+            out.push_str(&rest[..i]);
+            out.push(' ');
+            rest = &rest[i + name.len()..];
+        } else {
+            out.push_str(&rest[..i + name.len()]);
+            rest = &rest[i + name.len()..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A scheme-less forge link: `github.com/foo/bar/pull/1` and the
 /// other known forge hosts, with a path after the host. The host must
-/// not be the tail of a longer domain (`notgithub.com`).
+/// not be the tail of a longer domain (`notgithub.com`) or a
+/// subdomain of one (`foo.github.com`).
 fn patch_tag_has_forge_host_reference(text: &str) -> bool {
     const FORGE_HOSTS: [&str; 7] = [
         "github.com",
@@ -1809,12 +1835,24 @@ fn patch_tag_has_forge_host_reference(text: &str) -> bool {
         let mut start = 0;
         while let Some(i) = lower[start..].find(host) {
             let i = start + i;
-            let before_ok = i == 0
-                || !lower[..i]
-                    .chars()
-                    .next_back()
-                    .map(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                    .unwrap_or(false);
+            // A `.` before the host is allowed only for the `www.` /
+            // `gist.` subdomains: any other dot-prefixed host
+            // (`foo.github.com`) is a subdomain, not a forge link.
+            let before_ok = match lower[..i].chars().next_back() {
+                None => true,
+                Some('.') => {
+                    let stem = &lower[..i - 1];
+                    ["www", "gist"].iter().any(|sub| {
+                        stem.ends_with(sub)
+                            && stem[..stem.len() - sub.len()]
+                                .chars()
+                                .next_back()
+                                .map(|c| !patch_is_word_char(c))
+                                .unwrap_or(true)
+                    })
+                }
+                Some(c) => !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '/'),
+            };
             let after = &lower[i + host.len()..];
             if before_ok
                 && after.starts_with('/')
@@ -1900,7 +1938,9 @@ fn patch_tag_has_forge_or_bug_reference(text: &str) -> bool {
                 }
             }
             let mut j = i + 1;
-            while j < chars.len() && chars[j].is_ascii_alphanumeric() {
+            while j < chars.len()
+                && (chars[j].is_ascii_alphanumeric() || chars[j] == '_' || chars[j] == '-')
+            {
                 j += 1;
             }
             if j < chars.len() && (chars[j] == '#' || chars[j] == '!') {
@@ -1918,10 +1958,11 @@ fn patch_tag_has_forge_or_bug_reference(text: &str) -> bool {
     false
 }
 
-/// A commit hash: a 7–40 hex run on word boundaries, holding both
-/// a digit and a hex letter. A pure-digit run is a bug number, not a
-/// hash. A prose word of hex letters and a digit (`facade1`) reads as
-/// a hash; that is accepted, there is no dictionary to tell them apart.
+/// A commit hash: a 7–64 hex run on word boundaries, holding both
+/// a digit and a hex letter (a 64-char SHA-256 hash counts). A
+/// pure-digit run is a bug number, not a hash. A prose word of hex
+/// letters and a digit (`facade1`) reads as a hash; that is accepted,
+/// there is no dictionary to tell them apart.
 fn patch_tag_has_hex_reference(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -1939,7 +1980,7 @@ fn patch_tag_has_hex_reference(text: &str) -> bool {
         let bounded_after = i >= chars.len() || !patch_is_word_char(chars[i]);
         if bounded_before
             && bounded_after
-            && (7..=40).contains(&run.len())
+            && (7..=64).contains(&run.len())
             && run.iter().any(|c| c.is_ascii_digit())
             && run
                 .iter()
@@ -1951,17 +1992,42 @@ fn patch_tag_has_hex_reference(text: &str) -> bool {
     false
 }
 
-/// Whether the reference text cites a reference, with the file names
-/// first blanked out so a hash-like file name is no reference. The
+/// Whether the reference text cites a reference: a URL, a
+/// `gh#owner/repo#N` / `glgo#group/project!N` forge link, a bug id
+/// (`bsc#N`, `fdo#N`), or a commit hash. URL, forge, and bug
+/// references are read off the text as written: blanking a file name
+/// out of a forge path segment would destroy the reference
+/// (`gh#foo/fix-it.patch#1`). A hash-like file name is no reference,
+/// so the file names are blanked out before the hash scan only. The
 /// text is the whole comment block above the `Patch:` line.
 fn patch_tag_cites_reference(lines: &[&str], names: &std::collections::HashSet<String>) -> bool {
-    let mut text = lines.join("\n");
+    let text = lines.join("\n");
+    if patch_tag_has_url_reference(&text)
+        || patch_tag_has_forge_host_reference(&text)
+        || patch_tag_has_forge_or_bug_reference(&text)
+    {
+        return true;
+    }
+    let mut blanked = text;
     let mut ordered: Vec<&String> = names.iter().collect();
     ordered.sort_by_key(|name| std::cmp::Reverse(name.len()));
     for name in ordered {
-        text = text.replace(name.as_str(), " ");
+        blanked = patch_tag_blank_name(&blanked, name);
     }
-    patch_tag_has_reference(&text)
+    patch_tag_has_hex_reference(&blanked)
+}
+
+/// Whether the line defines or undefines a macro: a `%define` /
+/// `%global` / `%undefine` between the tag comment and the `Patch:`
+/// line does not break the block.
+fn patch_is_define_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    ["%define", "%global", "%undefine"].iter().any(|kw| {
+        trimmed
+            .strip_prefix(kw)
+            .map(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .unwrap_or(false)
+    })
 }
 
 /// Whether the stripped line is a conditional around a `Patch:` line:
@@ -1984,36 +2050,159 @@ fn patch_base_name(value: &str) -> &str {
     }
 }
 
+/// `name` with every version macro replaced by the spec's concrete
+/// `Version:` value, so a tag comment naming the file literally
+/// (`fix-1.2.3.patch`) matches a `Patch:` value carrying `%{version}`
+/// (`fix-%{version}.patch`). `version` is always defined, so the
+/// conditional forms follow rpm: `%{?version:...}` takes its branch,
+/// `%{!?version:...}` is dead, and any other `:suffix` is an ignored
+/// argument (rpm-macros(7): `%{NAME:ARGUMENT}` passes the string as
+/// the sole argument). Nested version macros inside another macro's
+/// branch are substituted too. Depth is capped at 32, like the
+/// expander: a deeper nest is left as written.
+fn patch_substitute_version(name: &str, version: &str) -> String {
+    patch_substitute_version_depth(name, version, 0)
+}
+
+fn patch_substitute_version_depth(name: &str, version: &str, depth: usize) -> String {
+    if depth > 32 {
+        return name.to_string();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '%' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        // `%%` is an escaped literal: keep it.
+        if chars.get(i + 1) == Some(&'%') {
+            out.push('%');
+            out.push('%');
+            i += 2;
+            continue;
+        }
+        if chars.get(i + 1) == Some(&'{') {
+            let Some(close) = patch_matching_brace(&chars, i + 1) else {
+                out.push('%');
+                i += 1;
+                continue;
+            };
+            let inner: String = chars[i + 2..close].iter().collect();
+            let (negated, rest) = match inner.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, inner.as_str()),
+            };
+            let (conditional, rest) = match rest.strip_prefix('?') {
+                Some(rest) => (true, rest),
+                None => (false, rest),
+            };
+            let name_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-')
+                .count();
+            let head = &rest[..name_len];
+            let after = &rest[name_len..];
+            if head == "version" {
+                if after.is_empty() {
+                    if !(conditional && negated) {
+                        out.push_str(version);
+                    }
+                    i = close + 1;
+                    continue;
+                }
+                if let Some(branch) = after.strip_prefix(':') {
+                    if conditional && negated {
+                        // `%{!?version:...}`: dead branch.
+                    } else if conditional {
+                        // `%{?version:...}`: the branch is live.
+                        out.push_str(&patch_substitute_version_depth(branch, version, depth + 1));
+                    } else {
+                        // Ignored argument: the value.
+                        out.push_str(version);
+                    }
+                    i = close + 1;
+                    continue;
+                }
+                // Any other continuation: substitute inside the brace.
+                out.push('%');
+                out.push('{');
+                out.push_str(&patch_substitute_version_depth(&inner, version, depth + 1));
+                out.push('}');
+                i = close + 1;
+                continue;
+            }
+            // A different macro: substitute inside -- a nested version
+            // macro in its branch still expands.
+            out.push('%');
+            out.push('{');
+            out.push_str(&patch_substitute_version_depth(&inner, version, depth + 1));
+            out.push('}');
+            i = close + 1;
+            continue;
+        }
+        // Unbraced `%name`.
+        let mut j = i + 1;
+        while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+            j += 1;
+        }
+        if j > i + 1 {
+            if chars[i + 1..j].iter().collect::<String>() == "version" {
+                out.push_str(version);
+            } else {
+                out.push_str(&chars[i..j].iter().collect::<String>());
+            }
+            i = j;
+        } else {
+            out.push('%');
+            i += 1;
+        }
+    }
+    out
+}
+
 /// One `Patch:` line's tag verdict: what is wrong with its tag, if
 /// anything. Every tag on every comment line above the `Patch:` line
-/// counts: the tag and the file it names sit on one line, the
-/// reference may sit anywhere in the comment block, and every
-/// UPSTREAM tag naming the file must cite one. The `Patch:` value
-/// itself is the file being downloaded, not a reference.
+/// counts: a tag names the file only if the file sits after it and
+/// before the next tag on the line, so two tags for different files
+/// may share one line. The reference may sit anywhere in the comment
+/// block, and every UPSTREAM tag naming the file must cite one. The
+/// `Patch:` value itself is the file being downloaded, not a
+/// reference.
 fn patch_tag_verdict(
     block: &[String],
     names: &std::collections::HashSet<String>,
     file: &str,
 ) -> Option<String> {
-    // (comment line, is UPSTREAM) for every tag in the block.
-    let mut tagged: Vec<(usize, bool)> = Vec::new();
-    for (k, text) in block.iter().enumerate() {
-        for (_, is_upstream) in find_patch_tags(text) {
-            tagged.push((k, is_upstream));
+    let mut tagged = 0usize;
+    let mut naming_any = false;
+    let mut naming_upstream = false;
+    for text in block {
+        let tags = find_patch_tags(text);
+        for (j, (_, is_upstream, _, after)) in tags.iter().enumerate() {
+            tagged += 1;
+            let next = tags
+                .get(j + 1)
+                .map(|&(_, _, start, _)| start)
+                .unwrap_or(text.len());
+            let segment = &text[*after..next];
+            if names.iter().any(|n| patch_tag_names_file(segment, n)) {
+                naming_any = true;
+                if *is_upstream {
+                    naming_upstream = true;
+                }
+            }
         }
     }
-    if tagged.is_empty() {
+    if tagged == 0 {
         return Some(format!("{file} has no PATCH-* tag in the comment above it"));
     }
-    let naming: Vec<(usize, bool)> = tagged
-        .iter()
-        .copied()
-        .filter(|&(k, _)| names.iter().any(|n| patch_tag_names_file(&block[k], n)))
-        .collect();
-    if naming.is_empty() {
+    if !naming_any {
         return Some(format!("the PATCH-* tag above {file} does not name it"));
     }
-    if naming.iter().any(|&(_, is_upstream)| is_upstream) {
+    if naming_upstream {
         let cited: Vec<&str> = block.iter().map(String::as_str).collect();
         if !patch_tag_cites_reference(&cited, names) {
             return Some(format!(
@@ -2058,6 +2247,25 @@ fn patch_define<'a>(defines: &'a [(String, String)], name: &str) -> Option<&'a s
         .filter(|v| !v.is_empty() && v.split_whitespace().count() == 1)
 }
 
+/// Whether `name` is defined by a `%define`/`%global` in scope, even
+/// when its value is empty or multi-token and so cannot be expanded
+/// into a file name: definedness and expandability are separate. A
+/// defined-but-unexpandable macro still resolves the conditional
+/// tests -- `%{?name:...}` is live, `%{!?name:...}` is dead.
+fn patch_defined(defines: &[(String, String)], name: &str) -> bool {
+    defines.iter().rev().any(|(n, _)| n == name)
+}
+
+/// Keep a macro as written, with its inside expanded: the matcher
+/// reads the macro itself, and descends into a branch the build
+/// environment may make live.
+fn push_kept_macro(out: &mut String, inner: &str, defines: &[(String, String)], depth: usize) {
+    out.push('%');
+    out.push('{');
+    out.push_str(&expand_patch_macros_once_depth(inner, defines, depth + 1));
+    out.push('}');
+}
+
 /// Expand the macros in `value` as far as `defines` allow, except
 /// `version` itself: a `%{version}` stays for the matcher to find,
 /// the way the gate reads "through a `%define`" -- `%{myver}` where
@@ -2067,7 +2275,9 @@ fn patch_define<'a>(defines: &'a [(String, String)], name: &str) -> Option<&'a s
 /// defined, `%{!?name:...}` when it is not, `%{name:...}` is the
 /// defined value with the suffix an ignored argument; an unknown
 /// macro's conditional is left as written and the matcher descends
-/// into it, since the build environment may define it.
+/// into it, since the build environment may define it. A defined
+/// macro whose value is empty or multi-token cannot be inlined, but
+/// it still resolves the conditional tests by definedness alone.
 fn expand_patch_macros(value: &str, defines: &[(String, String)]) -> String {
     let mut current = value.to_string();
     // Ten passes, like `sc_expand`: a `%define` chain six deep still
@@ -2171,24 +2381,49 @@ fn expand_patch_macros_once_depth(
                     } else {
                         // Any other continuation: keep the macro, with
                         // its inside expanded.
-                        out.push('%');
-                        out.push('{');
-                        out.push_str(&expand_patch_macros_once_depth(&inner, defines, depth + 1));
-                        out.push('}');
+                        push_kept_macro(&mut out, &inner, defines, depth);
                     }
                     i = close + 1;
                 }
                 None => {
-                    if after.is_empty() && conditional && !negated {
+                    if patch_defined(defines, name) {
+                        // Defined but unexpandable (empty or multi-token
+                        // value): the value cannot be inlined, but the
+                        // conditional tests still resolve by definedness.
+                        if after.is_empty() {
+                            if conditional && negated {
+                                // `%{!?name}`: empty, `name` is defined.
+                            } else {
+                                // `%{?name}` / `%{name}`: keep the macro,
+                                // the value cannot be inlined.
+                                push_kept_macro(&mut out, &inner, defines, depth);
+                            }
+                        } else if let Some(branch) = after.strip_prefix(':') {
+                            if conditional && !negated {
+                                // `%{?name:...}`: the branch is live.
+                                out.push_str(&expand_patch_macros_once_depth(
+                                    branch,
+                                    defines,
+                                    depth + 1,
+                                ));
+                            } else if conditional && negated {
+                                // `%{!?name:...}`: the branch is dead.
+                            } else {
+                                // `%{name:...}`: expands to the value,
+                                // which cannot be inlined; the suffix is
+                                // an ignored argument, so keep the macro.
+                                push_kept_macro(&mut out, &inner, defines, depth);
+                            }
+                        } else {
+                            push_kept_macro(&mut out, &inner, defines, depth);
+                        }
+                    } else if after.is_empty() && conditional && !negated {
                         // `%{?name}` with no definition: empty.
                     } else {
                         // Unknown macro: keep it, with its inside
                         // expanded, so the matcher can descend into a
                         // branch the build environment may make live.
-                        out.push('%');
-                        out.push('{');
-                        out.push_str(&expand_patch_macros_once_depth(&inner, defines, depth + 1));
-                        out.push('}');
+                        push_kept_macro(&mut out, &inner, defines, depth);
                     }
                     i = close + 1;
                 }
@@ -3486,7 +3721,10 @@ impl SpecCheck {
         let trimmed = line.trim_start();
         if trimmed.starts_with('#') {
             self.patch_comment_block.push(line.to_string());
-        } else if patch_is_conditional_line(line) || trimmed.is_empty() {
+        } else if patch_is_conditional_line(line)
+            || trimmed.is_empty()
+            || patch_is_define_line(line)
+        {
             // Leave the block alone.
         } else {
             self.checkline_package_patch(pkg, out, line);
@@ -3533,11 +3771,20 @@ impl SpecCheck {
         // through a `%define`, but never `version` itself. The version
         // may sit in a directory component, not the file name: judge
         // the whole expanded value, and name the part that carries it.
+        // A version in a URL's path or host does not rename the
+        // downloaded file -- the version-in-URL-path form is the
+        // standard convention, as for `Source:` URLs -- so a URL
+        // value is judged on its base name only.
         let expanded = expand_patch_macros(value, &self.sc_defines);
         let file = patch_base_name(&expanded).to_string();
+        // URL-ness is judged on the expanded value: a macro-built URL
+        // (`%define dl https://example.com` + `%{dl}/v%{version}/...`)
+        // carries no `://` in the raw value, but the version in its
+        // path still does not rename the downloaded file.
+        let is_url = expanded.contains("://");
         let versioned = if has_version_macro(&file) {
             Some(file.clone())
-        } else if has_version_macro(&expanded) {
+        } else if !is_url && has_version_macro(&expanded) {
             Some(expanded)
         } else {
             None
@@ -3555,6 +3802,15 @@ impl SpecCheck {
         let mut names = std::collections::HashSet::new();
         names.insert(patch_base_name(value).to_string());
         names.insert(file.clone());
+        // A tag names the file as it sits on disk, with the concrete
+        // version (`fix-1.2.3.patch` for `fix-%{version}.patch`): the
+        // macro form alone leaves every version-macro patch drawing a
+        // `patch-tag` warning no correct comment can satisfy. The
+        // version is only known from `Version:` lines above the
+        // `Patch:` line, like a `%define` below it.
+        if let Some(version) = &self.sc_version {
+            names.insert(patch_substitute_version(&file, version));
+        }
         if let Some(why) = patch_tag_verdict(&self.patch_comment_block, &names, &file) {
             self.info(out, pkg, Level::Warning, "patch-tag", &[&tag, &why]);
         }
@@ -7547,6 +7803,11 @@ Requires:       foo<bar\n";
             "Patch0: fix-%version.patch",
             "Patch0: fix-%{?version}.patch",
             "Patch0: fix-%{version:-1.0}.patch",
+            // `:+` / `:?` are no alternate-expansion form in rpm:
+            // `%{NAME:ARGUMENT}` passes the string as the sole
+            // argument, which a non-parametric macro ignores, so the
+            // macro still expands to the version (rpm-macros(7);
+            // verified with `rpm --eval` on 4.20.1 and 6.1.0).
             "Patch0: fix-%{version:+1.0}.patch",
             "Patch0: fix-%{version:?x}.patch",
             "Patch0: fix-%{version:bar}.patch",
@@ -7568,6 +7829,12 @@ Requires:       foo<bar\n";
             "%define a1 %{a2}\n%define a2 %{a3}\n%define a3 %{a4}\n%define a4 %{a5}\n%define a5 %{a6}\n%define a6 %{version}\nPatch0: fix-%{a1}.patch",
             // The version in a directory component renames the path.
             "Patch0: %{version}/fix.patch",
+            // A macro-built URL is still a URL, so the version in its
+            // path stays quiet -- but a version in the base name fires.
+            "%define dl https://example.com\nPatch0: %{dl}/fix-%{version}.patch",
+            // A defined-but-unexpandable macro still resolves the
+            // conditional tests: `%{?flag:...}` is live.
+            "%define flag a b\nPatch0: fix-%{?flag:%{version}}.patch",
         ];
         for case in cases {
             let lines = lines_for(&run_mini(&patch_spec(case)), "patch-version-macro");
@@ -7603,6 +7870,22 @@ Patch0: fix-%{!?myver}.patch",
             // A `%define` below the `Patch:` line is invisible to it.
             "Patch0: fix-%{myver}.patch
 %define myver %{version}",
+            // A version in a URL's path or host does not rename the
+            // downloaded file.
+            "Patch0: https://github.com/foo/bar/releases/download/v%{version}/fix.patch",
+            "Patch0: https://%{version}.example.com/fix.patch",
+            // A macro-built URL: the version sits in the URL's path.
+            "%define dl https://example.com\nPatch0: %{dl}/v%{version}/fix.patch",
+            // `%{myver:+...}` / `%{myver:?...}` expand to `myver`'s
+            // value, not the branch (see the `:+` note above): the
+            // version hidden in the branch is an ignored argument.
+            "%define myver 9\nPatch0: fix-%{myver:+%{version}}.patch",
+            "%define myver 9\nPatch0: fix-%{myver:?%{version}}.patch",
+            // An empty or multi-token `%define` is still defined, so a
+            // `%{!?flag:...}` branch is dead even though the value
+            // cannot be inlined.
+            "%define flag\nPatch0: fix-%{!?flag:%{version}}.patch",
+            "%define flag a b\nPatch0: fix-%{!?flag:%{version}}.patch",
             "Patch0: fix-1.0.patch",
         ];
         for case in cases {
@@ -7663,6 +7946,17 @@ Patch0: fix-%{!?myver}.patch",
                 "# PATCH-FIX-UPSTREAM: fix-it.patch\nPatch0: fix-it.patch",
                 "cites no reference",
             ),
+            // `XPATCH-...` is not a tag: the token is longer.
+            (
+                "# XPATCH-FIX-UPSTREAM: fix-it.patch https://example.com/x\nPatch0: fix-it.patch",
+                "has no PATCH-* tag",
+            ),
+            // A hyphenated prefix is not a tag either: the tag is the
+            // tail of a longer hyphenated token.
+            (
+                "# FOO-PATCH-FIX-UPSTREAM: fix-it.patch https://example.com/x\nPatch0: fix-it.patch",
+                "has no PATCH-* tag",
+            ),
         ];
         for (patch, message) in cases {
             let lines = lines_for(&run_mini(&patch_spec(patch)), "patch-tag");
@@ -7688,6 +7982,11 @@ Patch0: fix-%{!?myver}.patch",
             "# PATCH-NEEDS-REBASE: fix-it.patch\nPatch0: fix-it.patch",
             // A URL patch value is matched by its base name.
             "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\nPatch0: https://example.com/fix-it.patch",
+            // A tag may name the file with the concrete version, not
+            // the macro (`fix-1.0.patch` for `fix-%{version}.patch`),
+            // or with the macro itself.
+            "# PATCH-FIX-UPSTREAM: fix-1.0.patch https://github.com/foo/bar/pull/1\nPatch0: fix-%{version}.patch",
+            "# PATCH-FIX-UPSTREAM: fix-%{version}.patch https://github.com/foo/bar/pull/1\nPatch0: fix-%{version}.patch",
             // A conditional around the `Patch:` line does not end the
             // comment block.
             "%if 0%{?suse_version}\n# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\n%endif\nPatch0: fix-it.patch",
@@ -7713,6 +8012,28 @@ Patch0: fix-%{!?myver}.patch",
             "# PATCH-FIX-UPSTREAM: fix-it.patch github.com/foo/bar/pull/1\nPatch0: fix-it.patch",
             "# PATCH-FIX-UPSTREAM: fix-it.patch ABCDEF1234567890ABCDEF1234567890ABCDEF12\nPatch0: fix-it.patch",
             "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\n\nPatch0: fix-it.patch",
+            // A 64-char SHA-256 hash counts.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\nPatch0: fix-it.patch",
+            // Two tags for different files on one line: only the
+            // OPENSUSE tag names this file, so no reference is due.
+            "# PATCH-FIX-UPSTREAM: other.patch PATCH-FIX-OPENSUSE: fix-it.patch\nPatch0: fix-it.patch",
+            // A forge path segment named like the patch file.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch gh#foo/fix-it.patch#1\nPatch0: fix-it.patch",
+            // The `www.` / `gist.` subdomains of a forge host count.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch www.github.com/foo/bar/pull/1\nPatch0: fix-it.patch",
+            "# PATCH-FIX-UPSTREAM: fix-it.patch gist.github.com/foo/abcdef1234567890\nPatch0: fix-it.patch",
+            // An underscore tracker word.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch my_tracker#123\nPatch0: fix-it.patch",
+            // A hyphenated tracker word counts as a bug id too.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch my-tracker#123\nPatch0: fix-it.patch",
+            // The discriminating hyphen pin: `foo-2bar#123` only matches
+            // with `-` in the word scan (the scan restarts at `tracker`
+            // in `my-tracker#123`, so that pin passes either way).
+            "# PATCH-FIX-UPSTREAM: fix-it.patch foo-2bar#123\nPatch0: fix-it.patch",
+            // A `%define` between the tag and the `Patch:` line.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\n%define myver 1.0\nPatch0: fix-it.patch",
+            // A `%undefine` between the tag and the `Patch:` line.
+            "# PATCH-FIX-UPSTREAM: fix-it.patch https://github.com/foo/bar/pull/1\n%undefine myver\nPatch0: fix-it.patch",
         ];
         for case in cases {
             let results = run_mini(&patch_spec(case));
@@ -7740,6 +8061,16 @@ Patch0: fix-%{!?myver}.patch",
             // Two tags on one line: the UPSTREAM one still needs one.
             (
                 "# PATCH-FIX-OPENSUSE: fix-it.patch PATCH-FIX-UPSTREAM: fix-it.patch\nPatch0: fix-it.patch",
+                "cites no reference",
+            ),
+            // A forge host as a path segment is no reference.
+            (
+                "# PATCH-FIX-UPSTREAM: fix-it.patch foo/github.com/bar\nPatch0: fix-it.patch",
+                "cites no reference",
+            ),
+            // A subdomain of a forge host is no reference either.
+            (
+                "# PATCH-FIX-UPSTREAM: fix-it.patch foo.github.com/bar\nPatch0: fix-it.patch",
                 "cites no reference",
             ),
         ];

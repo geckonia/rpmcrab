@@ -43,9 +43,10 @@ naming the file, with a URL, forge link, commit hash, or bug id for
 UPSTREAM tags.
 """
 patch-version-macro="""
-The Patch: file name contains %{version} in any spelling, including
+The Patch: file path contains %{version} in any spelling, including
 through a %define. The file is renamed on every version bump; spell
-the current file name literally.
+the current file path literally. A version in a URL's path stays
+quiet: a URL value is judged on its base name only.
 """
 obsolete-tag="""
 The following tags are obsolete: Copyright and Serial. They must

@@ -108,7 +108,7 @@ since = "0.4.5"
 case = "global"
 check = "SpecCheck"
 kind = "behaviour"
-reason = "A new port-only `patch-version-macro` error flags a Patch: file name carrying %{version} in any spelling, including through a %define: the file is renamed on every version bump. The frozen 2.10.0 reference has no patch-name check."
+reason = "A new port-only `patch-version-macro` error flags a Patch: file path carrying %{version} in any spelling, including through a %define: the file is renamed on every version bump. The frozen 2.10.0 reference has no `patch-version-macro` check."
 since = "0.4.5"
 
 [[divergence]]
