@@ -421,6 +421,7 @@ wrong-or-missed-binary-entry = W
 wrong-script-end-of-line-encoding = E
 wrong-script-interpreter = E
 wrong-tag-found = W
+zero-length-icon-theme-cache = W
 zero-perms = W
 zero-perms-ghost = W
 
