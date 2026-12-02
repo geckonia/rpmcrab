@@ -5,8 +5,9 @@
 //! `source-not-compressed` (warnings), plus the rpmcrab-new archive
 //! content warnings `prebuilt-binary-in-sources`,
 //! `source-archive-contains-vcs-metadata`,
-//! `source-archive-contains-lfs-pointer` and
-//! `source-archive-contains-bidi-control`.
+//! `source-archive-contains-lfs-pointer`,
+//! `source-archive-contains-bidi-control` and
+//! `source-fetchcontent-network-fetch`.
 //!
 //! `prebuilt-binary-in-sources` is rpmcrab-new (upstream rpmlint#4, still
 //! open): the reference never unpacks source archives.
@@ -664,6 +665,16 @@ impl SourceCheck {
                     &[&detail],
                 );
             }
+            for hit in &outcome.network_fetch {
+                let detail = format!("{} line {} {}", hit.path, hit.line, hit.what);
+                add_info(
+                    out,
+                    Level::Warning,
+                    pkg,
+                    "source-fetchcontent-network-fetch",
+                    &[&detail],
+                );
+            }
             // Skips are never silent (issue #1387): every recorded
             // stop is logged, in the manner of pkg/extract.rs.
             for line in outcome.stops.lines() {
@@ -993,6 +1004,7 @@ mod prebuilt {
         vcs_roots: usize,
         lfs: usize,
         bidi: usize,
+        fetch: usize,
     }
 
     impl CapState {
@@ -1002,6 +1014,7 @@ mod prebuilt {
                 vcs_roots: 0,
                 lfs: 0,
                 bidi: 0,
+                fetch: 0,
             }
         }
     }
@@ -1134,6 +1147,9 @@ mod prebuilt {
         pub vcs: BTreeMap<(String, u64), (usize, u64)>,
         pub lfs: Vec<String>,
         pub bidi: Vec<BidiHit>,
+        /// Build-time network fetches in source members, one per
+        /// member at the first fetching line.
+        pub network_fetch: Vec<NetworkFetchHit>,
         pub stops: StopLog,
     }
 
@@ -1146,6 +1162,7 @@ mod prebuilt {
                 vcs: BTreeMap::new(),
                 lfs: Vec::new(),
                 bidi: Vec::new(),
+                network_fetch: Vec::new(),
                 stops: StopLog::new(),
             }
         }
@@ -1197,6 +1214,7 @@ mod prebuilt {
         vcs_cap_stop_recorded: bool,
         lfs_cap_stop_recorded: bool,
         bidi_cap_stop_recorded: bool,
+        fetch_cap_stop_recorded: bool,
     }
 
     impl<'a> Walker<'a> {
@@ -1217,6 +1235,7 @@ mod prebuilt {
                 vcs_cap_stop_recorded: false,
                 lfs_cap_stop_recorded: false,
                 bidi_cap_stop_recorded: false,
+                fetch_cap_stop_recorded: false,
             }
         }
 
@@ -1245,6 +1264,7 @@ mod prebuilt {
                 vcs_cap_stop_recorded: false,
                 lfs_cap_stop_recorded: false,
                 bidi_cap_stop_recorded: false,
+                fetch_cap_stop_recorded: false,
             }
         }
 
@@ -1433,6 +1453,43 @@ mod prebuilt {
                     control,
                 });
             }
+        }
+
+        fn push_network_fetch(&mut self, hit: NetworkFetchHit) {
+            if self.caps.fetch >= self.limits.finding_cap {
+                if !self.fetch_cap_stop_recorded {
+                    self.fetch_cap_stop_recorded = true;
+                    self.out.stops.record(
+                        "finding-cap",
+                        "source-fetchcontent-network-fetch reached the finding cap".to_owned(),
+                    );
+                }
+                return;
+            }
+            self.caps.fetch += 1;
+            self.out.network_fetch.push(NetworkFetchHit {
+                path: cut_detail(&hit.path),
+                line: hit.line,
+                what: hit.what,
+                kind: hit.kind,
+            });
+        }
+
+        /// Scan one member's bytes for a build-time network fetch
+        /// (issue #1653): a CMake `FetchContent` call in a
+        /// `CMakeLists.txt` or `*.cmake` member. One finding per
+        /// member, at the first fetching line; the member name
+        /// gates, so binary bytes never match.
+        fn scan_network_fetch(&mut self, name: &str, data: &[u8], ctx: &str) {
+            let Some((line, what)) = first_network_fetch(name, data) else {
+                return;
+            };
+            self.push_network_fetch(NetworkFetchHit {
+                path: ctx.to_owned(),
+                line,
+                what,
+                kind: NetworkFetchKind::CmakeFetchContent,
+            });
         }
     }
 
@@ -2124,6 +2181,7 @@ mod prebuilt {
                     // prebuilt; bidi still scans its bytes as text
                     // (binary bytes fail the decode and stay quiet).
                     self.scan_bidi(raw_name, bytes, mctx);
+                    self.scan_network_fetch(raw_name, bytes, mctx);
                 }
                 None => {
                     if is_archive_or_compressed(bytes) {
@@ -2189,6 +2247,7 @@ mod prebuilt {
                         // refusal itself is now logged, not silent.
                     } else {
                         self.scan_bidi(raw_name, bytes, mctx);
+                        self.scan_network_fetch(raw_name, bytes, mctx);
                     }
                 }
             }
@@ -2246,6 +2305,7 @@ mod prebuilt {
                     self.push_prebuilt(k, ctx, super::sha256_hex(data));
                 }
                 self.scan_bidi(names.bidi, data, ctx);
+                self.scan_network_fetch(names.bidi, data, ctx);
             }
         }
 
@@ -2525,6 +2585,23 @@ mod prebuilt {
         pub column: u32,
         pub control: &'static str,
     }
+    /// One build-time network fetch inside a source archive: the
+    /// display path (`archive: member`, nested archives joined the
+    /// same way), the 1-based line of the fetching call, what
+    /// fetches (the command as written), and which family it
+    /// belongs to.
+    pub struct NetworkFetchHit {
+        pub path: String,
+        pub line: u32,
+        pub what: String,
+        pub kind: NetworkFetchKind,
+    }
+    /// The family of a network-fetch hit: a CMake `FetchContent`
+    /// call.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum NetworkFetchKind {
+        CmakeFetchContent,
+    }
     /// The nine Unicode bidirectional control characters
     /// (U+202A-U+202E, U+2066-U+2069) with their Unicode names.
     const BIDI_CONTROLS: [(char, &str); 9] = [
@@ -2631,6 +2708,177 @@ mod prebuilt {
         [".po", ".tex", ".html", ".htm", ".roff", ".desktop", ".txt"]
             .iter()
             .any(|suffix| lower.ends_with(suffix))
+    }
+    /// The first build-time network fetch in `data`, when `name` is
+    /// a file that can carry one: a CMake `FetchContent` call in a
+    /// `CMakeLists.txt` or `*.cmake` member. Returns the 1-based line
+    /// and the command as written. The text must decode as UTF-8
+    /// (after an optional byte-order mark); anything else is binary,
+    /// not CMake, and stays quiet. Only a call at the start of a line
+    /// (after whitespace) counts, so a commented-out call and a call
+    /// inside a string stay quiet; the command name is
+    /// case-insensitive, like CMake itself, and may be followed by
+    /// whitespace before the opening paren.
+    fn first_network_fetch(name: &str, data: &[u8]) -> Option<(u32, String)> {
+        if !is_cmake_file(name) {
+            return None;
+        }
+        let text = std::str::from_utf8(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
+        // Bracket comments (`#[[` ... `]]`), bracket arguments
+        // (`[[` ... `]]`) and double-quoted strings can span
+        // lines, so that state carries across the file.
+        let mut bracket_comment: Option<usize> = None;
+        let mut bracket_arg: Option<usize> = None;
+        let mut in_string = false;
+        for (idx, line) in text.lines().enumerate() {
+            let code =
+                cmake_code_line(line, &mut bracket_comment, &mut bracket_arg, &mut in_string);
+            if let Some(command) = cmake_fetch_command(&code) {
+                return Some(((idx + 1) as u32, command.to_string()));
+            }
+        }
+        None
+    }
+    /// Whether `name` is a CMake file that can carry a `FetchContent`
+    /// call: exactly `CMakeLists.txt`, or a `*.cmake` module.
+    fn is_cmake_file(name: &str) -> bool {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        base == "CMakeLists.txt" || base.ends_with(".cmake")
+    }
+    /// The code portion of a CMake line: bracket comments (`#[[` ...
+    /// `]]`, with any number of `=` signs), bracket arguments (`[[`
+    /// ... `]]`), `#` line comments and double-quoted string contents
+    /// removed. Bracket and double-quoted string state carry across
+    /// lines; a `#` inside a string does not start a comment, and a
+    /// quote inside a bracket span does not start a string. All
+    /// removals are byte-aligned on ASCII markers, so the kept bytes
+    /// stay valid UTF-8.
+    fn cmake_code_line(
+        line: &str,
+        bracket_comment: &mut Option<usize>,
+        bracket_arg: &mut Option<usize>,
+        in_string: &mut bool,
+    ) -> String {
+        let bytes = line.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(line.len());
+        let mut i = 0;
+        // A bracket closer at `i`: `]` + `=`*n + `]`.
+        let closer_at = |i: usize, n: usize| -> bool {
+            bytes.get(i) == Some(&b']')
+                && bytes
+                    .get(i + 1..i + 1 + n)
+                    .is_some_and(|eq| eq.iter().all(|b| *b == b'='))
+                && bytes.get(i + 1 + n) == Some(&b']')
+        };
+        // A bracket opener at `i`: comment form `#[` + `=`*k + `[`,
+        // argument form `[` + `=`*k + `[`. Returns the `=` count.
+        let opener_at = |i: usize, hash: bool| -> Option<usize> {
+            let (first, eq_start) = if hash { (b'#', i + 2) } else { (b'[', i + 1) };
+            if bytes.get(i) != Some(&first) {
+                return None;
+            }
+            if hash && bytes.get(i + 1) != Some(&b'[') {
+                return None;
+            }
+            let mut k = 0;
+            while bytes.get(eq_start + k) == Some(&b'=') {
+                k += 1;
+            }
+            if bytes.get(eq_start + k) == Some(&b'[') {
+                Some(k)
+            } else {
+                None
+            }
+        };
+        while i < bytes.len() {
+            if let Some(n) = *bracket_comment {
+                if closer_at(i, n) {
+                    *bracket_comment = None;
+                    i += 2 + n;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(n) = *bracket_arg {
+                if closer_at(i, n) {
+                    *bracket_arg = None;
+                    i += 2 + n;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if *in_string {
+                // An escaped byte never ends the string.
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    *in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                *in_string = true;
+                i += 1;
+                continue;
+            }
+            if let Some(k) = opener_at(i, true) {
+                *bracket_comment = Some(k);
+                i += 3 + k;
+                continue;
+            }
+            if let Some(k) = opener_at(i, false) {
+                *bracket_arg = Some(k);
+                i += 2 + k;
+                continue;
+            }
+            if bytes[i] == b'#' {
+                break;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8(out).unwrap_or_default()
+    }
+    /// The `FetchContent` command a code line calls, as written, or
+    /// `None`: `FetchContent_Declare`, `FetchContent_MakeAvailable` or
+    /// `FetchContent_Populate` as a word anywhere in the line (a
+    /// command may follow another on the same line), followed by
+    /// whitespace and an opening paren. The line must already be
+    /// stripped of comments and string contents (see
+    /// `cmake_code_line`).
+    fn cmake_fetch_command(line: &str) -> Option<&str> {
+        const COMMANDS: [&str; 3] = [
+            "fetchcontent_declare",
+            "fetchcontent_makeavailable",
+            "fetchcontent_populate",
+        ];
+        let lower = line.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut start = 0;
+        while start < bytes.len() {
+            let rel = lower[start..].find("fetchcontent_")?;
+            let pos = start + rel;
+            let before_ok =
+                pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+            for command in COMMANDS {
+                if !lower[pos..].starts_with(command) {
+                    continue;
+                }
+                let after = pos + command.len();
+                let continued = after < bytes.len()
+                    && (bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+                if before_ok && !continued && line[after..].trim_start().starts_with('(') {
+                    return Some(&line[pos..pos + command.len()]);
+                }
+            }
+            start = pos + 1;
+        }
+        None
     }
     /// The member name without one compression suffix (`.gz`, `.xz`, `.zst`, `.zstd`, `.bz2`, case-insensitive), or the name unchanged.
     fn strip_compression_suffix(name: &str) -> &str {
@@ -5537,6 +5785,120 @@ mod prebuilt_tests {
                  bidi-1.0.tar.gz: src/main.c line 2, column 8 \
                  U+202E RIGHT-TO-LEFT OVERRIDE",
             ]
+        );
+    }
+
+    #[test]
+    fn fetchcontent_in_cmake_files_fires_with_line_and_command() {
+        let tar = tarball(&[
+            (
+                "CMakeLists.txt",
+                b"cmake_minimum_required(VERSION 3.14)\nFetchContent_Declare(\n  googletest\n  URL https://example.com/googletest.tar.gz\n)\nFetchContent_MakeAvailable(googletest)\n",
+            ),
+            (
+                "cmake/FindFoo.cmake",
+                b"# FetchContent_Declare(foo)\nset(FOO 1)\n",
+            ),
+            ("notes.txt", b"FetchContent_Declare(foo)\n"),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-fetchcontent-network-fetch"),
+            ["prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: CMakeLists.txt line 2 FetchContent_Declare",]
+        );
+    }
+
+    #[test]
+    fn fetchcontent_variants_fire_and_non_calls_stay_quiet() {
+        let tar = tarball(&[
+            ("cmake/deps.cmake", b"  fetchcontent_makeavailable(fmt)\n"),
+            (
+                "CMakeLists.txt",
+                b"FetchContent_Populate(\n  dep\n  URL https://example.com/dep.tar.gz\n)\n",
+            ),
+            (
+                "other.cmake",
+                b"FetchContent_DeclareFoo(bar)\nFetchContent_Declare (baz)\n",
+            ),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-fetchcontent-network-fetch"),
+            [
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: CMakeLists.txt line 1 FetchContent_Populate",
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: cmake/deps.cmake line 1 fetchcontent_makeavailable",
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: other.cmake line 2 FetchContent_Declare",
+            ]
+        );
+    }
+
+    #[test]
+    fn fetchcontent_midline_fires_and_bracket_comments_stay_quiet() {
+        let tar = tarball(&[
+            ("a.cmake", b"set(X 1) FetchContent_Declare(mid)\n"),
+            (
+                "b.cmake",
+                b"#[[\nFetchContent_Declare(hidden)\n]]\nFetchContent_Declare(visible)\n",
+            ),
+            ("c.cmake", b"set(X 1) # FetchContent_Declare(nope)\n"),
+            ("d.cmake", b"message(\"FetchContent_Declare(nope)\")\n"),
+            ("e.cmake", b"set(X [[FetchContent_Declare(nope)]])\n"),
+            (
+                "f.cmake",
+                b"#[[ FetchContent_Declare(nope) ]] FetchContent_Declare(yes)\n",
+            ),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-fetchcontent-network-fetch"),
+            [
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: a.cmake line 1 FetchContent_Declare",
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: b.cmake line 4 FetchContent_Declare",
+                "prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: f.cmake line 1 FetchContent_Declare",
+            ]
+        );
+    }
+
+    #[test]
+    fn fetchcontent_inside_continued_string_stays_quiet() {
+        let tar = tarball(&[
+            (
+                "a.cmake",
+                b"message(\"continued\nFetchContent_Declare(hidden)\n\")\nFetchContent_Declare(real)\n",
+            ),
+            (
+                "b.cmake",
+                b"set(X \"unterminated\nFetchContent_Declare(hidden)\n",
+            ),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-fetchcontent-network-fetch"),
+            ["prebuilt-test.src: W: source-fetchcontent-network-fetch \
+                 fetch-1.0.tar.gz: a.cmake line 4 FetchContent_Declare",]
         );
     }
 
