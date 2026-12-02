@@ -160,7 +160,9 @@ case or an explicit ledger entry):
   and new `W: dead-configure-flag` from known-dead `%configure` flags,
   and new `W: obsolete-scriptlet-macro` from obsolete desktop/mime/icon-cache
   scriptlet macros, and new `W: suse-version-gt-guard` from bare `>`
-  guards on `%suse_version` / `%sle_version` / `%sles_version`.
+  guards on `%suse_version` / `%sle_version` / `%sles_version`, and new
+  `W: parse-time-construct-in-tag` from parse-time constructs in preamble
+  tag values and `%include` directives.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both

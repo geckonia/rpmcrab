@@ -240,6 +240,13 @@ A bare `>` comparison against `%suse_version`, `%sle_version` or
 code never applies there. Use `>=` when the named release should be
 included.
 """
+parse-time-construct-in-tag="""
+A preamble tag value contains a parse-time construct -- `%(...)`,
+`%{lua:...}`, `%{expand:...}` or `%{load:...}` -- or the spec uses a
+`%include` directive. These are evaluated while the spec is parsed,
+so their input reaches the parser before any build section runs.
+Prefer a plain tag value, or move the computation into a build section.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing

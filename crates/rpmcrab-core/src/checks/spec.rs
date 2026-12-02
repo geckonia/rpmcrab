@@ -36,20 +36,22 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Five findings have no reference counterpart: `translated-description` for
+//! Six findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
 //! `%sle_version` / `%sles_version` comparisons (#1648),
 //! `dead-configure-flag` for known-dead `%configure` flags (#1654),
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
-//! scriptlet macros (#1663), and `suse-version-gt-guard` for bare `>`
-//! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666). Two
-//! more are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name
-//! carrying `%{version}` in any spelling that expands to the version, and
-//! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
-//! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
-//! unlike the geectl commit gate they replace, they fire on every offending
-//! line, pre-existing ones included.
+//! scriptlet macros (#1663), `suse-version-gt-guard` for bare `>`
+//! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666),
+//! and `parse-time-construct-in-tag` for parse-time constructs in
+//! preamble tag values (#1667). Two more are rpmcrab-new (#1646):
+//! `patch-version-macro`, a `Patch:` file name carrying `%{version}` in any
+//! spelling that expands to the version, and `patch-tag`, the `PATCH-*` tag
+//! above a `Patch:` line missing, not naming the file, or citing no reference
+//! for an UPSTREAM tag. Both are whole-file: unlike the geectl commit gate
+//! they replace, they fire on every offending line, pre-existing ones
+//! included.
 //!
 
 use std::collections::BTreeMap;
@@ -331,6 +333,32 @@ fn obsolete_scriptlet_macro_re() -> &'static Regex {
 }
 
 static DEPSCRIPT_OVERRIDE_RE: OnceLock<Regex> = OnceLock::new();
+
+static PARSE_TIME_TAG_RE: OnceLock<Regex> = OnceLock::new();
+/// A preamble tag line: a tag name followed by a colon (#1667).
+fn parse_time_tag_re() -> &'static Regex {
+    PARSE_TIME_TAG_RE
+        .get_or_init(|| Regex::new(r"^\s*[A-Za-z][A-Za-z0-9_-]*\s*:").expect("static regex"))
+}
+
+static PARSE_TIME_CONSTRUCT_RE: OnceLock<Regex> = OnceLock::new();
+/// A parse-time construct in a tag value (#1667): a shell expansion,
+/// a Lua expansion, an explicit expansion, or a file load. The `%`
+/// must not be part of a `%%` escape: an even run of `%` stays quiet,
+/// an odd run fires, so `%%%(` is a real shell expansion behind one
+/// escaped `%`.
+fn parse_time_construct_re() -> &'static Regex {
+    PARSE_TIME_CONSTRUCT_RE.get_or_init(|| {
+        Regex::new(r"(?:^|[^%])(?:%%)*(%\(|%\{lua:|%\{expand:|%\{load:)").expect("static regex")
+    })
+}
+
+static PARSE_TIME_INCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+/// A `%include` directive line (#1667): the directive name followed by
+/// whitespace or end of line, so `%includefoo` does not match.
+fn parse_time_include_re() -> &'static Regex {
+    PARSE_TIME_INCLUDE_RE.get_or_init(|| Regex::new(r"^\s*%include(?:\s|$)").expect("static regex"))
+}
 fn depscript_override_re() -> &'static Regex {
     DEPSCRIPT_OVERRIDE_RE.get_or_init(|| {
         Regex::new(r"(^|\s)%(define|global)\s+__find_(requires|provides)\s").expect("static regex")
@@ -2601,6 +2629,9 @@ pub struct SpecCheck {
     deprecated_grep_re: Regex,
     tmpfiles_macro_re: Regex,
     obsolete_scriptlet_macro_re: Regex,
+    parse_time_tag_re: Regex,
+    parse_time_construct_re: Regex,
+    parse_time_include_re: Regex,
     /// Required: spec parsing shells out to `rpm`.
     rpm: Tool,
     depscript_override_re: Regex,
@@ -2759,6 +2790,9 @@ impl SpecCheck {
             deprecated_grep_re: deprecated_grep_re().clone(),
             tmpfiles_macro_re: tmpfiles_macro_re().clone(),
             obsolete_scriptlet_macro_re: obsolete_scriptlet_macro_re().clone(),
+            parse_time_tag_re: parse_time_tag_re().clone(),
+            parse_time_construct_re: parse_time_construct_re().clone(),
+            parse_time_include_re: parse_time_include_re().clone(),
             depscript_override_re: depscript_override_re().clone(),
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
@@ -3494,6 +3528,7 @@ impl SpecCheck {
         self.checkline_deprecated_grep(pkg, out, line);
         self.checkline_obsolete_tmpfiles_macro(pkg, out, line);
         self.checkline_obsolete_scriptlet_macro(pkg, out, line);
+        self.checkline_parse_time_construct_in_tag(pkg, out, line);
         self.checkline_macros_in_comments(pkg, out, line);
         self.checkline_python_setup_test(pkg, out, line);
         self.checkline_python_setup_install(pkg, out, line);
@@ -4674,6 +4709,48 @@ impl SpecCheck {
             "obsolete-scriptlet-macro",
             &[name],
         );
+    }
+
+    /// A parse-time construct in a preamble tag value, or a `%include`
+    /// directive (#1667): `%(...)`, `%{lua:...}`, `%{expand:...}` and
+    /// `%{load:...}` are evaluated while the spec is parsed, so their
+    /// input reaches the parser before any build section runs. Fires
+    /// regardless of the condition stack -- a guarded tag value is
+    /// still parsed -- and stays quiet for `%%`-escaped constructs and
+    /// for plain macros like `%{version}`.
+    fn checkline_parse_time_construct_in_tag(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        // A commented-out line is neither a tag nor a directive.
+        if line.trim_start().starts_with('#') {
+            return;
+        }
+        let trimmed = line.trim();
+        // `%include` directives are parse-time surface wherever they
+        // appear.
+        if self.parse_time_include_re.is_match(line).unwrap_or(false) {
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "parse-time-construct-in-tag",
+                &[trimmed],
+            );
+            return;
+        }
+        if self.current_section != "package" {
+            return;
+        }
+        if !self.parse_time_tag_re.is_match(line).unwrap_or(false) {
+            return;
+        }
+        if self.parse_time_construct_re.is_match(line).unwrap_or(false) {
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "parse-time-construct-in-tag",
+                &[trimmed],
+            );
+        }
     }
 
     fn checkline_macros_in_comments(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -10446,6 +10523,73 @@ exit 1"#,
         let flat = text.replace('\n', " ");
         assert!(
             flat.contains("excludes") && flat.contains(">="),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn parse_time_construct_in_tag_fires_1667() {
+        for spec in [
+            "Name: foo\nVersion: %(date +%Y)\n",
+            "Name: foo\nRelease: %{lua:print(1)}\n",
+            "Name: foo\nSummary: %{expand:%(echo hi)}\n",
+            "Name: foo\nURL: %{load:/etc/foo}\n",
+            "Name: foo\n%include /etc/foo.inc\n",
+            "Name: foo\n%if %{suse_version} > 1500\nVersion: %(foo)\n%endif\n",
+            "Name: foo\nVersion: 1.0%%%(date)\n",
+            "Name: foo\nVersion: %%%(date)\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "parse-time-construct-in-tag");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: parse-time-construct-in-tag"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail is the offending line.
+        let results = run_mini("Name: foo\nVersion: %(date +%Y)\n");
+        let found = lines_for(&results, "parse-time-construct-in-tag");
+        assert!(
+            found[0].contains("Version: %(date +%Y)"),
+            "line: {}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn parse_time_construct_in_tag_quiet_cases_1667() {
+        // An escaped construct, a commented-out tag, plain macros,
+        // a construct in a shell section, and a lookalike directive
+        // all stay quiet.
+        for spec in [
+            "Name: foo\nVersion: 1.0%%(date)\n",
+            "Name: foo\nVersion: 1.0%%%%(date)\n",
+            "Name: foo\n# Version: %(date)\n",
+            "Name: foo\nVersion: %{version}\n",
+            "Name: foo\nVersion: %{?dist}\n",
+            "Name: foo\n%build\nmake %(foo)\n",
+            "Name: foo\n%description\n%(foo)\n",
+            "Name: foo\n%includefoo bar\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "parse-time-construct-in-tag"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_time_construct_in_tag_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("parse-time-construct-in-tag", &config);
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("parsed") && flat.contains("%include"),
             "description: {text:?}"
         );
     }

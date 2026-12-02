@@ -343,6 +343,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "obsolete-suse-version-check"),
     ("SpecCheck", "obsolete-tag"),
     ("SpecCheck", "obsolete-tmpfiles-macro"),
+    ("SpecCheck", "parse-time-construct-in-tag"),
     ("SpecCheck", "parse-time-cpu-count"),
     ("SpecCheck", "patch-fuzz-is-changed"),
     ("SpecCheck", "patch-macro-old-format"),

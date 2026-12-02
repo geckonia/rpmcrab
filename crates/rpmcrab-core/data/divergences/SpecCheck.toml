@@ -429,3 +429,10 @@ check = "suse-version-gt-guard"
 kind = "behaviour"
 reason = "A new `suse-version-gt-guard` warning fires on a bare `>` comparison against `%suse_version`, `%sle_version` or `%sles_version` in the preamble: `> 1600` silently excludes 16.0 itself, where `>=` is almost always what was intended. Like `sle-version-check` it is an audit flag on the same comparisons, fires once per line for each macro family (a compound guard mixing `%suse_version` with `%sle_version` / `%sles_version` flags each, while a same-macro compound fires once), and stays quiet for `>=`, `<`, `==`, `!=` and commented-out guards. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "parse-time-construct-in-tag"
+kind = "behaviour"
+reason = "A new `parse-time-construct-in-tag` warning fires on a preamble tag value containing a parse-time construct -- `%(...)`, `%{lua:...}`, `%{expand:...}` or `%{load:...}` -- and on `%include` directive lines wherever they appear: all five are evaluated while the spec is parsed, before any build section runs. Fires regardless of the condition stack (a guarded tag value is still parsed); stays quiet for `%%`-escaped constructs, plain macros like `%{version}`, constructs in shell sections, and commented-out lines. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
