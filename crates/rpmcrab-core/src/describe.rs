@@ -375,7 +375,7 @@ mod tests {
             ),
             (
                 "FilesCheck.toml",
-                "4b80f98a4a0dc93f533d143acbe930c5ac01402bf37b20f753959136522e5c1c",
+                "f341aff387112f55d21aceb261220b29e5db83121f1993431648f8133ae08c4c",
             ),
             (
                 "I18NCheck.toml",
@@ -447,7 +447,7 @@ mod tests {
             ),
             (
                 "SourceCheck.toml",
-                "ae300f4b3f32c28f055757b38d59c2035d1d59c20e2d59a31ec883f11007c071",
+                "826c2d39613f788c9d2459d1c19e610562e9a59167bfb5c6782b599a7ec37fd8",
             ),
             (
                 "SpecCheck.toml",
