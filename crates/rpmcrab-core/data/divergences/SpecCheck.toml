@@ -422,3 +422,10 @@ check = "obsolete-scriptlet-macro"
 kind = "behaviour"
 reason = "A new `obsolete-scriptlet-macro` warning fires on `%desktop_database_post`, `%mime_database_post` and `%icon_theme_cache_post` (and the `%postun` forms) in spec scriptlets: all six macros are no-ops now, the databases and the icon theme cache being rebuilt by file triggers at install time. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "suse-version-gt-guard"
+kind = "behaviour"
+reason = "A new `suse-version-gt-guard` warning fires on a bare `>` comparison against `%suse_version`, `%sle_version` or `%sles_version` in the preamble: `> 1600` silently excludes 16.0 itself, where `>=` is almost always what was intended. Like `sle-version-check` it is an audit flag on the same comparisons, fires once per line for each macro family (a compound guard mixing `%suse_version` with `%sle_version` / `%sles_version` flags each, while a same-macro compound fires once), and stays quiet for `>=`, `<`, `==`, `!=` and commented-out guards. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
