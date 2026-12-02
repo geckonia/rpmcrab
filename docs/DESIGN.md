@@ -162,7 +162,8 @@ case or an explicit ledger entry):
   scriptlet macros, and new `W: suse-version-gt-guard` from bare `>`
   guards on `%suse_version` / `%sle_version` / `%sles_version`, and new
   `W: parse-time-construct-in-tag` from parse-time constructs in preamble
-  tag values and `%include` directives.
+  tag values and `%include` directives, and new `E: buildroot-write-in-check`
+  from buildroot mutations in `%check`.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both

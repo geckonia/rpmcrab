@@ -317,6 +317,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "%autosetup-not-in-prep"),
     ("SpecCheck", "buildarch-instead-of-exclusivearch-tag"),
     ("SpecCheck", "buildprereq-use"),
+    ("SpecCheck", "buildroot-write-in-check"),
     ("SpecCheck", "comment-in-continued-command"),
     ("SpecCheck", "comparison-operator-in-deptoken"),
     ("SpecCheck", "dead-configure-flag"),

@@ -4407,6 +4407,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "buildroot-write-in-check"
+kind = "behaviour"
+reason = "A new `buildroot-write-in-check` error fires on a mutating command (`compileall`, `%fdupes` / `%{fdupes}`, `sed`, `rm`, `install`) at command position in `%check` with a buildroot reference after it on the same line: `%check` must never mutate the buildroot. `sed` only counts with `-i` / `--in-place` between the command and the path; commented-out lines, other sections, and `%%`-escaped buildroot references stay quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."

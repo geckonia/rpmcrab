@@ -36,7 +36,7 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Six findings have no reference counterpart: `translated-description` for
+//! Seven findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
 //! `%sle_version` / `%sles_version` comparisons (#1648),
@@ -45,7 +45,8 @@
 //! scriptlet macros (#1663), `suse-version-gt-guard` for bare `>`
 //! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666),
 //! and `parse-time-construct-in-tag` for parse-time constructs in
-//! preamble tag values (#1667). Two more are rpmcrab-new (#1646):
+//! preamble tag values (#1667), and `buildroot-write-in-check` for
+//! buildroot mutations in `%check` (#1664). Two more are rpmcrab-new (#1646):
 //! `patch-version-macro`, a `Patch:` file name carrying `%{version}` in any
 //! spelling that expands to the version, and `patch-tag`, the `PATCH-*` tag
 //! above a `Patch:` line missing, not naming the file, or citing no reference
@@ -358,6 +359,29 @@ static PARSE_TIME_INCLUDE_RE: OnceLock<Regex> = OnceLock::new();
 /// whitespace or end of line, so `%includefoo` does not match.
 fn parse_time_include_re() -> &'static Regex {
     PARSE_TIME_INCLUDE_RE.get_or_init(|| Regex::new(r"^\s*%include(?:\s|$)").expect("static regex"))
+}
+
+static BUILDROOT_WRITE_RE: OnceLock<Regex> = OnceLock::new();
+/// A buildroot-mutating command at command position in `%check` (#1664):
+/// `compileall`, `%fdupes` / `%{fdupes}`, `sed`, `rm` or `install` as a
+/// word, at line start or behind whitespace, a path slash, a quote, a
+/// backtick, a backslash, `(`, or one of `;`, `|`, `&`.
+fn buildroot_write_re() -> &'static Regex {
+    BUILDROOT_WRITE_RE.get_or_init(|| {
+        Regex::new(r#"(?:^|[\s/'\"`(;&|\\])(?P<cmd>compileall|%fdupes|%\{fdupes\}|sed|rm|install)(?![A-Za-z0-9_-])"#)
+            .expect("static regex")
+    })
+}
+
+static SED_IN_PLACE_RE: OnceLock<Regex> = OnceLock::new();
+/// An in-place flag for `sed` (#1664): `-i` (with an optional backup
+/// suffix or combined short flags, e.g. `-ni`) or `--in-place` (with an
+/// optional `=SUFFIX`), as a whitespace-delimited token.
+fn sed_in_place_re() -> &'static Regex {
+    SED_IN_PLACE_RE.get_or_init(|| {
+        Regex::new(r"(?:^|\s)(?:--in-place(?:=\S*)?|-[A-Za-z]*i[^\s]*)(?:\s|$)")
+            .expect("static regex")
+    })
 }
 fn depscript_override_re() -> &'static Regex {
     DEPSCRIPT_OVERRIDE_RE.get_or_init(|| {
@@ -2632,6 +2656,8 @@ pub struct SpecCheck {
     parse_time_tag_re: Regex,
     parse_time_construct_re: Regex,
     parse_time_include_re: Regex,
+    buildroot_write_re: Regex,
+    sed_in_place_re: Regex,
     /// Required: spec parsing shells out to `rpm`.
     rpm: Tool,
     depscript_override_re: Regex,
@@ -2793,6 +2819,8 @@ impl SpecCheck {
             parse_time_tag_re: parse_time_tag_re().clone(),
             parse_time_construct_re: parse_time_construct_re().clone(),
             parse_time_include_re: parse_time_include_re().clone(),
+            buildroot_write_re: buildroot_write_re().clone(),
+            sed_in_place_re: sed_in_place_re().clone(),
             depscript_override_re: depscript_override_re().clone(),
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
@@ -3516,6 +3544,7 @@ impl SpecCheck {
         self.checkline_copyright_comment(line);
         self.note_body_line(pkg, line);
         self.checkline_buildroot_usage(pkg, out, line);
+        self.checkline_buildroot_write_in_check(pkg, out, line);
         self.checkline_make_check(pkg, out, line);
         self.checkline_dead_configure_flag(pkg, out, line);
         self.checkline_setup(pkg, out, line);
@@ -3648,6 +3677,55 @@ impl SpecCheck {
                 &[&section, detail],
             );
         }
+    }
+
+    /// A buildroot write in `%check` (#1664): `%check` must never mutate
+    /// the buildroot, but a mutating command there with a buildroot
+    /// path after it does exactly that. `sed` only counts with `-i` /
+    /// `--in-place` between the command and the path.
+    fn checkline_buildroot_write_in_check(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if self.current_section != "check" {
+            return;
+        }
+        // A commented-out line mutates nothing.
+        if line.trim_start().starts_with('#') {
+            return;
+        }
+        let Ok(Some(caps)) = self.buildroot_write_re.captures(line) else {
+            return;
+        };
+        let whole = caps.get(0).expect("command match");
+        let cmd = caps.name("cmd").map(|m| m.as_str()).unwrap_or("");
+        let rest = &line[whole.end()..];
+        if !contains_buildroot(rest, &self.rpm_buildroot_re) {
+            return;
+        }
+        if cmd == "sed" {
+            // `rpm_buildroot_re` is anchored, so its `find` always
+            // starts at 0; the unanchored token arm gives the position
+            // of the buildroot reference itself.
+            let ref_pos = buildroot_token_re()
+                .find(rest)
+                .ok()
+                .flatten()
+                .map(|m| m.start())
+                .unwrap_or(rest.len());
+            if !self
+                .sed_in_place_re
+                .is_match(&rest[..ref_pos])
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
+        let detail = without_newline(line).trim();
+        self.info(
+            out,
+            pkg,
+            Level::Error,
+            "buildroot-write-in-check",
+            &[detail],
+        );
     }
 
     fn checkline_make_check(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -10590,6 +10668,72 @@ exit 1"#,
         let flat = text.replace('\n', " ");
         assert!(
             flat.contains("parsed") && flat.contains("%include"),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn buildroot_write_in_check_fires_1664() {
+        for spec in [
+            "Name: foo\n%check\nrm -rf %{buildroot}/foo\n",
+            "Name: foo\n%check\ninstall -m 755 foo %{buildroot}/usr/bin/foo\n",
+            "Name: foo\n%check\nsed -i 's/a/b/' %{buildroot}/foo\n",
+            "Name: foo\n%check\nsed --in-place 's/a/b/' $RPM_BUILD_ROOT/foo\n",
+            "Name: foo\n%check\n%fdupes %{buildroot}\n",
+            "Name: foo\n%check\n%{fdupes} %{buildroot}\n",
+            "Name: foo\n%check\npython3 -m compileall %{buildroot}%{python3_sitelib}\n",
+            "Name: foo\n%check\nmake check && rm -rf %{buildroot}/foo\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "buildroot-write-in-check");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("E: buildroot-write-in-check"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail is the offending line.
+        let results = run_mini("Name: foo\n%check\nrm -rf %{buildroot}/foo\n");
+        let found = lines_for(&results, "buildroot-write-in-check");
+        assert!(
+            found[0].contains("rm -rf %{buildroot}/foo"),
+            "line: {}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn buildroot_write_in_check_quiet_cases_1664() {
+        // No buildroot reference, `sed` without `-i`, a commented-out
+        // line, the wrong section, a read-only command, an escaped
+        // buildroot reference, and a longer command name all stay quiet.
+        for spec in [
+            "Name: foo\n%check\nrm -f foo\n",
+            "Name: foo\n%check\nsed 's/a/b/' %{buildroot}/foo\n",
+            "Name: foo\n%check\n# rm -rf %{buildroot}/foo\n",
+            "Name: foo\n%build\nrm -rf %{buildroot}/foo\n",
+            "Name: foo\n%check\necho %{buildroot}\n",
+            "Name: foo\n%check\nrm -rf %%{buildroot}/foo\n",
+            "Name: foo\n%check\ninstaller %{buildroot}\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "buildroot-write-in-check"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn buildroot_write_in_check_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("buildroot-write-in-check", &config);
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("must never mutate") && flat.contains("%check"),
             "description: {text:?}"
         );
     }

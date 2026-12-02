@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "989c60f0983a206394f7a1406e4161e162027043bd48a6d7fe53f5aa832ab7e9",
+                "cb035a36e65fd4e1fbd267d76d82192da8342b63d86f43fac2ce341772d8e74e",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -568,6 +568,7 @@ mod tests {
             "obsolete-scriptlet-macro",
             "suse-version-gt-guard",
             "parse-time-construct-in-tag",
+            "buildroot-write-in-check",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

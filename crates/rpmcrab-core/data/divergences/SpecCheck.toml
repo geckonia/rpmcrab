@@ -436,3 +436,10 @@ check = "parse-time-construct-in-tag"
 kind = "behaviour"
 reason = "A new `parse-time-construct-in-tag` warning fires on a preamble tag value containing a parse-time construct -- `%(...)`, `%{lua:...}`, `%{expand:...}` or `%{load:...}` -- and on `%include` directive lines wherever they appear: all five are evaluated while the spec is parsed, before any build section runs. Fires regardless of the condition stack (a guarded tag value is still parsed); stays quiet for `%%`-escaped constructs, plain macros like `%{version}`, constructs in shell sections, and commented-out lines. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "buildroot-write-in-check"
+kind = "behaviour"
+reason = "A new `buildroot-write-in-check` error fires on a mutating command (`compileall`, `%fdupes` / `%{fdupes}`, `sed`, `rm`, `install`) at command position in `%check` with a buildroot reference after it on the same line: `%check` must never mutate the buildroot. `sed` only counts with `-i` / `--in-place` between the command and the path; commented-out lines, other sections, and `%%`-escaped buildroot references stay quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
