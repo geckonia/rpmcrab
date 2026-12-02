@@ -261,6 +261,7 @@ obsolete-suse-version-check = E
 obsolete-tag = W
 obsolete-tmpfiles-macro = I
 obsolete-xinetd-requirement = E
+obsoletes-conflicts-same-name = W
 old-menu-entry = E
 optflags-not-applied = W
 package-supports-libalternatives = I

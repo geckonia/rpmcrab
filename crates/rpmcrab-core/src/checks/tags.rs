@@ -418,6 +418,7 @@ impl TagsCheck {
         self.check_useless_provides(pkg, out);
         self.check_forbidden_controlchar(pkg, out);
         self.check_self_obsoletion(pkg, out);
+        self.check_obsoletes_conflicts(pkg, out);
 
         for (tagname, tag) in [
             ("Distribution", Tag::DISTRIBUTION),
@@ -2041,6 +2042,35 @@ impl TagsCheck {
                     "forbidden-controlchar-found",
                     &[&format!("Requires: {bad}")],
                 );
+            }
+        }
+    }
+
+    /// Issue #1649: `Obsoletes` and `Conflicts` on the same name is a
+    /// contradiction the reviewer flags (decline-catalog: "Obsoletes and
+    /// Conflicts against the same name makes no sense"): Obsoletes
+    /// already removes the named package on upgrade, so a Conflicts on
+    /// the same name adds nothing. Compared on leaf names, so a name
+    /// inside a rich expression counts; versioned or not, the name is
+    /// what collides. One finding per shared name, in Obsoletes order.
+    fn check_obsoletes_conflicts(&self, pkg: &Pkg, out: &mut Filter) {
+        if pkg.obsoletes.is_empty() || pkg.conflicts.is_empty() {
+            return;
+        }
+        let conflict_names: HashSet<String> =
+            pkg.conflicts.iter().flat_map(|d| d.leaf_names()).collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        for obs in &pkg.obsoletes {
+            for name in obs.leaf_names() {
+                if conflict_names.contains(&name) && seen.insert(name.clone()) {
+                    add_info(
+                        out,
+                        Level::Warning,
+                        pkg,
+                        "obsoletes-conflicts-same-name",
+                        &[&name],
+                    );
+                }
             }
         }
     }
@@ -5125,6 +5155,110 @@ mod tests {
         assert_eq!(
             hits[0].1,
             "tags-emission-pins.noarch: W: exact-version-pin foo = 1.2.3"
+        );
+    }
+
+    #[test]
+    fn obsoletes_conflicts_same_name_fires() {
+        // #1649: the same name in Obsoletes and Conflicts fires once
+        // per shared name, with the name as detail; the comparison is
+        // name-based, so a versioned Obsoletes collides with an
+        // unversioned Conflicts, and a name inside a rich expression
+        // counts too.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.obsoletes = vec![
+            DepInfo {
+                name: "oldfoo".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "oldbar".to_string(),
+                flags: RPMSENSE_LESS,
+                epoch: None,
+                version: Some("2.0".to_string()),
+                release: None,
+            },
+            DepInfo {
+                name: "(oldrich or other)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "oldfoo".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        pkg.conflicts = vec![
+            DepInfo {
+                name: "oldfoo".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "oldbar".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "oldrich".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "obsoletes-conflicts-same-name");
+        assert_eq!(hits.len(), 3, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: obsoletes-conflicts-same-name oldfoo"
+        );
+        assert_eq!(
+            hits[1].1,
+            "tags-emission-pins.noarch: W: obsoletes-conflicts-same-name oldbar"
+        );
+        assert_eq!(
+            hits[2].1,
+            "tags-emission-pins.noarch: W: obsoletes-conflicts-same-name oldrich"
+        );
+    }
+
+    #[test]
+    fn obsoletes_conflicts_disjoint_names_are_quiet() {
+        // #1649: no shared name, no finding -- even with versioned
+        // entries on both sides.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.obsoletes = vec![DepInfo {
+            name: "onlyobs".to_string(),
+            flags: RPMSENSE_LESS,
+            epoch: None,
+            version: Some("2.0".to_string()),
+            release: None,
+        }];
+        pkg.conflicts = vec![DepInfo {
+            name: "onlyconf".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "obsoletes-conflicts-same-name").is_empty(),
+            "all: {results:?}"
         );
     }
 

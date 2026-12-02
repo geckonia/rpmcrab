@@ -467,7 +467,7 @@ mod tests {
             ),
             (
                 "TagsCheck.toml",
-                "b314b30059bffd5c645a0ee96ac73a3e23740364d386d7a349b7d877b9eaf92d",
+                "4f03531d6042c8648c12d38e83d84dc6ce896675da996a05c5941b7b4727c937",
             ),
             (
                 "TmpFilesCheck.toml",
@@ -563,6 +563,7 @@ mod tests {
             "translated-description",
             "sle-version-check",
             "exact-version-pin",
+            "obsoletes-conflicts-same-name",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(
