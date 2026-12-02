@@ -443,3 +443,10 @@ check = "buildroot-write-in-check"
 kind = "behaviour"
 reason = "A new `buildroot-write-in-check` error fires on a mutating command (`compileall`, `%fdupes` / `%{fdupes}`, `sed`, `rm`, `install`) at command position in `%check` with a buildroot reference after it on the same line: `%check` must never mutate the buildroot. `sed` only counts with `-i` / `--in-place` between the command and the path; commented-out lines, other sections, and `%%`-escaped buildroot references stay quiet. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "rust-tier1-arches-empty-fallback"
+kind = "behaviour"
+reason = "A new `rust-tier1-arches-empty-fallback` warning fires on an empty/undefined fallback around `%{rust_tier1_arches}`: `%if` / `%elif` lines testing emptiness with the quoted-`x` `==` / `!=` form or the quoted `== \"\"` / `!= \"\"` form, a `%{defined ...}` / `%{undefined ...}` test, or a `%ifdef` / `%ifndef` test, and inline `%{!?rust_tier1_arches:...}` defaults. The macro is meant to be used bare in `ExclusiveArch:`; a bare `%{?rust_tier1_arches:...}` guarded use with no fallback, a value comparison against the macro, commented-out lines, and `%changelog` text stay quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
