@@ -326,6 +326,7 @@ python-sphinx-doctrees-leftover = W
 python-unflavoured-require = W
 read-error = W
 readelf-failed = E
+redundant-gcc-cxx-with-kf6-extra-cmake-modules = W
 rpath-in-buildconfig = E
 rpm-buildroot-usage = E
 rpmlintrc-uses-setbadness = W
