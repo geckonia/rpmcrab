@@ -247,6 +247,12 @@ A preamble tag value contains a parse-time construct -- `%(...)`,
 so their input reaches the parser before any build section runs.
 Prefer a plain tag value, or move the computation into a build section.
 """
+buildroot-write-in-check="""
+`%check` must never mutate the buildroot: a mutating command there
+with a buildroot path after it writes into the installed tree instead
+of testing it. Move the mutation into `%install`, or test against a
+copy under `%{_builddir}`.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing
