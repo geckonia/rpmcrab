@@ -4491,6 +4491,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "qml-import-without-requires"
+kind = "behaviour"
+reason = "A new `qml-import-without-requires` warning fires once per module when a `*.qml` source imports a module without a matching plain `Requires: qt6qmlimport(<module>)`; imports of the package's own module (declared by a `qmldir` `module` line or installed under `%{_qt6_qmldir}`), quoted file imports, commented-out imports and test-directory sources stay quiet. Sources are read from the SRPM payload (loose files and archive members, one nesting level, under a 1 GiB walk budget); a bare spec stays quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."

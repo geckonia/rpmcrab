@@ -287,6 +287,12 @@ needs `Requires: qt6-sql-postgresql`, `QMYSQL` needs
 `Requires: qt6-sql-mysql`, and `QODBC` needs `Requires:
 qt6-sql-unixODBC`. Add the matching `Requires:`.
 """
+qml-import-without-requires="""
+A `*.qml` source imports a module but the spec has no matching
+`Requires: qt6qmlimport(<module>)`. When QML is compiled into the
+binary, qml-autoreqprov cannot see the import: declare every imported
+module. Imports of the package's own module stay quiet.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing
