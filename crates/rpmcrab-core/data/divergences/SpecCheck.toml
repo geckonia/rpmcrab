@@ -464,3 +464,10 @@ check = "manual-strip-in-install"
 kind = "behaviour"
 reason = "A new `manual-strip-in-install` warning fires on a manual `strip` call in `%install`: bare `strip`, `/usr/bin/strip` and `%{__strip}`, and the in-place options `-s`/`-g`/`--strip-unneeded`/`--strip-all` and bare `--only-keep-debug`, at command position, after `&&`/`||`/`;`/`|`, as an `if` condition, and in loop bodies, one finding per line. A manual strip fights the build's own stripping: rpm strips the installed binaries itself and produces -debuginfo packages automatically, and a bare `strip` with no file argument breaks the build. Stays quiet outside `%install`, in RPM `%if`-family conditionals, shell `if`/`then`/`elif`/`fi` arms, here-doc bodies, and for non-stripping options (`-o`/`--output`, `--version`/`--help`/`--info`); `llvm-strip` and `strip-nondeterminism` are different commands. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "no-%check-section-with-tests"
+kind = "behaviour"
+reason = "A new `no-%check-section-with-tests` warning fires when the spec has no %check section but a %files entry names a path under a test or tests directory: upstream ships tests the build never runs. The blanket `no-%check-section` stays Info (a missing %check is advisory on its own); only positive evidence of shipped tests escalates it. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"

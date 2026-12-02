@@ -341,6 +341,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "manual-strip-in-install"),
     ("SpecCheck", "more-than-one-%changelog-section"),
     ("SpecCheck", "no-%changelog-section"),
+    ("SpecCheck", "no-%check-section-with-tests"),
     ("SpecCheck", "no-copyright-comment"),
     ("SpecCheck", "no-license-file-in-spec"),
     ("SpecCheck", "no-spec-file"),

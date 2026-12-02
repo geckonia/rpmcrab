@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "89e9ffe9f7e88dfd7cb20dcee549b556881ddea1a16625f9d9136cca849a7d50",
+                "39613c95fe184f12255dc2e25ca33c2855f2738babe432eac036dc5a042aedf0",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -572,6 +572,7 @@ mod tests {
             "rust-tier1-arches-empty-fallback",
             "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
             "update-alternatives-use",
+            "no-%check-section-with-tests",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(
