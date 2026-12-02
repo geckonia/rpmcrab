@@ -135,15 +135,19 @@ Provenance, verified against the pinned reference (`84848c0`):
   `symlink-crontab-file` entries dropped
   with their deliberately-removed findings (issue #883). Plus the
   port-only `manpage-dangling-so-ref`, `sysconfig-fillup-usage`,
-  `systemd-preset-packaged`, `symlink-loop` and
-  `zero-length-icon-theme-cache` entries: the reference has no such findings, so `--explain` would
+  `systemd-preset-packaged`, `symlink-loop`,
+  `zero-length-icon-theme-cache`, `static-library-in-main-or-devel-package`
+  (#1651) and `private-js-in-nodejs-sitelib` (#1661) entries: the reference has no such findings, so `--explain` would
   print `Unknown message` for them; ledgered in
-  `tests/parity/divergences.toml`.
+  `tests/parity/divergences.toml`. The `.a` case moved: a static archive in a
+  non-devel package now draws `static-library-in-main-or-devel-package`
+  instead of the reference's `devel-file-in-non-devel-package` (issue #1651).
 - `SourceCheck.toml` — the reference file, minus the
   `multiple-specfiles` entry dropped with the deliberately-removed
   finding (issue #883), plus the port-only
-  `rpmlintrc-uses-setbadness`, `prebuilt-binary-shipped` and
-  `prebuilt-binary-in-sources` entries, and limits sentences added
+  `rpmlintrc-uses-setbadness`, `prebuilt-binary-shipped`,
+  `prebuilt-binary-in-sources`, `source-fetchcontent-network-fetch`
+  (#1653) and `source-meson-wrap-network-fetch` (#1652) entries, and limits sentences added
   to the `source-archive-contains-bidi-control` entry.
   The reference has no such findings, so `--explain` would print
   `Unknown message` for them there. Ledgered in

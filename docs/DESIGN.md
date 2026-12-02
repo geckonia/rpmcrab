@@ -172,7 +172,17 @@ case or an explicit ledger entry):
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both
   Obsoletes: and Conflicts:.
-- `FilesCheck`: `/var/spool/mail` dropped from `STANDARD_DIRS`.
+- `SourceCheck`: new `W: source-fetchcontent-network-fetch` from
+  `FetchContent` calls in CMake files inside source archives, and new
+  `W: source-meson-wrap-network-fetch` from `[wrap-git]` / `[wrap-file]`
+  URL fetches in meson wrap files, and `# Source-Binary-Exception:`
+  lines in the spec now silence the prebuilt-binary findings they name.
+- `FilesCheck`: `/var/spool/mail` dropped from `STANDARD_DIRS`, and new
+  `W: static-library-in-main-or-devel-package` from `.a` files in main or
+  `-devel` packages (replacing the reference's `W:
+  devel-file-in-non-devel-package` for archives), and new `W:
+  private-js-in-nodejs-sitelib` from files under `%{nodejs_sitelib}`
+  that are not the package's own module.
 - `LogrotateCheck`: `/usr/etc/logrotate.d/` is now also accepted.
 
 **The extra checks** (see §7.3, §8): the flavour enables **11 openSUSE-only
