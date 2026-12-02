@@ -36,7 +36,7 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Eight findings have no reference counterpart: `translated-description` for
+//! Nine findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
 //! `%sle_version` / `%sles_version` comparisons (#1648),
@@ -48,13 +48,15 @@
 //! preamble tag values (#1667), and `buildroot-write-in-check` for
 //! buildroot mutations in `%check` (#1664), and
 //! `rust-tier1-arches-empty-fallback` for empty/undefined fallbacks
-//! around `%{rust_tier1_arches}` (#1656). Two more are rpmcrab-new (#1646):
-//! `patch-version-macro`, a `Patch:` file name carrying `%{version}` in any
-//! spelling that expands to the version, and `patch-tag`, the `PATCH-*` tag
-//! above a `Patch:` line missing, not naming the file, or citing no reference
-//! for an UPSTREAM tag. Both are whole-file: unlike the geectl commit gate
-//! they replace, they fire on every offending line, pre-existing ones
-//! included.
+//! around `%{rust_tier1_arches}` (#1656), and
+//! `redundant-gcc-cxx-with-kf6-extra-cmake-modules` for a `gcc-c++`
+//! BuildRequires made redundant by `kf6-extra-cmake-modules` (#1658). Two
+//! more are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name
+//! carrying `%{version}` in any spelling that expands to the version, and
+//! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
+//! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
+//! unlike the geectl commit gate they replace, they fire on every offending
+//! line, pre-existing ones included.
 //!
 
 use std::collections::BTreeMap;
@@ -433,6 +435,15 @@ fn requires_re() -> &'static Regex {
     REQUIRES_RE.get_or_init(|| {
         Regex::new(r"(?i)^(?:Build)?(?:Pre)?Req(?:uires)?(?:\([^\)]+\))?:\s*(.*)")
             .expect("static regex")
+    })
+}
+
+static BUILDREQUIRES_RE: OnceLock<Regex> = OnceLock::new();
+/// A `BuildRequires:` line (#1658): the tag, an optional
+/// `(qualifier)`, and the dep list.
+fn buildrequires_re() -> &'static Regex {
+    BUILDREQUIRES_RE.get_or_init(|| {
+        Regex::new(r"(?i)^BuildRequires(?:\([^)]+\))?:\s*(.*)").expect("static regex")
     })
 }
 
@@ -2690,6 +2701,7 @@ pub struct SpecCheck {
     depgen_disable_re: Regex,
     patch_fuzz_override_re: Regex,
     requires_re: Regex,
+    buildrequires_re: Regex,
     provides_re: Regex,
     obsoletes_re: Regex,
     conflicts_re: Regex,
@@ -2733,6 +2745,12 @@ pub struct SpecCheck {
     current_section: String,
     current_package: Option<String>,
     package_noarch: BTreeMap<Option<String>, Vec<Vec<CondFrame>>>,
+    /// #1658: `BuildRequires: gcc-c++` lines (lineno, conditional
+    /// context) and `BuildRequires: kf6-extra-cmake-modules`
+    /// conditional contexts, for the deferred redundancy check
+    /// (`flush_gcc_cxx_kf6`).
+    gcc_cxx_brs: Vec<(u32, Vec<CondFrame>)>,
+    kf6_ecm_brs: Vec<Vec<CondFrame>>,
     /// Conditional context of the line being walked: one frame per
     /// enclosing `%if`-family directive, outermost first. Maintained
     /// by `checkline_cond_stack` ahead of the other per-line scans.
@@ -2853,6 +2871,7 @@ impl SpecCheck {
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
             requires_re: requires_re().clone(),
+            buildrequires_re: buildrequires_re().clone(),
             provides_re: provides_re().clone(),
             obsoletes_re: obsoletes_re().clone(),
             conflicts_re: conflicts_re().clone(),
@@ -2891,6 +2910,8 @@ impl SpecCheck {
             current_section: "package".to_string(),
             current_package: None,
             package_noarch: BTreeMap::new(),
+            gcc_cxx_brs: Vec::new(),
+            kf6_ecm_brs: Vec::new(),
             cond_stack: Vec::new(),
             cond_next_construct: 0,
             spec_only: false,
@@ -3105,6 +3126,7 @@ impl Check for SpecCheck {
         self.flush_license_marking(pkg, out);
         self.flush_check_soundness(pkg, out);
         self.flush_silent_constructs(pkg, out);
+        self.flush_gcc_cxx_kf6(pkg, out);
         if !self.declarative {
             for sec in ["prep", "build", "install", "check"] {
                 if self.section.get(sec).copied().unwrap_or(0) == 0 {
@@ -3204,6 +3226,8 @@ impl Check for SpecCheck {
         self.current_section = "package".to_string();
         self.current_package = None;
         self.package_noarch.clear();
+        self.gcc_cxx_brs.clear();
+        self.kf6_ecm_brs.clear();
         self.cond_stack.clear();
         self.cond_next_construct = 0;
         self.spec_only = false;
@@ -3965,6 +3989,7 @@ impl SpecCheck {
             self.patch_comment_block.clear();
         }
         self.checkline_package_obsolete_tags(pkg, out, line);
+        self.note_buildrequires_gcc_cxx_kf6(pkg, line);
         self.checkline_package_buildarch(pkg, out, line);
         self.checkline_package_packager(pkg, out, line);
         self.checkline_package_suse_prefix(pkg, out, line);
@@ -4077,6 +4102,27 @@ impl SpecCheck {
                     .entry(self.current_package.clone())
                     .or_default()
                     .push(self.cond_stack.clone());
+            }
+        }
+    }
+
+    /// Record a `BuildRequires:` line carrying an exact `gcc-c++` or
+    /// `kf6-extra-cmake-modules` dep (#1658), with its conditional
+    /// context, for the deferred redundancy check. The dep name is
+    /// compared exactly, so `gcc13-c++` never matches; a versioned
+    /// `gcc-c++ >= 13` is not recorded either, since the version pin
+    /// is stronger than what `kf6-extra-cmake-modules` provides.
+    fn note_buildrequires_gcc_cxx_kf6(&mut self, pkg: &SpecPkg, line: &str) {
+        let Ok(Some(caps)) = self.buildrequires_re.captures(line) else {
+            return;
+        };
+        let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let lineno = pkg.current_linenum.get().unwrap_or(0);
+        for (name, version) in parse_deps(raw) {
+            if name == "gcc-c++" && version.is_none() {
+                self.gcc_cxx_brs.push((lineno, self.cond_stack.clone()));
+            } else if name == "kf6-extra-cmake-modules" {
+                self.kf6_ecm_brs.push(self.cond_stack.clone());
             }
         }
     }
@@ -6110,6 +6156,36 @@ impl SpecCheck {
                 SoundnessKind::CtestWithTestingDisabled => "ctest-with-testing-disabled",
             };
             self.info(out, pkg, hit.level, tag, &[&hit.detail]);
+        }
+        pkg.current_linenum.set(None);
+    }
+
+    /// #1658: a `BuildRequires: gcc-c++` made redundant by a
+    /// `BuildRequires: kf6-extra-cmake-modules` in a compatible
+    /// conditional context. `kf6-extra-cmake-modules` Requires the C++
+    /// compiler `%cmake_kf6` uses, so the explicit `gcc-c++` adds
+    /// nothing. Fires once per spec, at the first `gcc-c++` line
+    /// compatible with a kf6 line.
+    fn flush_gcc_cxx_kf6(&mut self, pkg: &SpecPkg, out: &mut Filter) {
+        if self.kf6_ecm_brs.is_empty() {
+            return;
+        }
+        for (lineno, ctx) in &self.gcc_cxx_brs {
+            if self
+                .kf6_ecm_brs
+                .iter()
+                .any(|kctx| cond_contexts_compatible(ctx, kctx))
+            {
+                pkg.current_linenum.set(Some(*lineno));
+                self.info(
+                    out,
+                    pkg,
+                    Level::Warning,
+                    "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
+                    &["gcc-c++"],
+                );
+                break;
+            }
         }
         pkg.current_linenum.set(None);
     }
@@ -10871,6 +10947,67 @@ exit 1"#,
         let flat = text.replace('\n', " ");
         assert!(
             flat.contains("bare") && flat.contains("rust_tier1_arches"),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn redundant_gcc_cxx_with_kf6_fires_1658() {
+        for spec in [
+            "Name: foo\nBuildRequires: gcc-c++\nBuildRequires: kf6-extra-cmake-modules\n",
+            "Name: foo\nBuildRequires: kf6-extra-cmake-modules\nBuildRequires: gcc-c++\n",
+            "Name: foo\nBuildRequires: gcc-c++ kf6-extra-cmake-modules\n",
+            "Name: foo\n%if %{suse_version} > 1500\nBuildRequires: gcc-c++\nBuildRequires: kf6-extra-cmake-modules\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1500\nBuildRequires: gcc-c++\n%endif\n%if 0%{?with_foo}\nBuildRequires: kf6-extra-cmake-modules\n%endif\n",
+            "Name: foo\nBuildRequires: kf6-extra-cmake-modules\n%package devel\nBuildRequires: gcc-c++\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "redundant-gcc-cxx-with-kf6-extra-cmake-modules");
+            assert_eq!(found.len(), 1, "must fire once for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: redundant-gcc-cxx-with-kf6-extra-cmake-modules gcc-c++"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // Two `gcc-c++` lines, one compatible: still a single finding.
+        let results = run_mini(
+            "Name: foo\n%if %{suse_version} > 1500\nBuildRequires: gcc-c++\n%else\nBuildRequires: gcc-c++\n%endif\nBuildRequires: kf6-extra-cmake-modules\n",
+        );
+        let found = lines_for(&results, "redundant-gcc-cxx-with-kf6-extra-cmake-modules");
+        assert_eq!(found.len(), 1, "results: {results:?}");
+    }
+
+    #[test]
+    fn redundant_gcc_cxx_with_kf6_quiet_cases_1658() {
+        // Either dep alone, a versioned compiler, a `gccNN-c++`
+        // compiler, a plain `Requires:`, and deps in mutually
+        // exclusive branches of one `%if` all stay quiet.
+        for spec in [
+            "Name: foo\nBuildRequires: gcc-c++\n",
+            "Name: foo\nBuildRequires: kf6-extra-cmake-modules\n",
+            "Name: foo\nBuildRequires: gcc-c++ >= 13\nBuildRequires: kf6-extra-cmake-modules\n",
+            "Name: foo\nBuildRequires: gcc13-c++\nBuildRequires: kf6-extra-cmake-modules\n",
+            "Name: foo\nRequires: gcc-c++\nBuildRequires: kf6-extra-cmake-modules\n",
+            "Name: foo\n%if %{suse_version} > 1500\nBuildRequires: gcc-c++\n%else\nBuildRequires: kf6-extra-cmake-modules\n%endif\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "redundant-gcc-cxx-with-kf6-extra-cmake-modules"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redundant_gcc_cxx_with_kf6_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("redundant-gcc-cxx-with-kf6-extra-cmake-modules", &config);
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("redundant") && flat.contains("kf6-extra-cmake-modules"),
             "description: {text:?}"
         );
     }

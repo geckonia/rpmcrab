@@ -165,7 +165,9 @@ case or an explicit ledger entry):
   tag values and `%include` directives, and new `E: buildroot-write-in-check`
   from buildroot mutations in `%check`, and new `W:
   rust-tier1-arches-empty-fallback` from empty/undefined fallbacks around
-  `%{rust_tier1_arches}`.
+  `%{rust_tier1_arches}`, and new `W:
+  redundant-gcc-cxx-with-kf6-extra-cmake-modules` from a `gcc-c++`
+  BuildRequires made redundant by `kf6-extra-cmake-modules`.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both

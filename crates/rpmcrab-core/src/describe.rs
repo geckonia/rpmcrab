@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "ef59a6ae7f780d15e8e822d3bf37937106e2b1673dc75ae05806ca502a747d7e",
+                "a7b363cf05ce99e39de521bc80f84df4bfa4a8df8116c220c1e84303be1cf92a",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -570,6 +570,7 @@ mod tests {
             "parse-time-construct-in-tag",
             "buildroot-write-in-check",
             "rust-tier1-arches-empty-fallback",
+            "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(
