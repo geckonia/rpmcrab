@@ -135,6 +135,15 @@ The package lists the same name in both Obsoletes: and Conflicts:.
 Obsoletes already removes the named package on upgrade, so a Conflicts
 on the same name is a contradiction: drop one of the two entries.
 """
+isa-qualified-dependency="""
+This Requires: or Supplements: entry carries an architecture qualifier
+(`%{?_isa}` in the spec, `(x86-64)` in the built package), pinning the
+dependency to one architecture. The macro belongs in build-time
+dependencies; drop the qualifier from the runtime dependency, unless
+it is on MozillaFirefox: Firefox add-ons and the translations packages
+require `MozillaFirefox%{?_isa}` so the wrong-arch build is
+uninstallable.
+"""
 unexpanded-macro="""
 This tag contains something that looks like an unexpanded macro; this is
 often the sign of a misspelling. Please check your specfile.

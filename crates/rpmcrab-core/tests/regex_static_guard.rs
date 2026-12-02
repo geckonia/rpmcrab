@@ -83,6 +83,7 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ("tags.rs", "leading_space_re", "ctor-once"),
     ("tags.rs", "license_exception_re", "ctor-once"),
     ("tags.rs", "pkg_config_re", "ctor-once"),
+    ("tags.rs", "isa_qualifier_re", "ctor-once"),
     ("tags.rs", "tag_re:", "ctor-once"),
     ("shared_library_policy.rs", "re_so_files", "ctor-once"),
     (

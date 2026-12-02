@@ -467,7 +467,7 @@ mod tests {
             ),
             (
                 "TagsCheck.toml",
-                "4f03531d6042c8648c12d38e83d84dc6ce896675da996a05c5941b7b4727c937",
+                "acb681fde2fe61efa517cc85364880a79201a1d2dc8e1ccc40ed6666d441ddb6",
             ),
             (
                 "TmpFilesCheck.toml",
@@ -564,6 +564,7 @@ mod tests {
             "sle-version-check",
             "exact-version-pin",
             "obsoletes-conflicts-same-name",
+            "isa-qualified-dependency",
             "dead-configure-flag",
             "obsolete-scriptlet-macro",
             "suse-version-gt-guard",

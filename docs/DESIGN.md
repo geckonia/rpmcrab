@@ -171,7 +171,8 @@ case or an explicit ledger entry):
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both
-  Obsoletes: and Conflicts:.
+  Obsoletes: and Conflicts:, and new `W: isa-qualified-dependency`
+  from ISA-qualified Requires:/Supplements: entries.
 - `SourceCheck`: new `W: source-fetchcontent-network-fetch` from
   `FetchContent` calls in CMake files inside source archives, and new
   `W: source-meson-wrap-network-fetch` from `[wrap-git]` / `[wrap-file]`
