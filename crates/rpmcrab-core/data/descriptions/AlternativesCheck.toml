@@ -27,6 +27,9 @@ update-alternatives-postun-call-missing="""
 The package does not call update-alternatives --remove in the %postun
 phase for each --install that was done in %post.
 """
+update-alternatives-use="""
+The package still uses update-alternatives. Convert it to libalternatives on sight: ship the config and drop the %post/%postun scriptlets. If this is one side of a shared-command pair, convert both sides together instead -- converting one side alone creates an installcheck conflict. Packages that still build targets without alts keep the dual path until those targets drop.
+"""
 alts-requirement-missed="""
 The package does not require package alts, needed for libalternatives.
 """

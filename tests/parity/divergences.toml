@@ -106,6 +106,13 @@ since = "0.4.1"
 
 [[divergence]]
 case = "global"
+check = "update-alternatives-use"
+kind = "behaviour"
+reason = "A new `update-alternatives-use` error fires exactly where the `package-supports-update-alternatives` Info marker fires -- the package registers an alternative with update-alternatives (it ships an /etc/alternatives entry, or its %post installs or slaves at least one link): the skill's HARD RULE is to convert update-alternatives to libalternatives on sight. The shared-command-pair exception cannot be judged from one package, so it is carried in the description instead of the predicate. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "AppDataCheck"
 kind = "behaviour"
 reason = "Also scans /usr/share/metainfo/; the reference (AppDataCheck.py) only matches /usr/share/appdata/, but metainfo/ is the current AppStream location, so files there would otherwise never be validated."

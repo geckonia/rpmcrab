@@ -303,7 +303,7 @@ mod tests {
         let pinned: &[(&str, &str)] = &[
             (
                 "AlternativesCheck.toml",
-                "5f40d63e77daab50d9a4529d9d972554b9d382f37073fe501eda98abb5d83008",
+                "bda9033310f59a0a62ea98938a5f8c0f866d2c4657ddccff0b617afca74d1cae",
             ),
             (
                 "AppDataCheck.toml",
@@ -571,6 +571,7 @@ mod tests {
             "buildroot-write-in-check",
             "rust-tier1-arches-empty-fallback",
             "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
+            "update-alternatives-use",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

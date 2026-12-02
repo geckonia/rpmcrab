@@ -424,6 +424,7 @@ unused-rpmlintrc-filter = W
 update-alternatives-post-call-missing = E
 update-alternatives-postun-call-missing = E
 update-alternatives-requirement-missing = E
+update-alternatives-use = E
 use-of-launcher-in-menu-but-no-requires-on = E
 useless-provides = E,W
 usr-etc-file-marked-as-conffile = W

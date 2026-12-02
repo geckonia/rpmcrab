@@ -24,6 +24,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("AlternativesCheck", "update-alternatives-post-call-missing"),
     ("AlternativesCheck", "update-alternatives-postun-call-missing"),
     ("AlternativesCheck", "update-alternatives-requirement-missing"),
+    ("AlternativesCheck", "update-alternatives-use"),
     ("AlternativesCheck", "wrong-entry-format"),
     ("AlternativesCheck", "wrong-or-missed-binary-entry"),
     ("AlternativesCheck", "wrong-tag-found"),
