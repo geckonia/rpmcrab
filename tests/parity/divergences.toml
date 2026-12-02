@@ -4379,6 +4379,13 @@ since = "0.4.2"
 
 [[divergence]]
 case = "global"
+check = "dead-configure-flag"
+kind = "behaviour"
+reason = "A new `dead-configure-flag` warning fires on `--with-largefile` and `--enable-dependency-tracking` passed to `%configure` (or a direct `configure` call) in `%build`: both flags are no-ops in modern autoconf. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."

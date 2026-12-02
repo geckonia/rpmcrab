@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "1c002fe263325f176b4ba598041b217eff4daccc70b588d55cf59dc28b7b1360",
+                "530dcfa1c18fa4c2f2fa3d6c96bfe13ec4f543aae62e6690816b454230e8b370",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -564,6 +564,7 @@ mod tests {
             "sle-version-check",
             "exact-version-pin",
             "obsoletes-conflicts-same-name",
+            "dead-configure-flag",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

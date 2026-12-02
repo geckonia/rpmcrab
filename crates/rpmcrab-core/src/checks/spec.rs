@@ -36,11 +36,12 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Two findings have no reference counterpart: `translated-description` for
+//! Three findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
-//! rpm-software-management/rpmlint#2) and `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons (#1648). Two more are rpmcrab-new
-//! (#1646): `patch-version-macro`, a `Patch:` file name carrying
+//! rpm-software-management/rpmlint#2), `sle-version-check` for
+//! `%sle_version` / `%sles_version` comparisons (#1648), and
+//! `dead-configure-flag` for known-dead `%configure` flags (#1654). Two more
+//! are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name carrying
 //! `%{version}` in any spelling that expands to the version, and
 //! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not
 //! naming the file, or citing no reference for an UPSTREAM tag. Both
@@ -170,6 +171,17 @@ static BUILD_TESTING_RE: OnceLock<Regex> = OnceLock::new();
 fn build_testing_re() -> &'static Regex {
     BUILD_TESTING_RE.get_or_init(|| {
         Regex::new(r#"-DBUILD_TESTING(?::[A-Za-z]+)?\s*=\s*([^\s"']+)"#).expect("static regex")
+    })
+}
+
+static DEAD_CONFIGURE_FLAG_RE: OnceLock<Regex> = OnceLock::new();
+/// A known-dead `%configure` flag (`--with-largefile`,
+/// `--enable-dependency-tracking`) as a word in a shell line (#1654):
+/// not after a `#` comment start, and not glued to a longer option.
+fn dead_configure_flag_re() -> &'static Regex {
+    DEAD_CONFIGURE_FLAG_RE.get_or_init(|| {
+        Regex::new(r"^[^#]*?(?:^|[\s;&|!()])(--with-largefile|--enable-dependency-tracking)(?![A-Za-z0-9_-])")
+            .expect("static regex")
     })
 }
 
@@ -2564,6 +2576,7 @@ pub struct SpecCheck {
     suse_version_re: Regex,
     sle_version_re: Regex,
     make_check_re: Regex,
+    dead_configure_flag_re: Regex,
     rpm_buildroot_re: Regex,
     libdir_re: Regex,
     description_lang_re: Regex,
@@ -2720,6 +2733,7 @@ impl SpecCheck {
             suse_version_re: suse_version_re().clone(),
             sle_version_re: sle_version_re().clone(),
             make_check_re: make_check_re().clone(),
+            dead_configure_flag_re: dead_configure_flag_re().clone(),
             rpm_buildroot_re: rpm_buildroot_re().clone(),
             libdir_re: libdir_re().clone(),
             description_lang_re: description_lang_re().clone(),
@@ -3450,6 +3464,7 @@ impl SpecCheck {
         self.note_body_line(pkg, line);
         self.checkline_buildroot_usage(pkg, out, line);
         self.checkline_make_check(pkg, out, line);
+        self.checkline_dead_configure_flag(pkg, out, line);
         self.checkline_setup(pkg, out, line);
         self.checkline_autopatch(pkg, out, line);
         self.checkline_patch_applying_macros(pkg, out, line);
@@ -3592,6 +3607,24 @@ impl SpecCheck {
                 "make-check-outside-check-section",
                 &[without_newline(line)],
             );
+        }
+    }
+
+    /// A known-dead `%configure` flag in `%build` (#1654):
+    /// `--with-largefile` and `--enable-dependency-tracking` are
+    /// no-ops in modern autoconf, so passing them is a reviewer nit.
+    /// Fires on the flag itself, wherever in the `%build` section it
+    /// sits (a `%configure` line, a direct `./configure` call, or a
+    /// backslash-continued argument line). A commented-out line stays
+    /// quiet, as do the live counterparts (`--disable-dependency-tracking`,
+    /// `--without-largefile`) and any other section.
+    fn checkline_dead_configure_flag(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if self.current_section != "build" {
+            return;
+        }
+        if let Ok(Some(caps)) = self.dead_configure_flag_re.captures(line) {
+            let flag = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            self.info(out, pkg, Level::Warning, "dead-configure-flag", &[flag]);
         }
     }
 
@@ -11842,6 +11875,66 @@ Patch0: foo.patch
         assert!(
             !has(&absent, "make-check-outside-check-section"),
             "results: {absent:?}"
+        );
+    }
+
+    #[test]
+    fn dead_configure_flag_fires_1654() {
+        for spec in [
+            "Name: foo\n%build\n%configure --with-largefile\n",
+            "Name: foo\n%build\n%configure --enable-dependency-tracking\n",
+            "Name: foo\n%build\n./configure --with-largefile\n",
+            // A backslash-continued argument line still fires.
+            "Name: foo\n%build\n%configure \\\n  --with-largefile\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "dead-configure-flag");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: dead-configure-flag"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail names the flag.
+        let results = run_mini("Name: foo\n%build\n%configure --with-largefile\n");
+        let found = lines_for(&results, "dead-configure-flag");
+        assert!(found[0].contains("--with-largefile"), "line: {}", found[0]);
+    }
+
+    #[test]
+    fn dead_configure_flag_quiet_cases_1654() {
+        // The live counterparts, a longer option, a commented-out
+        // line, the flag in another section, and a %configure call
+        // without dead flags all stay quiet.
+        for spec in [
+            "Name: foo\n%build\n%configure --disable-dependency-tracking\n",
+            "Name: foo\n%build\n%configure --without-largefile\n",
+            "Name: foo\n%build\n%configure --with-largefile-support\n",
+            "Name: foo\n%build\n# %configure --with-largefile\n",
+            "Name: foo\n%check\n./configure --with-largefile\n",
+            "Name: foo\n%build\n%configure --prefix=%{_prefix}\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "dead-configure-flag"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dead_configure_flag_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("dead-configure-flag", &config);
+        // The staged TOML text keeps its line breaks; normalize them
+        // before matching phrases.
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("no-ops") && flat.contains("Drop them"),
+            "description: {text:?}"
         );
     }
 

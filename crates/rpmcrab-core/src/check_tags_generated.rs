@@ -319,6 +319,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "buildprereq-use"),
     ("SpecCheck", "comment-in-continued-command"),
     ("SpecCheck", "comparison-operator-in-deptoken"),
+    ("SpecCheck", "dead-configure-flag"),
     ("SpecCheck", "deprecated-grep"),
     ("SpecCheck", "depscript-without-disabling-depgen"),
     ("SpecCheck", "forbidden-controlchar-found"),

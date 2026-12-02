@@ -69,6 +69,7 @@ corrupt-class-file = W
 dangling-relative-symlink = I
 dangling-symlink = W
 dbus-parsing-exception = E
+dead-configure-flag = W
 debug-files-in-non-debug-package = W
 debuginfo-without-sources = E
 deprecated-boot-script = E
