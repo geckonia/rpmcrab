@@ -485,7 +485,14 @@ fn signature_mpis_well_formed(sig: &Signature) -> bool {
         | MpiSignature::ElGamal { r, s }
         | MpiSignature::EdDSA { r, s }
         | MpiSignature::ECDSA { r, s } => r.well_formed() && s.well_formed(),
-        MpiSignature::Unknown { mpis, .. } => mpis.iter().all(|mpi| mpi.well_formed()),
+        // Issue #1639: `rest` is data that failed to parse, so a
+        // non-empty `rest` means the packet carries unparsed trailing
+        // bytes after its MPIs and classifies malformed, exactly like
+        // a malformed MPI. The fail-closed shape matches the arms
+        // above: an uninspectable remainder never silently passes.
+        MpiSignature::Unknown { mpis, rest } => {
+            rest.is_empty() && mpis.iter().all(|mpi| mpi.well_formed())
+        }
         // Ed25519, Ed448, the ML-DSA composites and the SLH-DSA
         // variants carry opaque byte strings, not MPIs, so there is
         // nothing canonical to check.
@@ -1166,6 +1173,37 @@ mod tests {
         assert!(parse_sig_packet(&old_packet).is_some());
         old_packet.push(0xff);
         assert!(parse_sig_packet(&old_packet).is_none());
+    }
+
+    /// Build a new-format version 4 signature packet with an unknown
+    /// public-key algorithm (99), one well-formed MPI, and the given
+    /// trailing bytes after the MPI: sequoia parses the MPI, then
+    /// leaves bytes it cannot parse in the `Unknown` arm's `rest`.
+    fn v4_packet_unknown_algo(trailing: &[u8]) -> Vec<u8> {
+        let mut body = vec![4u8, 0, 99, 8]; // version, type, unknown algo, SHA256
+        body.extend_from_slice(&0u16.to_be_bytes()); // no hashed area
+        body.extend_from_slice(&0u16.to_be_bytes()); // no unhashed area
+        body.extend_from_slice(&[0xab, 0xcd]); // left 16 bits of the hash
+        body.extend_from_slice(&16u16.to_be_bytes()); // MPI: 16 bits
+        body.extend_from_slice(&[0x92, 0x34]);
+        body.extend_from_slice(trailing);
+        assert!(body.len() < 192, "helpers emit the one-octet length form");
+        let mut packet = vec![0xc2u8, body.len() as u8];
+        packet.extend_from_slice(&body);
+        packet
+    }
+
+    #[test]
+    fn unknown_algo_trailing_bytes_are_malformed() {
+        // #1639: the `Unknown` MPI arm ignored `rest` (unparsed
+        // trailing bytes). A packet with an unknown algorithm and one
+        // well-formed MPI parses while `rest` is empty, and classifies
+        // malformed once trailing bytes land in `rest`: a lone byte
+        // that cannot start an MPI, and a truncated MPI header
+        // promising 65535 bits it never delivers.
+        assert!(parse_sig_packet(&v4_packet_unknown_algo(&[])).is_some());
+        assert!(parse_sig_packet(&v4_packet_unknown_algo(&[0])).is_none());
+        assert!(parse_sig_packet(&v4_packet_unknown_algo(&[0xff, 0xff])).is_none());
     }
 
     #[test]
