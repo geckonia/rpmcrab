@@ -76,3 +76,10 @@ kind = "behaviour"
 reason = "Fix-and-diverge (issue #1530): `prebuilt-binary-in-sources` stays quiet for binaries under a top-level `test/` or `tests/` fixture directory, judged per archive level in the member chain, so a binary inside an archive that itself sits under `tests/` stays quiet too. These are test inputs consumed by `%check`, not shipped code (elfutils 0.196: 360 lines, every one under `tests/`). A `tests` directory nested deeper (for example `src/tests/`) still fires, as does a file merely named `test` or `tests`, and `testdata/` is not in the fixture set. The frozen 2.10.0 reference has no such check."
 since = "0.4.2"
 upstream = "https://github.com/plusky/rpmcrab/issues/1530"
+
+[[divergence]]
+case = "global"
+check = "source-fetchcontent-network-fetch"
+kind = "behaviour"
+reason = "A new `source-fetchcontent-network-fetch` warning fires when a `CMakeLists.txt` or `*.cmake` member inside a source archive calls `FetchContent_Declare`, `FetchContent_MakeAvailable` or `FetchContent_Populate`: the build then needs network access and the fetched bytes are not part of the reviewed sources. Any of the three commands fires, as a word followed by an opening paren, with comments and string contents stripped first (bracket comments and double-quoted strings tracked across lines); one warning per member, at the first fetching line. The frozen 2.10.0 reference has no such check. Pinned by fetchcontent_in_cmake_files_fires_with_line_and_command, fetchcontent_variants_fire_and_non_calls_stay_quiet, fetchcontent_midline_fires_and_bracket_comments_stay_quiet and fetchcontent_inside_continued_string_stays_quiet in source.rs."
+since = "0.4.5"

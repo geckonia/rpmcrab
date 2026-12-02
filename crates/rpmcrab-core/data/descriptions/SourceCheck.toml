@@ -68,3 +68,12 @@ the prebuilt copy in %prep. If the file is a toolchain bootstrap or
 binary firmware (the guideline's exceptions), filter the finding in
 the package's rpmlintrc.
 """
+
+source-fetchcontent-network-fetch="""
+A CMakeLists.txt or .cmake file inside a source archive fetches a
+dependency at build time with FetchContent_Declare,
+FetchContent_MakeAvailable or FetchContent_Populate. The build then
+needs network access and the fetched bytes are not part of the
+reviewed sources: vendor the dependency into the sources instead,
+so the build works offline from what the package ships.
+"""
