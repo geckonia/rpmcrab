@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "149d64d41167e98161ce5e26e5925e2959f8d793865e36cb53cf94681ac418a0",
+                "669997bf11cfd5374ec7747e15663a5a992dc8b2ed0e3bf80ef5875b0607f3da",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -562,6 +562,7 @@ mod tests {
         for finding in [
             "translated-description",
             "sle-version-check",
+            "update-desktop-files-in-requires-post",
             "exact-version-pin",
             "obsoletes-conflicts-same-name",
             "isa-qualified-dependency",

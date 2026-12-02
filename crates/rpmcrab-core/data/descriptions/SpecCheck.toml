@@ -305,6 +305,11 @@ The usage of %suse_update_desktop_file is deprecated and changes
 should be migrated to the upstream.
 Please check the build log for details.
 """
+update-desktop-files-in-requires-post="""
+update-desktop-files belongs in %post, not in Requires(post): call
+the tool from the %post scriptlet instead of depending on it
+from Requires(post).
+"""
 translated-description="""
 The spec file contains a %description section translated into another
 language. Some distributions do not want to ship translated descriptions;

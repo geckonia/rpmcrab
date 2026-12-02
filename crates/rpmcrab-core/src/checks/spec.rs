@@ -36,10 +36,11 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Nine findings have no reference counterpart: `translated-description` for
+//! Ten findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons (#1648),
+//! `%sle_version` / `%sles_version` comparisons (#1648), and `update-desktop-files-in-requires-post` for `update-desktop-files` in
+//! `Requires(post)` (#1662),
 //! `dead-configure-flag` for known-dead `%configure` flags (#1654),
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
 //! scriptlet macros (#1663), `suse-version-gt-guard` for bare `>`
@@ -81,7 +82,7 @@ use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::dep::{
     first_dep_token, has_forbidden_controlchars, has_forbidden_controlchars_deps,
-    is_parenthesized_versioned, is_rich_dep_expr, parse_deps,
+    is_parenthesized_versioned, is_rich_dep_expr, parse_dep_expr, parse_deps,
 };
 use crate::pkg::spec::SpecPkg;
 use crate::pkg::{Pkg, init as pkg_init};
@@ -454,6 +455,13 @@ fn buildrequires_re() -> &'static Regex {
     BUILDREQUIRES_RE.get_or_init(|| {
         Regex::new(r"(?i)^BuildRequires(?:\([^)]+\))?:\s*(.*)").expect("static regex")
     })
+}
+static REQUIRES_POST_RE: OnceLock<Regex> = OnceLock::new();
+/// `Requires(post)` (and multi-qualifier forms such as
+/// `Requires(post,pre)`): the qualifier list and the dependency value.
+fn requires_post_re() -> &'static Regex {
+    REQUIRES_POST_RE
+        .get_or_init(|| Regex::new(r"(?i)^Requires\(([^)]*)\)\s*:\s*(.*)").expect("static regex"))
 }
 
 static QTSQL_ADDRATABASE_RE: OnceLock<Regex> = OnceLock::new();
@@ -2818,6 +2826,7 @@ pub struct SpecCheck {
     patch_fuzz_override_re: Regex,
     requires_re: Regex,
     buildrequires_re: Regex,
+    requires_post_re: Regex,
     provides_re: Regex,
     obsoletes_re: Regex,
     conflicts_re: Regex,
@@ -2999,6 +3008,7 @@ impl SpecCheck {
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
             requires_re: requires_re().clone(),
             buildrequires_re: buildrequires_re().clone(),
+            requires_post_re: requires_post_re().clone(),
             provides_re: provides_re().clone(),
             obsoletes_re: obsoletes_re().clone(),
             conflicts_re: conflicts_re().clone(),
@@ -4219,6 +4229,7 @@ impl SpecCheck {
         self.checkline_package_prereq(pkg, out, line);
         self.checkline_package_buildprereq(pkg, out, line);
         self.checkline_package_requires(pkg, out, line);
+        self.checkline_package_requires_post(pkg, out, line);
         self.checkline_package_provides(pkg, out, line);
         self.checkline_package_obsoletes(pkg, out, line);
         self.checkline_package_conflicts(pkg, out, line);
@@ -4508,6 +4519,53 @@ impl SpecCheck {
                 out,
                 "Requires",
                 caps.get(1).map(|m| m.as_str()).unwrap_or(""),
+            );
+        }
+    }
+
+    /// `update-desktop-files` in `Requires(post)` (#1662): the tool
+    /// belongs in `%post`, not in a post dependency. A plain
+    /// `Requires:` or `Requires(pre):` stays quiet, as does a
+    /// `Requires(post):` naming anything else -- or naming the tool
+    /// only in an inline comment. The rich-dependency
+    /// spelling `(update-desktop-files or ...)` fires too.
+    fn checkline_package_requires_post(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        // Quote-aware `#` detection (#1601): a name mentioned only in
+        // an inline comment is not a dependency.
+        let line = match comment_start_pos(line) {
+            Some(pos) => &line[..pos],
+            None => line,
+        };
+        let Ok(Some(caps)) = self.requires_post_re.captures(line) else {
+            return;
+        };
+        let qualifiers = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        if !qualifiers
+            .split(',')
+            .any(|q| q.trim().eq_ignore_ascii_case("post"))
+        {
+            return;
+        }
+        let value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        // `parse_deps` keeps a `(...)` rich expression whole as one
+        // token, so a plain name comparison misses the rich-dependency
+        // spelling; match against the leaves of the expression instead,
+        // which name every plain dependency it references (the same
+        // match branding_policy and python use for rich deps). A plain
+        // name parses to a single-leaf `Simple`, so this covers both
+        // forms.
+        if parse_deps(value).iter().any(|(dep, _)| {
+            parse_dep_expr(dep)
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.name.eq_ignore_ascii_case("update-desktop-files"))
+        }) {
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "update-desktop-files-in-requires-post",
+                &[without_newline(line)],
             );
         }
     }
@@ -9748,6 +9806,91 @@ make install
             not_applied[0].contains("Patch1:"),
             "line: {}",
             not_applied[0]
+        );
+    }
+
+    #[test]
+    fn update_desktop_files_in_requires_post_fires_1662() {
+        let results = run_mini(
+            "Name: foo\nRequires(post): update-desktop-files\n%description\nx\n%changelog\n",
+        );
+        let found = lines_for(&results, "update-desktop-files-in-requires-post");
+        assert_eq!(found.len(), 1, "{results:?}");
+    }
+
+    #[test]
+    fn update_desktop_files_in_requires_post_list_and_qualifiers_1662() {
+        // A list value still fires, as does a multi-qualifier form.
+        let results = run_mini(
+            "Name: foo\nRequires(post): foo, update-desktop-files\n%description\nx\n%changelog\n",
+        );
+        assert!(
+            has(&results, "update-desktop-files-in-requires-post"),
+            "{results:?}"
+        );
+        let results = run_mini(
+            "Name: foo\nRequires(post,pre): update-desktop-files\n%description\nx\n%changelog\n",
+        );
+        assert!(
+            has(&results, "update-desktop-files-in-requires-post"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn update_desktop_files_in_requires_post_rich_dep_1662() {
+        // A parenthesized rich dependency still names the tool:
+        // `parse_deps` keeps `(...)` whole as one token, so the plain
+        // name comparison misses it.
+        for spec in [
+            "Name: foo\nRequires(post): (update-desktop-files or foo)\n%description\nx\n%changelog\n",
+            "Name: foo\nRequires(post): (foo and update-desktop-files)\n%description\nx\n%changelog\n",
+            "Name: foo\nRequires(post): (update-desktop-files)\n%description\nx\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                has(&results, "update-desktop-files-in-requires-post"),
+                "must fire for {spec:?}: {results:?}"
+            );
+        }
+        // A rich expression naming anything else stays quiet.
+        let results = run_mini(
+            "Name: foo\nRequires(post): (something-else or foo)\n%description\nx\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "update-desktop-files-in-requires-post"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn update_desktop_files_in_requires_post_quiet_cases_1662() {
+        // Plain Requires:, Requires(pre):, another Requires(post):
+        // value, a commented-out line and a name mentioned only in
+        // an inline comment all stay quiet.
+        for spec in [
+            "Name: foo\nRequires: update-desktop-files\n%description\nx\n%changelog\n",
+            "Name: foo\nRequires(pre): update-desktop-files\n%description\nx\n%changelog\n",
+            "Name: foo\nRequires(post): something-else\n%description\nx\n%changelog\n",
+            "Name: foo\n# Requires(post): update-desktop-files\n%description\nx\n%changelog\n",
+            "Name: foo\nRequires(post): foo # update-desktop-files\n%description\nx\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "update-desktop-files-in-requires-post"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_desktop_files_in_requires_post_subpackage_1662() {
+        let results = run_mini(
+            "Name: foo\n%package sub\nSummary: x\nRequires(post): update-desktop-files\n%description\nx\n%description -n sub\nx\n%changelog\n",
+        );
+        assert!(
+            has(&results, "update-desktop-files-in-requires-post"),
+            "{results:?}"
         );
     }
 
