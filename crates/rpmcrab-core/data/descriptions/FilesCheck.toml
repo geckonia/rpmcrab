@@ -518,3 +518,12 @@ subpackage (or should be deleted when nothing links against them):
 the main package is for runtime files and the -devel package for
 headers and the linker symlink, not for archives.
 """
+
+private-js-in-nodejs-sitelib="""
+A file is installed under %{nodejs_sitelib} (/usr/lib/node_modules)
+but is not the package's own shared module: an application's
+private JS dependency does not belong in the global module tree.
+Bundle private dependencies with the application (or vendor them
+under its own directory) and reserve the sitelib for genuinely
+shared modules.
+"""

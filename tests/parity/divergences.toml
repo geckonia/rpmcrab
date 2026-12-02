@@ -2820,6 +2820,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "private-js-in-nodejs-sitelib"
+kind = "behaviour"
+reason = "A new `private-js-in-nodejs-sitelib` warning fires on any file under `%{nodejs_sitelib}` (`/usr/lib/node_modules/`, `/usr/lib64/node_modules/`) that is not the package's own shared module: an application's private JS dependency does not belong in the global module tree. The module is the first path component under the sitelib root (`@scope/name` for scoped modules). A package installing its own module stays quiet — the package name with a leading `nodejs` (optionally versioned) prefix stripped, the `-` separator required, `/` read as `-` for scoped modules — as does the node runtime itself (`nodejs`, `nodejs20`, ...), which owns the tree. The frozen 2.10.0 reference has no such check. Pinned by private_js_in_nodejs_sitelib_fires in files.rs."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "I18NCheck"
 kind = "detail"
 reason = "Port-only in-code `--explain` descriptions for the dynamic `incorrect-i18n-tag-*` and `incorrect-locale-*` findings (one per `INCORRECT_LOCALES` entry): the reference emits these findings but ships no descriptions. Registered in code at check time."

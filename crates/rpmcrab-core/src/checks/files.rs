@@ -245,6 +245,63 @@ fn mingw_sysroot_devel_exempt(pkg_name: &str, fname: &str) -> bool {
         && matches!(segments.next(), Some("sys-root"))
 }
 
+/// The top-level module installed under `%{nodejs_sitelib}` in
+/// `fname`: the first path component, or `@scope/name` for a scoped
+/// module. `None` when `fname` is not under the sitelib
+/// (`/usr/lib/node_modules/` or `/usr/lib64/node_modules/`).
+fn nodejs_sitelib_module(fname: &str) -> Option<String> {
+    for root in ["/usr/lib/node_modules/", "/usr/lib64/node_modules/"] {
+        if let Some(rest) = fname.strip_prefix(root) {
+            let mut parts = rest.split('/');
+            let first = parts.next()?;
+            if first.is_empty() {
+                return None;
+            }
+            if let Some(scope) = first.strip_prefix('@') {
+                let name = parts.next().filter(|n| !n.is_empty())?;
+                return Some(format!("@{scope}/{name}"));
+            }
+            return Some(first.to_string());
+        }
+    }
+    None
+}
+
+/// Whether `pkg_name` is the node runtime itself (`nodejs`,
+/// `nodejs20`, ...): the runtime owns the sitelib tree and ships
+/// its bundled tools in it.
+fn is_nodejs_runtime(pkg_name: &str) -> bool {
+    pkg_name == "nodejs"
+        || pkg_name
+            .strip_prefix("nodejs")
+            .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The module name a package ships as its own: the package name with
+/// a leading `nodejs` (optionally versioned, `nodejs20-`) prefix
+/// stripped, so `nodejs-foo` and `foo` both own module `foo`. The
+/// separator is required: a bare `nodejsfoo` is not the `nodejs-foo`
+/// package and owns no `foo` module.
+fn own_nodejs_module(pkg_name: &str) -> &str {
+    let Some(rest) = pkg_name.strip_prefix("nodejs") else {
+        return pkg_name;
+    };
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    match rest.strip_prefix('-') {
+        Some(own) => own,
+        None => pkg_name,
+    }
+}
+
+/// Whether `module` (a sitelib top-level module, `@scope/name` for a
+/// scoped one) is `pkg_name`'s own module: the names match, with `/`
+/// read as `-` for scoped modules (`@babel/core` is the module of
+/// `nodejs-@babel-core`).
+fn is_own_nodejs_module(pkg_name: &str, module: &str) -> bool {
+    let own = own_nodejs_module(pkg_name);
+    module == own || module.replace('/', "-") == own
+}
+
 static INFO_REGEX: OnceLock<Regex> = OnceLock::new();
 fn info_regex() -> &'static Regex {
     INFO_REGEX.get_or_init(|| Regex::new(r"(/usr/share|/usr)/info/").expect("static regex"))
@@ -7936,6 +7993,7 @@ impl FilesCheck {
         self.check_normal_bin(pkg, fname, pkgfile, st, out);
         self.check_normal_devel(pkg, fname, st, &fd, out);
         self.check_normal_static_archive(pkg, fname, out);
+        self.check_normal_nodejs_sitelib(pkg, fname, out);
         self.check_normal_world_w(pkg, fname, pkgfile, out);
         self.check_normal_perl_dep(pkg, fname, st);
         self.check_normal_python_dep(pkg, fname, st);
@@ -8126,6 +8184,28 @@ impl FilesCheck {
             Level::Warning,
             pkg,
             "static-library-in-main-or-devel-package",
+            &[fname],
+        );
+    }
+
+    fn check_normal_nodejs_sitelib(&self, pkg: &Pkg, fname: &str, out: &mut Filter) {
+        // Issue #1661: `%{nodejs_sitelib}` is the global module tree,
+        // reserved for genuinely shared modules. An application
+        // installing its private JS dependencies there pollutes the
+        // global tree. A package installing its own module stays
+        // quiet, as does the node runtime itself, which owns the tree
+        // and ships its bundled tools (npm, corepack) in it.
+        let Some(module) = nodejs_sitelib_module(fname) else {
+            return;
+        };
+        if is_nodejs_runtime(&pkg.name) || is_own_nodejs_module(&pkg.name, &module) {
+            return;
+        }
+        add_info(
+            out,
+            Level::Warning,
+            pkg,
+            "private-js-in-nodejs-sitelib",
             &[fname],
         );
     }
@@ -18898,6 +18978,70 @@ print("hi")
         // The same import library outside the sys-root fires.
         let lines = archive_lines("mingw64-libfoo", &["/usr/lib64/libfoo.dll.a"]);
         assert_eq!(lines.len(), 1, "mingw non-sysroot must fire: {lines:?}");
+    }
+
+    #[test]
+    fn private_js_in_nodejs_sitelib_fires() {
+        fn sitelib_lines(pkg_name: &str, fnames: &[&str]) -> Vec<String> {
+            let (mut pkg, _dir) = pkg_with_files(
+                fnames
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| PkgFile {
+                        ..mkfile(f, 0o100644, 100 + i as u32)
+                    })
+                    .collect(),
+            );
+            pkg.name = pkg_name.to_string();
+            run_check_binary(&pkg)
+                .iter()
+                .filter(|(n, _)| n == "private-js-in-nodejs-sitelib")
+                .map(|(_, l)| l.clone())
+                .collect()
+        }
+        // An app bundling a dependency into the global tree fires.
+        let lines = sitelib_lines("myapp", &["/usr/lib/node_modules/lodash/index.js"]);
+        assert_eq!(lines.len(), 1, "bundled dep must fire: {lines:?}");
+        assert!(
+            lines[0].contains(
+                ": W: private-js-in-nodejs-sitelib /usr/lib/node_modules/lodash/index.js"
+            ),
+            "level and path: {}",
+            lines[0]
+        );
+        // The lib64 sitelib counts too.
+        let lines = sitelib_lines("myapp", &["/usr/lib64/node_modules/lodash/index.js"]);
+        assert_eq!(lines.len(), 1, "lib64 sitelib must fire: {lines:?}");
+        // A package installing its own module stays quiet, with or
+        // without the nodejs- prefix.
+        for pkg_name in ["foo", "nodejs-foo"] {
+            let lines = sitelib_lines(pkg_name, &["/usr/lib/node_modules/foo/index.js"]);
+            assert!(lines.is_empty(), "{pkg_name} must be quiet: {lines:?}");
+        }
+        // A scoped module matches its scoped package.
+        let lines = sitelib_lines(
+            "nodejs-@babel-core",
+            &["/usr/lib/node_modules/@babel/core/index.js"],
+        );
+        assert!(
+            lines.is_empty(),
+            "scoped own module must be quiet: {lines:?}"
+        );
+        // The node runtime owns the tree.
+        for pkg_name in ["nodejs", "nodejs20"] {
+            let lines = sitelib_lines(pkg_name, &["/usr/lib/node_modules/npm/index.js"]);
+            assert!(lines.is_empty(), "{pkg_name} must be quiet: {lines:?}");
+        }
+        // A node_modules tree elsewhere is not the sitelib.
+        let lines = sitelib_lines("myapp", &["/usr/share/myapp/node_modules/lodash/index.js"]);
+        assert!(
+            lines.is_empty(),
+            "app-private tree must be quiet: {lines:?}"
+        );
+        // A different module in a nodejs- package fires: bundling a
+        // dependency is the violation whatever the package is called.
+        let lines = sitelib_lines("nodejs-foo", &["/usr/lib/node_modules/lodash/index.js"]);
+        assert_eq!(lines.len(), 1, "nodejs- bundling must fire: {lines:?}");
     }
 
     /// Build a package whose files have real on-disk content, so the
