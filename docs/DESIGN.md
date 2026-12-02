@@ -159,7 +159,9 @@ case or an explicit ledger entry):
   invalid-suse-version-check` from `%suse_version` comparisons, and new
   `W: sle-version-check` from `%sle_version` / `%sles_version` comparisons,
   and new `W: update-desktop-files-in-requires-post` from
-  `update-desktop-files` in `Requires(post)`,
+  `update-desktop-files` in `Requires(post)`, and new
+  `W: python-pytest-without-pytest-arch` from plain `%pytest` in the
+  `%check` section of an archful Python package,
   and new `W: dead-configure-flag` from known-dead `%configure` flags,
   and new `W: obsolete-scriptlet-macro` from obsolete desktop/mime/icon-cache
   scriptlet macros, and new `W: suse-version-gt-guard` from bare `>`

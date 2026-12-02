@@ -82,14 +82,14 @@ Provenance, verified against the pinned reference (`84848c0`):
   The two date entries are reworded (the reference phrasing is garbled;
   the harm is non-reproducible builds). Ledgered in
   `tests/parity/divergences.toml`.
-- `SpecCheck.toml` — the reference file, plus twenty-four port-only entries:
+- `SpecCheck.toml` — the reference file, plus twenty-seven port-only entries:
   `translated-description` (upstream rpmlint#2), `license-file-as-doc`
   and `no-license-file-in-spec` (#821), the five %check-soundness
   entries `check-exit-status-masked`, `check-pipeline-status-masked`,
   `negated-command-not-last`, `with-macro-expands-empty` and
   `ctest-with-testing-disabled` (#1019), `subpackage-without-files`,
   `comment-in-continued-command` and `spec-tag-as-shell-variable`
-  (#1020), sle-version-check (#1648), `update-desktop-files-in-requires-post` (#1662), `patch-tag` and `patch-version-macro`
+  (#1020), sle-version-check (#1648), `update-desktop-files-in-requires-post` (#1662), `python-pytest-without-pytest-arch` (#1657), `patch-tag` and `patch-version-macro`
   (#1646), `dead-configure-flag` (#1654), `obsolete-scriptlet-macro`
   (#1663), `suse-version-gt-guard` (#1666), `parse-time-construct-in-tag`
   (#1667), `buildroot-write-in-check` (#1664),

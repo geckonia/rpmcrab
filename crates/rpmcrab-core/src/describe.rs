@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "669997bf11cfd5374ec7747e15663a5a992dc8b2ed0e3bf80ef5875b0607f3da",
+                "a078ea47f23965e0618fa6bb129fb8e0c9866104e3dd408da7b771643fe50014",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -563,6 +563,7 @@ mod tests {
             "translated-description",
             "sle-version-check",
             "update-desktop-files-in-requires-post",
+            "python-pytest-without-pytest-arch",
             "exact-version-pin",
             "obsoletes-conflicts-same-name",
             "isa-qualified-dependency",
