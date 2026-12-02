@@ -467,7 +467,7 @@ mod tests {
             ),
             (
                 "TagsCheck.toml",
-                "21f40a1b92c8f40b2d0d071dd84a9ef57c29978ec74326d83ffca2a429b36f03",
+                "b314b30059bffd5c645a0ee96ac73a3e23740364d386d7a349b7d877b9eaf92d",
             ),
             (
                 "TmpFilesCheck.toml",
@@ -559,7 +559,11 @@ mod tests {
     #[test]
     fn port_only_findings_have_description_coverage() {
         let corpus = staged_descriptions();
-        for finding in ["translated-description", "sle-version-check"] {
+        for finding in [
+            "translated-description",
+            "sle-version-check",
+            "exact-version-pin",
+        ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(
                 !text.trim().is_empty(),

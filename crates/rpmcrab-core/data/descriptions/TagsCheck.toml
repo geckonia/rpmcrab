@@ -99,6 +99,15 @@ explicit-lib-dependency="""
 You must let rpm find the library dependencies by itself. Do not put
 unneeded explicit Requires: tags.
 """
+exact-version-pin="""
+An exact-version Requires: or BuildRequires: pin (e.g. 'Requires: foo =
+1.2.3') couples two independently-released packages, so every update of
+either one opens a window where the other is unresolvable. Default to a
+'>=' floor at the version whose API is actually used. A pin on the
+package's own version-release (the same-source sibling pattern) is not
+reported; a genuine 1:1 lockstep pin on another version is reported as a
+warning for a human to confirm.
+"""
 useless-provides="""
 This package provides the same capacity more than once: the same provide
 name appears in both unversioned and versioned form (e.g. 'foo' together

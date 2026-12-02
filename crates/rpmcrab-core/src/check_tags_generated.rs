@@ -383,6 +383,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("TagsCheck", "description-shorter-than-summary"),
     ("TagsCheck", "devel-dependency"),
     ("TagsCheck", "epoch-tag"),
+    ("TagsCheck", "exact-version-pin"),
     ("TagsCheck", "explicit-lib-dependency"),
     ("TagsCheck", "forbidden-controlchar-found"),
     ("TagsCheck", "invalid-changelog-author"),
