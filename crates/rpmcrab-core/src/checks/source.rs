@@ -220,12 +220,78 @@ fn payload_could_match(name: &str, head: &[u8]) -> bool {
 /// Source needs no second record: the hit already covers its bytes).
 /// Records land under every spelling of the source package, so a
 /// binary's `SOURCERPM` joins whichever spelling it carries.
+/// The `# Source-Binary-Exception:` values of a source package's spec
+/// files (issue #1671): one excepted prebuilt path per line. The value
+/// names the binary as the finding prints it -- the member path inside
+/// its archive (`src/prebuilt.o`), a bare Source name, or the full
+/// `archive: member` chain. A spec that cannot be read contributes
+/// nothing, like the spec parse in `source_url_files`.
+fn source_binary_exceptions(pkg: &Pkg) -> Vec<String> {
+    use std::io::BufRead;
+    let mut out = Vec::new();
+    for f in &pkg.files {
+        if !f.name.ends_with(".spec") {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&f.path) else {
+            continue;
+        };
+        for line in std::io::BufReader::new(file).lines() {
+            let Ok(line) = line else { continue };
+            if let Some(value) = exception_value(&line)
+                && !value.is_empty()
+            {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// The value of a `# Source-Binary-Exception:` line, or `None`.
+/// Leading whitespace before the `#` and between the `#` and the key
+/// is allowed; the key itself is case-sensitive and the value is
+/// trimmed.
+fn exception_value(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start();
+    let rest = rest.strip_prefix("Source-Binary-Exception:")?;
+    Some(rest.trim().to_string())
+}
+
+/// Whether an exception value covers a prebuilt display path: the
+/// value is the path itself, its tail after an archive-chain
+/// (`archive: member`) boundary -- so an exception naming the member
+/// path inside its archive covers the chained display too -- the head
+/// of a chain it names whole, so an exception naming an archive
+/// covers every member inside it, or a whole node in the middle of a
+/// chain, so an exception naming a nested archive covers the members
+/// inside it as well. Only the chain boundary counts: a bare basename
+/// names no member, so `prebuilt.o` never covers
+/// `any.tar.gz: any/dir/prebuilt.o` -- the exception must name the
+/// member path, a bare Source name, the full chain, or the archive.
+fn exception_matches(display: &str, exception: &str) -> bool {
+    if display == exception {
+        return true;
+    }
+    if let Some(head) = display.strip_suffix(exception) {
+        return head.ends_with(": ");
+    }
+    if display.len() > exception.len() + 2
+        && display.starts_with(exception)
+        && display[exception.len()..].starts_with(": ")
+    {
+        return true;
+    }
+    display.contains(&format!(": {exception}: "))
+}
+
 fn record_shipped_source(
     state: &mut ShippedState,
     pkg: &Pkg,
     f: &PkgFile,
     hits: &[prebuilt::Hit],
     archives: &[prebuilt::ArchiveHits],
+    exceptions: &[String],
 ) {
     if hits.is_empty() {
         return;
@@ -277,8 +343,39 @@ fn record_shipped_source(
         Some(digest) => hits.iter().any(|h| h.path == f.name && &h.sha256 == digest),
         None => false,
     };
+    // Excepted binaries (issue #1671) leave no shipped record:
+    // the packager reviewed them, so a payload shipping one stays
+    // quiet too. When every hit was excepted there is no record at
+    // all -- including the whole-file record below, whose kind
+    // would otherwise count hits that no longer exist.
+    let hits: Vec<&prebuilt::Hit> = hits
+        .iter()
+        .filter(|h| !exceptions.iter().any(|e| exception_matches(&h.path, e)))
+        .collect();
+    // An archive record survives only while it still holds a hit:
+    // an archive whose every inner hit was excepted leaves no shipped
+    // record, or the excepted binary would still fire through its
+    // parent archive (issue #1679). The record's kind counts the hits
+    // that remain, not the walk's pre-exception count. An inner hit
+    // belongs to the archive when its display path starts at the
+    // archive's chain -- the walk builds chains by appending
+    // ": member" at each level, so the archive's chain is a prefix of
+    // its inner hits' chains.
+    let archives: Vec<(&prebuilt::ArchiveHits, usize)> = archives
+        .iter()
+        .filter(|a| !exceptions.iter().any(|e| exception_matches(&a.path, e)))
+        .map(|a| {
+            let prefix = format!("{}: ", a.path);
+            let remaining = hits.iter().filter(|h| h.path.starts_with(&prefix)).count();
+            (a, remaining)
+        })
+        .filter(|(_, remaining)| *remaining > 0)
+        .collect();
+    if hits.is_empty() && archives.is_empty() {
+        return;
+    }
     let mut by_digest: HashMap<String, Vec<SourceRecord>> = HashMap::new();
-    for h in hits {
+    for h in &hits {
         by_digest
             .entry(h.sha256.clone())
             .or_default()
@@ -288,12 +385,12 @@ fn record_shipped_source(
                 test: is_test_path(&h.path),
             });
     }
-    for a in archives {
+    for (a, remaining) in &archives {
         by_digest
             .entry(a.sha256.clone())
             .or_default()
             .push(SourceRecord {
-                kind: archive_kind(a.hits),
+                kind: archive_kind(*remaining),
                 display: a.path.clone(),
                 test: is_test_path(&a.path),
             });
@@ -367,7 +464,9 @@ impl SourceCheck {
              A vendor archive the packager generates (cargo vendor, node_modules) \
              is not an upstream archive: leave the binaries out when generating it. \
              Binaries under a top-level test/ or tests/ fixture directory stay \
-             quiet: they are test inputs consumed by %check, not shipped code."
+             quiet: they are test inputs consumed by %check, not shipped code. \
+             A `# Source-Binary-Exception:` line in the spec names a binary the \
+             packager reviewed; excepted binaries stay quiet in both prebuilt findings."
                 .to_string(),
         );
     }
@@ -532,7 +631,7 @@ impl SourceCheck {
     /// the build copies into the payload) must not fire twice. Each
     /// payload file is read once here and the bytes are shared with
     /// the bidi pass below.
-    fn check_source_archives(&mut self, pkg: &Pkg, out: &mut Filter) {
+    fn check_source_archives(&mut self, pkg: &Pkg, out: &mut Filter, exceptions: &[String]) {
         let url_sources = source_url_files(pkg);
         // One finding-cap state per source package (issue #1387):
         // every payload file of the package shares it.
@@ -550,6 +649,7 @@ impl SourceCheck {
                 f,
                 &outcome.shipped,
                 &outcome.archives,
+                exceptions,
             );
             // Grouped kinds (ar, PE, wasm) collapse per archive chain
             // (the outer:inner chain, not the top-level archive alone),
@@ -563,6 +663,12 @@ impl SourceCheck {
             let mut groups: Vec<(String, String, prebuilt::BinaryKind, usize, String)> = Vec::new();
             for (kind, path) in &outcome.prebuilt {
                 let kind = *kind;
+                // A `# Source-Binary-Exception:` line names this
+                // binary: the packager reviewed it, so it stays
+                // quiet, and it counts toward no group total.
+                if exceptions.iter().any(|e| exception_matches(path, e)) {
+                    continue;
+                }
                 // Fixture binaries (issue #1530): test inputs under a
                 // top-level test/ or tests/ directory are consumed by
                 // %check, not shipped; they stay quiet.
@@ -3241,7 +3347,11 @@ impl Check for SourceCheck {
             }
         }
         self.check_rpmlintrc_setbadness(pkg, config, out);
-        self.check_source_archives(pkg, out);
+        // `# Source-Binary-Exception:` lines (issue #1671): the
+        // packager reviewed these binaries, so both prebuilt
+        // findings stay quiet for them.
+        let exceptions = source_binary_exceptions(pkg);
+        self.check_source_archives(pkg, out, &exceptions);
     }
 
     /// `prebuilt-binary-shipped` (run-scoped): record every binary
@@ -4378,7 +4488,7 @@ mod prebuilt_tests {
                 sha256: file_digest.clone(),
             },
         ];
-        record_shipped_source(&mut state, &pkg, &f, &hits, &[]);
+        record_shipped_source(&mut state, &pkg, &f, &hits, &[], &[]);
         let recs = state
             .sources
             .get("fcprobe-1-1.src.rpm")
@@ -6077,6 +6187,262 @@ mod prebuilt_tests {
                  fetch-1.0.tar.gz: subprojects/b.wrap line 1 [wrap-file]",
             ]
         );
+    }
+
+    #[test]
+    fn source_binary_exception_quiets_in_sources() {
+        let tar = tarball(&[("src/prebuilt.o", ELF), ("src/other.o", ELF)]);
+        let spec_with = |exception: &str| {
+            format!("Name: prebuilt-test\n# Source-Binary-Exception: {exception}\n").into_bytes()
+        };
+        // The exception names the member inside its archive.
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", spec_with("src/prebuilt.o")),
+            ("except-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        assert_eq!(
+            prebuilt_lines(&run_source(&pkg)),
+            [
+                "prebuilt-test.src: W: prebuilt-binary-in-sources except-1.0.tar.gz: src/other.o ELF binary"
+            ]
+        );
+        // A bare basename names no member: the finding stays loud
+        // until the exception names the member path.
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", spec_with("prebuilt.o")),
+            ("except-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        assert_eq!(
+            prebuilt_lines(&run_source(&pkg)),
+            [
+                "prebuilt-test.src: W: prebuilt-binary-in-sources except-1.0.tar.gz: src/other.o ELF binary",
+                "prebuilt-test.src: W: prebuilt-binary-in-sources except-1.0.tar.gz: src/prebuilt.o ELF binary",
+            ]
+        );
+        // An exception naming nothing here changes nothing.
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", spec_with("src/unrelated.o")),
+            ("except-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        assert_eq!(
+            prebuilt_lines(&run_source(&pkg)),
+            [
+                "prebuilt-test.src: W: prebuilt-binary-in-sources except-1.0.tar.gz: src/other.o ELF binary",
+                "prebuilt-test.src: W: prebuilt-binary-in-sources except-1.0.tar.gz: src/prebuilt.o ELF binary",
+            ]
+        );
+    }
+
+    #[test]
+    fn source_binary_exception_quiets_shipped() {
+        use crate::color::Color;
+        let tar = tarball(&[("src/prebuilt.o", ELF)]);
+        let tar_gz = gzip_bytes(&tar);
+        let run = |spec: &[u8]| {
+            let src_dir = tempfile::tempdir().unwrap();
+            let src_pkg = fixture_src(vec![
+                payload_file(src_dir.path(), "fcprobe.spec", spec),
+                payload_file(src_dir.path(), "fcprobe-1-1.tar.gz", &tar_gz),
+            ]);
+            let bin_dir = tempfile::tempdir().unwrap();
+            let bin_pkg = fixture_pkg(
+                "fcprobe",
+                vec![payload_file(
+                    bin_dir.path(),
+                    "/usr/libexec/shipexp/stripped",
+                    ELF,
+                )],
+            );
+            let config = test_config();
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            let mut check = SourceCheck::new(&config);
+            Check::check(&mut check, &src_pkg, &config, &mut out);
+            Check::check(&mut check, &bin_pkg, &config, &mut out);
+            check.after_checks(&config, &mut out);
+            let findings: Vec<(String, String, Level)> = out
+                .results()
+                .iter()
+                .zip(out.result_levels().iter())
+                .map(|((n, line), l)| (n.clone(), line.clone(), *l))
+                .collect();
+            shipped_lines(&findings)
+        };
+        // Control: no exception, the payload fires.
+        assert_eq!(
+            run(b"Name: fcprobe\n"),
+            [
+                "fcprobe.x86_64: W: prebuilt-binary-shipped /usr/libexec/shipexp/stripped ELF binary from fcprobe-1-1.tar.gz: src/prebuilt.o"
+            ]
+        );
+        // The exception names the member: the shipped finding stays quiet.
+        assert!(
+            run(b"Name: fcprobe\n# Source-Binary-Exception: src/prebuilt.o\n").is_empty(),
+            "excepted member must stay quiet"
+        );
+    }
+
+    /// An excepted member quiets its parent-archive shipped record
+    /// too (issue #1679): excepting the only member inside a nested
+    /// archive leaves no record at all, so a payload shipping the
+    /// archive stays quiet.
+    #[test]
+    fn source_binary_exception_quiets_nested_archive_shipped() {
+        use crate::color::Color;
+        let bundle = zip_bytes(&[("mod.pyc", PYC)]);
+        let tar = tarball(&[("lib/bundle.zip", &bundle)]);
+        let tar_gz = gzip_bytes(&tar);
+        let run = |spec: &[u8]| {
+            let src_dir = tempfile::tempdir().unwrap();
+            let src_pkg = fixture_src(vec![
+                payload_file(src_dir.path(), "fcprobe.spec", spec),
+                payload_file(src_dir.path(), "fcprobe-1-1.tar.gz", &tar_gz),
+            ]);
+            let bin_dir = tempfile::tempdir().unwrap();
+            let bin_pkg = fixture_pkg(
+                "fcprobe",
+                vec![payload_file(
+                    bin_dir.path(),
+                    "/usr/share/shipexp/bundle.zip",
+                    &bundle,
+                )],
+            );
+            let config = test_config();
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            let mut check = SourceCheck::new(&config);
+            Check::check(&mut check, &src_pkg, &config, &mut out);
+            Check::check(&mut check, &bin_pkg, &config, &mut out);
+            check.after_checks(&config, &mut out);
+            let findings: Vec<(String, String, Level)> = out
+                .results()
+                .iter()
+                .zip(out.result_levels().iter())
+                .map(|((n, line), l)| (n.clone(), line.clone(), *l))
+                .collect();
+            shipped_lines(&findings)
+        };
+        // Control: no exception, the payload shipping the archive fires.
+        assert_eq!(
+            run(b"Name: fcprobe\n"),
+            [
+                "fcprobe.x86_64: W: prebuilt-binary-shipped /usr/share/shipexp/bundle.zip archive with 1 hit from fcprobe-1-1.tar.gz: lib/bundle.zip"
+            ]
+        );
+        // The exception names the member as the full chain: the
+        // parent-archive record goes quiet with it.
+        assert!(
+            run(b"Name: fcprobe\n# Source-Binary-Exception: fcprobe-1-1.tar.gz: lib/bundle.zip: mod.pyc\n")
+                .is_empty(),
+            "excepted member must quiet the parent-archive record"
+        );
+        // The exception names the member path inside its archive.
+        assert!(
+            run(b"Name: fcprobe\n# Source-Binary-Exception: mod.pyc\n").is_empty(),
+            "excepted member path must quiet the parent-archive record"
+        );
+    }
+
+    /// An archive that keeps an inner hit keeps its record, with the
+    /// kind counting the hits that remain (issue #1679): excepting one
+    /// of two members drops the count from 2 to 1.
+    #[test]
+    fn source_binary_exception_partial_archive_keeps_remaining_count() {
+        use crate::color::Color;
+        let bundle = zip_bytes(&[("mod.pyc", PYC), ("other.o", ELF)]);
+        let tar = tarball(&[("lib/bundle.zip", &bundle)]);
+        let tar_gz = gzip_bytes(&tar);
+        let run = |spec: &[u8]| {
+            let src_dir = tempfile::tempdir().unwrap();
+            let src_pkg = fixture_src(vec![
+                payload_file(src_dir.path(), "fcprobe.spec", spec),
+                payload_file(src_dir.path(), "fcprobe-1-1.tar.gz", &tar_gz),
+            ]);
+            let bin_dir = tempfile::tempdir().unwrap();
+            let bin_pkg = fixture_pkg(
+                "fcprobe",
+                vec![payload_file(
+                    bin_dir.path(),
+                    "/usr/share/shipexp/bundle.zip",
+                    &bundle,
+                )],
+            );
+            let config = test_config();
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            let mut check = SourceCheck::new(&config);
+            Check::check(&mut check, &src_pkg, &config, &mut out);
+            Check::check(&mut check, &bin_pkg, &config, &mut out);
+            check.after_checks(&config, &mut out);
+            let findings: Vec<(String, String, Level)> = out
+                .results()
+                .iter()
+                .zip(out.result_levels().iter())
+                .map(|((n, line), l)| (n.clone(), line.clone(), *l))
+                .collect();
+            shipped_lines(&findings)
+        };
+        // Control: both members count.
+        assert_eq!(
+            run(b"Name: fcprobe\n"),
+            [
+                "fcprobe.x86_64: W: prebuilt-binary-shipped /usr/share/shipexp/bundle.zip archive with 2 hits from fcprobe-1-1.tar.gz: lib/bundle.zip"
+            ]
+        );
+        // One member excepted: the record stays, counting one hit.
+        assert_eq!(
+            run(b"Name: fcprobe\n# Source-Binary-Exception: mod.pyc\n"),
+            [
+                "fcprobe.x86_64: W: prebuilt-binary-shipped /usr/share/shipexp/bundle.zip archive with 1 hit from fcprobe-1-1.tar.gz: lib/bundle.zip"
+            ]
+        );
+    }
+
+    #[test]
+    fn exception_matches_covers_chain_and_archive() {
+        assert!(exception_matches("src/prebuilt.o", "src/prebuilt.o"));
+        assert!(exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "src/prebuilt.o"
+        ));
+        assert!(!exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "prebuilt.o"
+        ));
+        assert!(!exception_matches(
+            "foo.tar.gz: any/dir/prebuilt.o",
+            "prebuilt.o"
+        ));
+        assert!(exception_matches(
+            "foo.tar.gz: any/dir/prebuilt.o",
+            "any/dir/prebuilt.o"
+        ));
+        assert!(!exception_matches(
+            "foo.tar.gz: any/dir/prebuilt.o",
+            "dir/prebuilt.o"
+        ));
+        assert!(exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "foo.tar.gz"
+        ));
+        assert!(exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "foo.tar.gz: src/prebuilt.o"
+        ));
+        assert!(!exception_matches("foo.tar.gz: src/prebuilt.o", "built.o"));
+        assert!(!exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "src/other.o"
+        ));
+        assert!(!exception_matches(
+            "foo.tar.gz: src/prebuilt.o",
+            "foo.tar.gz: src/other.o"
+        ));
+        assert!(exception_matches(
+            "outer.tar.gz: lib/bundle.zip: com/A.class",
+            "lib/bundle.zip"
+        ));
+        assert!(!exception_matches(
+            "outer.tar.gz: lib/bundle.zip: com/A.class",
+            "bundle.zip"
+        ));
     }
 
     #[test]
