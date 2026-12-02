@@ -103,6 +103,9 @@ testsuite as part of the package build. If it is not possible to run it in the
 build environment (OBS/koji) or no testsuite exists, then please ignore this
 warning. You should not insert an empty %check section.
 """
+"no-%check-section-with-tests"="""
+The spec has no %check section, but the sources ship test files: a %files entry names a path under a test or tests directory. Run the upstream test suite in %check; if it cannot run in the build environment, note why in a comment above the missing section.
+"""
 "more-than-one-%changelog-section"="""
 The spec file unnecessarily contains more than one %changelog section.
 """

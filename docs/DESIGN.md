@@ -168,7 +168,9 @@ case or an explicit ledger entry):
   rust-tier1-arches-empty-fallback` from empty/undefined fallbacks around
   `%{rust_tier1_arches}`, and new `W:
   redundant-gcc-cxx-with-kf6-extra-cmake-modules` from a `gcc-c++`
-  BuildRequires made redundant by `kf6-extra-cmake-modules`.
+  BuildRequires made redundant by `kf6-extra-cmake-modules`, and new
+  `W: no-%check-section-with-tests` from a missing %check section when
+  the sources ship test files.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both

@@ -209,6 +209,7 @@ more-than-one-%changelog-section = W
 multiple-entries = E
 name-repeated-in-summary = W
 no-%changelog-section = E
+no-%check-section-with-tests = W
 no-binary = W
 no-buildhost-tag = E
 no-changelogname-tag = E

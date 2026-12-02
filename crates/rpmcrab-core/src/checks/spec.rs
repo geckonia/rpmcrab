@@ -2819,6 +2819,10 @@ pub struct SpecCheck {
     sc_release: Option<String>,
     sc_pkg_headers: Vec<SilentPkgHeader>,
     sc_files_names: Vec<String>,
+    /// C7: a %files entry names a path under a test/tests directory, so
+    /// the sources ship tests. Set during the %files walk, read by the
+    /// missing-%check-section flush.
+    files_has_tests: bool,
     sc_files_short: Vec<String>,
     sc_python_files: Vec<String>,
     sc_python_files_all: bool,
@@ -2968,6 +2972,7 @@ impl SpecCheck {
             sc_release: None,
             sc_pkg_headers: Vec::new(),
             sc_files_names: Vec::new(),
+            files_has_tests: false,
             sc_files_short: Vec::new(),
             sc_python_files: Vec::new(),
             sc_python_files_all: false,
@@ -3170,6 +3175,17 @@ impl Check for SpecCheck {
                         Level::Warning
                     };
                     self.info(out, pkg, level, &check, &[]);
+                    // C7: the sources ship test files but the spec runs
+                    // no %check -- a warning, not just the Info above.
+                    if sec == "check" && self.files_has_tests {
+                        self.info(
+                            out,
+                            pkg,
+                            Level::Warning,
+                            "no-%check-section-with-tests",
+                            &[],
+                        );
+                    }
                 }
             }
         }
@@ -3286,6 +3302,7 @@ impl Check for SpecCheck {
         self.sc_release = None;
         self.sc_pkg_headers.clear();
         self.sc_files_names.clear();
+        self.files_has_tests = false;
         self.sc_files_short.clear();
         self.sc_python_files.clear();
         self.sc_python_files_all = false;
@@ -4532,9 +4549,97 @@ impl SpecCheck {
         }
     }
 
-    fn checkline_files(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+    /// C7: whether a %files line names a path under a `test`/`tests`
+    /// directory: a `test`/`tests` path component with a non-empty
+    /// component after it is a directory by construction, and a final
+    /// component counts only for a directory entry (`%dir` or a
+    /// trailing slash). A bare final `test` is a file (`/usr/bin/test`),
+    /// not a test dir. `%ghost`/`%exclude` entries ship nothing and
+    /// never count.
+    ///
+    /// Directives are read token-wise, not line-leading: rpm stacks
+    /// them (`%attr(...) %dir <path>`, `%attr(...) %ghost <path>`), so
+    /// a `%dir`/`%ghost`/`%exclude` token anywhere on the line governs
+    /// the next entry after it. A line led by `%dir` marks every
+    /// entry on it a directory; a stacked `%dir` marks the next entry
+    /// only (the licence scan's `dir_next` model), and a stacked
+    /// `%ghost`/`%exclude` likewise skips the next entry only, so
+    /// later entries on the line are judged normally. A standalone `#`
+    /// token opens a trailing comment.
+    fn files_line_has_tests_dir(line: &str) -> bool {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        // A standalone `#` token opens a trailing comment; the tokens
+        // before it are the line's content.
+        let tokens: Vec<&str> = trimmed
+            .split_whitespace()
+            .take_while(|t| !t.starts_with('#'))
+            .collect();
+        let Some(&first) = tokens.first() else {
+            return false;
+        };
+        let force_dir = first == "%dir";
+        let mut dir_next = force_dir;
+        // `%ghost`/`%exclude` entries ship nothing; the flag covers
+        // the next entry only, like `dir_next`.
+        let mut skip_next = false;
+        for tok in &tokens {
+            match *tok {
+                "%dir" => {
+                    dir_next = true;
+                    continue;
+                }
+                "%ghost" | "%exclude" => {
+                    skip_next = true;
+                    continue;
+                }
+                _ => {}
+            }
+            // Directive and qualifier words carry no entries; a path
+            // token is judged (`%{...}`-led paths are entries, not
+            // directives).
+            if tok.starts_with('%') && !tok.starts_with("%{") {
+                continue;
+            }
+            if !tok.contains('/') {
+                // Not a path: a bare macro or a qualifier argument. A
+                // pending `%dir` belongs to the next judged entry.
+                continue;
+            }
+            if skip_next {
+                // A pending `%ghost`/`%exclude` skips the next entry
+                // only; it also consumes a pending `%dir`, which
+                // belonged to that entry.
+                skip_next = false;
+                if !force_dir {
+                    dir_next = false;
+                }
+                continue;
+            }
+            let is_dir = dir_next || tok.ends_with('/');
+            if !force_dir {
+                dir_next = false;
+            }
+            let comps: Vec<&str> = tok.split('/').collect();
+            if comps.iter().enumerate().any(|(i, comp)| {
+                (*comp == "test" || *comp == "tests")
+                    && (is_dir || comps[i + 1..].iter().any(|c| !c.is_empty()))
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn checkline_files(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
         if self.current_section != "files" {
             return;
+        }
+
+        if !self.files_has_tests && Self::files_line_has_tests_dir(line) {
+            self.files_has_tests = true;
         }
         // A `BuildArch: noarch` counts only where it can hold in the
         // same build as this line. The candidates are the package's
@@ -11621,6 +11726,86 @@ Patch0: foo.patch
                 lines[0]
             );
         }
+    }
+
+    #[test]
+    fn missing_check_with_shipped_tests_warns() {
+        // C7: a missing %check section is Info on its own, but a Warning
+        // when the %files list shows the sources ship test files.
+        let with_tests = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%{python3_sitelib}/foo/tests/__init__.py\n",
+        );
+        assert!(
+            has(&with_tests, "no-%check-section-with-tests"),
+            "missing %check with shipped tests must warn: {with_tests:?}"
+        );
+        assert!(
+            has(&with_tests, "no-%check-section"),
+            "the blanket Info still fires alongside the Warning: {with_tests:?}"
+        );
+        // %check present: quiet.
+        let checked = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%check\n%pytest\n%files\n%{python3_sitelib}/foo/tests/__init__.py\n",
+        );
+        assert!(
+            !has(&checked, "no-%check-section-with-tests"),
+            "a present %check section is quiet: {checked:?}"
+        );
+        // No tests shipped: only the Info.
+        let no_tests =
+            run_mini("Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%{_bindir}/foo\n");
+        assert!(
+            !has(&no_tests, "no-%check-section-with-tests"),
+            "no shipped tests means no Warning: {no_tests:?}"
+        );
+        // A file merely named test is not a test dir.
+        let test_file =
+            run_mini("Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%{_bindir}/test\n");
+        assert!(
+            !has(&test_file, "no-%check-section-with-tests"),
+            "a file named test is not a tests dir: {test_file:?}"
+        );
+        // A %dir tests entry counts even as the final component.
+        let dir_form = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%dir %{_datadir}/foo/tests\n",
+        );
+        assert!(
+            has(&dir_form, "no-%check-section-with-tests"),
+            "%dir tests entry must warn: {dir_form:?}"
+        );
+        // A %dir stacked after qualifiers marks its entry a directory.
+        let stacked_dir = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%attr(755, root, root) %dir %{_datadir}/foo/tests\n",
+        );
+        assert!(
+            has(&stacked_dir, "no-%check-section-with-tests"),
+            "a stacked %dir tests entry must warn: {stacked_dir:?}"
+        );
+        // A %ghost stacked after qualifiers ships nothing.
+        let stacked_ghost = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%attr(644, root, root) %ghost /usr/share/foo/tests/x.py\n",
+        );
+        assert!(
+            !has(&stacked_ghost, "no-%check-section-with-tests"),
+            "a stacked %ghost tests entry must stay quiet: {stacked_ghost:?}"
+        );
+        // Same for a stacked %exclude.
+        let stacked_exclude = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%attr(755, root, root) %exclude /usr/share/foo/tests/x.py\n",
+        );
+        assert!(
+            !has(&stacked_exclude, "no-%check-section-with-tests"),
+            "a stacked %exclude tests entry must stay quiet: {stacked_exclude:?}"
+        );
+        // A %exclude skips the next entry only: the entry after the
+        // excluded one is judged normally.
+        let exclude_then_real = run_mini(
+            "Name: foo\nVersion: 1.0\n%description\nfoo\n%files\n%exclude /usr/share/foo/tests/x.py /usr/share/foo/tests/\n",
+        );
+        assert!(
+            has(&exclude_then_real, "no-%check-section-with-tests"),
+            "an entry after an excluded one must warn: {exclude_then_real:?}"
+        );
     }
 
     #[test]
