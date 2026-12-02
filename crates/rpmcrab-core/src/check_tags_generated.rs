@@ -380,6 +380,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "suse-update-desktop-file-deprecated"),
     ("SpecCheck", "suse-version-gt-guard"),
     ("SpecCheck", "translated-description"),
+    ("SpecCheck", "update-desktop-files-in-requires-post"),
     ("SysVInitOnSystemdCheck", "deprecated-boot-script"),
     ("SysVInitOnSystemdCheck", "deprecated-init-script"),
     ("SysVInitOnSystemdCheck", "deprecated-rc-symlink"),

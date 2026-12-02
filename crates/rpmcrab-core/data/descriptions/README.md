@@ -89,7 +89,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   `negated-command-not-last`, `with-macro-expands-empty` and
   `ctest-with-testing-disabled` (#1019), `subpackage-without-files`,
   `comment-in-continued-command` and `spec-tag-as-shell-variable`
-  (#1020), sle-version-check (#1648), `patch-tag` and `patch-version-macro`
+  (#1020), sle-version-check (#1648), `update-desktop-files-in-requires-post` (#1662), `patch-tag` and `patch-version-macro`
   (#1646), `dead-configure-flag` (#1654), `obsolete-scriptlet-macro`
   (#1663), `suse-version-gt-guard` (#1666), `parse-time-construct-in-tag`
   (#1667), `buildroot-write-in-check` (#1664),

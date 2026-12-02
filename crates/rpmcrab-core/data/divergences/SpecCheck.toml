@@ -485,3 +485,10 @@ check = "qml-import-without-requires"
 kind = "behaviour"
 reason = "A new `qml-import-without-requires` warning fires once per module when a `*.qml` source imports a module without a matching plain `Requires: qt6qmlimport(<module>)`; imports of the package's own module (declared by a `qmldir` `module` line or installed under `%{_qt6_qmldir}`), quoted file imports, commented-out imports and test-directory sources stay quiet. Sources are read from the SRPM payload (loose files and archive members, one nesting level, under a 1 GiB walk budget); a bare spec stays quiet. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "update-desktop-files-in-requires-post"
+kind = "behaviour"
+reason = "A new `update-desktop-files-in-requires-post` warning fires on `update-desktop-files` in `Requires(post)`: the tool belongs in `%post`, not in a post dependency. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
