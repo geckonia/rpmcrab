@@ -3987,6 +3987,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "SourceCheck"
+kind = "behaviour"
+reason = "Fix-and-diverge (issue #1671): a `# Source-Binary-Exception:` line in the source package's spec silences the prebuilt-binary findings it names, in both `prebuilt-binary-in-sources` and `prebuilt-binary-shipped`. An exception names the binary as the finding prints it — the member path inside its archive, a bare Source name, or the full archive:member chain — and naming an archive covers every member inside it. Only the archive-chain boundary counts: a bare basename names no member, so `prebuilt.o` does not cover `any.tar.gz: any/dir/prebuilt.o`. An excepted member quiets its parent-archive shipped record too: an archive with no remaining inner hit leaves no record, and the record's kind counts the hits that remain. The frozen 2.10.0 reference has no such annotation: it never unpacks archives, so no prebuilt finding of its could ever be excepted. Pinned by source_binary_exception_quiets_in_sources, source_binary_exception_quiets_shipped, source_binary_exception_quiets_nested_archive_shipped, source_binary_exception_partial_archive_keeps_remaining_count and exception_matches_covers_chain_and_archive in source.rs."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "buildarch-instead-of-exclusivearch-tag"
 kind = "behaviour"
 reason = "Fixed behaviour per rpmlint#1600 (fixes rpmlint#698): a trailing line-continuation backslash is stripped before comparing, so 'BuildArch: noarch \\' inside a multi-line macro is not reported as a real architecture. The frozen 2.10.0 reference reports it."
