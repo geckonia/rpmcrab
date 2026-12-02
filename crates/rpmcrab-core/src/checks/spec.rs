@@ -2382,6 +2382,22 @@ fn push_kept_macro(out: &mut String, inner: &str, defines: &[(String, String)], 
     out.push('}');
 }
 
+/// Keep a defined macro by name only: `%{name:...}` is the defined
+/// value with the suffix an ignored argument, so when the value
+/// cannot be inlined the suffix must not survive into the expanded
+/// text for the matcher to read (#1647 Low 5: a `%{version}` hidden
+/// in the suffix is not in the expansion). The `!` is kept: it is
+/// part of the name test, not the suffix.
+fn push_kept_macro_name(out: &mut String, negated: bool, name: &str) {
+    out.push('%');
+    out.push('{');
+    if negated {
+        out.push('!');
+    }
+    out.push_str(name);
+    out.push('}');
+}
+
 /// Expand the macros in `value` as far as `defines` allow, except
 /// `version` itself: a `%{version}` stays for the matcher to find,
 /// the way the gate reads "through a `%define`" -- `%{myver}` where
@@ -2393,7 +2409,10 @@ fn push_kept_macro(out: &mut String, inner: &str, defines: &[(String, String)], 
 /// macro's conditional is left as written and the matcher descends
 /// into it, since the build environment may define it. A defined
 /// macro whose value is empty or multi-token cannot be inlined, but
-/// it still resolves the conditional tests by definedness alone.
+/// it still resolves the conditional tests by definedness alone; in
+/// the `%{name:...}` form its ignored suffix is dropped with the
+/// value, so no `%{version}` hidden in the suffix leaks into the
+/// expansion.
 fn expand_patch_macros(value: &str, defines: &[(String, String)]) -> String {
     let mut current = value.to_string();
     // Ten passes, like `sc_expand`: a `%define` chain six deep still
@@ -2527,8 +2546,10 @@ fn expand_patch_macros_once_depth(
                             } else {
                                 // `%{name:...}`: expands to the value,
                                 // which cannot be inlined; the suffix is
-                                // an ignored argument, so keep the macro.
-                                push_kept_macro(&mut out, &inner, defines, depth);
+                                // an ignored argument, so keep the name
+                                // only -- a `%{version}` hidden in the
+                                // suffix is not in the expansion (#1647).
+                                push_kept_macro_name(&mut out, negated, name);
                             }
                         } else {
                             push_kept_macro(&mut out, &inner, defines, depth);
@@ -8534,6 +8555,14 @@ Patch0: fix-%{!?myver}.patch",
             // version hidden in the branch is an ignored argument.
             "%define myver 9\nPatch0: fix-%{myver:+%{version}}.patch",
             "%define myver 9\nPatch0: fix-%{myver:?%{version}}.patch",
+            // A multi-token `%define` is still a plain macro, so the
+            // `%{name:...}` suffix is an ignored argument even though
+            // the value cannot be inlined: a `%{version}` hidden in
+            // the suffix must not make the file read as versioned
+            // (#1647 Low 5).
+            "%define flag a b\nPatch0: fix-%{flag:%{version}}.patch",
+            "%define flag a b\nPatch0: fix-%{flag:+%{version}}.patch",
+            "%define dl_urls https://example.com/a https://example.com/b\nPatch0: fix-%{dl_urls:%{version}}.patch",
             // An empty or multi-token `%define` is still defined, so a
             // `%{!?flag:...}` branch is dead even though the value
             // cannot be inlined.
