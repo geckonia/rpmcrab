@@ -478,3 +478,10 @@ check = "qtsql-driver-without-requires"
 kind = "behaviour"
 reason = "A new `qtsql-driver-without-requires` warning fires once per driver when a C++ source calls `QSqlDatabase::addDatabase` with a known driver (`QSQLITE`, `QPSQL`, `QMYSQL`, `QODBC`) and the spec has no matching plain `Requires:` (`qt6-sql-sqlite`, `qt6-sql-postgresql`, `qt6-sql-mysql`, `qt6-sql-unixODBC`); drivers outside the map, variable drivers, commented-out calls, test-directory sources and patch files stay quiet. Sources are read from the SRPM payload (loose files and archive members, one nesting level, under a 1 GiB walk budget); a bare spec stays quiet. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "qml-import-without-requires"
+kind = "behaviour"
+reason = "A new `qml-import-without-requires` warning fires once per module when a `*.qml` source imports a module without a matching plain `Requires: qt6qmlimport(<module>)`; imports of the package's own module (declared by a `qmldir` `module` line or installed under `%{_qt6_qmldir}`), quoted file imports, commented-out imports and test-directory sources stay quiet. Sources are read from the SRPM payload (loose files and archive members, one nesting level, under a 1 GiB walk budget); a bare spec stays quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"

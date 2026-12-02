@@ -56,9 +56,11 @@
 //! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
 //! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
 //! unlike the geectl commit gate they replace, they fire on every offending
-//! line, pre-existing ones included. One more reads the sources (#1659):
-//! `qtsql-driver-without-requires` for a `QSqlDatabase::addDatabase`
-//! driver without its matching `qt6-sql-*` `Requires:`. It runs on
+//! line, pre-existing ones included. Two more read the sources (#1659,
+//! #1660): `qtsql-driver-without-requires` for a `QSqlDatabase::addDatabase`
+//! driver without its matching `qt6-sql-*` `Requires:`, and
+//! `qml-import-without-requires` for a QML import without its
+//! `qt6qmlimport()` `Requires:`, minus the package's own module. Both run on
 //! the SRPM's sources only — loose files and archive members, one nesting
 //! level, test directories skipped — so a bare spec stays quiet: it has no
 //! sources to grep.
@@ -470,12 +472,54 @@ fn qtsql_adddatabase_re() -> &'static Regex {
     })
 }
 
+static QML_IMPORT_RE: OnceLock<Regex> = OnceLock::new();
+/// A QML `import` of a bare module name (#1660): `import QtQuick 2.15`
+/// or `import org.kde.foo as Foo`. A quoted import (`import "foo.js"`)
+/// is a file, not a module, and does not match.
+fn qml_import_re() -> &'static Regex {
+    QML_IMPORT_RE.get_or_init(|| {
+        Regex::new(r"(?m)^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)").expect("static regex")
+    })
+}
+
+static QMLDIR_MODULE_RE: OnceLock<Regex> = OnceLock::new();
+/// A `qmldir` `module` declaration (#1660): the package's own QML
+/// module URI, which its own imports need no `Requires:` for.
+fn qmldir_module_re() -> &'static Regex {
+    QMLDIR_MODULE_RE.get_or_init(|| Regex::new(r"(?m)^\s*module\s+(\S+)").expect("static regex"))
+}
+
 static PLAIN_REQUIRES_RE: OnceLock<Regex> = OnceLock::new();
-/// A plain `Requires:` line (#1659): no `(qualifier)` —
+/// A plain `Requires:` line (#1659, #1660): no `(qualifier)` —
 /// `Requires(pre):` / `Requires(post):` are scriptlet deps, not
 /// runtime linkage.
 fn plain_requires_re() -> &'static Regex {
     PLAIN_REQUIRES_RE.get_or_init(|| Regex::new(r"(?i)^Requires:\s*(.*)").expect("static regex"))
+}
+
+static QT_FILES_SECTION_RE: OnceLock<Regex> = OnceLock::new();
+/// A spec section header (#1660), for tracking `%files` while
+/// collecting the package's own QML module directories.
+fn qt_files_section_re() -> &'static Regex {
+    QT_FILES_SECTION_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^%(files|prep|build|install|check|clean|changelog|pre|post|preun|postun|pretrans|posttrans|package|description)\b",
+        )
+        .expect("static regex")
+    })
+}
+
+static QT6_QMLDIR_FILES_RE: OnceLock<Regex> = OnceLock::new();
+/// A `%files` entry under `%{_qt6_qmldir}` (or the literal
+/// `/usr/lib/qt6/qml` / `/usr/lib64/qt6/qml` paths) (#1660): the
+/// trailing `/` anchors the capture at a directory boundary, so a
+/// file entry contributes its parent directory — the module is the
+/// directory holding the `qmldir` file.
+fn qt6_qmldir_files_re() -> &'static Regex {
+    QT6_QMLDIR_FILES_RE.get_or_init(|| {
+        Regex::new(r"(?:%{_qt6_qmldir}|/usr/lib(?:64)?/qt6/qml)/([A-Za-z0-9_./-]+)/")
+            .expect("static regex")
+    })
 }
 
 /// `QSqlDatabase::addDatabase` driver name → the `Requires:` that
@@ -488,7 +532,7 @@ const QTSQL_DRIVER_REQUIRES: &[(&str, &str)] = &[
     ("QODBC", "qt6-sql-unixODBC"),
 ];
 
-/// Cap on the source bytes the Qt source walk (#1659) reads per
+/// Cap on the source bytes the Qt source walk (#1659, #1660) reads per
 /// source package: members and loose files charge their size, and the
 /// walk stops when the cap is reached. Content past the cap stays
 /// unexamined, so the findings stay quiet rather than half-covering.
@@ -6456,16 +6500,20 @@ impl SpecCheck {
         pkg.current_linenum.set(None);
     }
 
-    /// #1659: a Qt SQL driver used by the sources without its matching
-    /// `Requires:`.
+    /// #1659/#1660: a Qt SQL driver or QML import used by the sources
+    /// without its matching `Requires:`.
     ///
     /// Runs on the SRPM's sources only, after the spec checks: a bare
     /// spec has no sources to grep, so it stays quiet there. The
     /// evidence is the source text — `QSqlDatabase::addDatabase`
-    /// driver names from C++ sources. One finding per missing driver,
-    /// at the first `Requires:` line (line 1 when the spec has none).
+    /// driver names from C++ sources, `import` module names from
+    /// `*.qml` sources, and the package's own QML URIs from `qmldir`
+    /// `module` lines and `%files` directories under `%{_qt6_qmldir}`.
+    /// One finding per missing driver or module, at the first
+    /// `Requires:` line (line 1 when the spec has none).
     fn check_qt_source_deps(&self, pkg: &Pkg, spec_pkg: &SpecPkg, out: &mut Filter) {
         let (requires_raw, anchor) = collect_plain_requires(&spec_pkg.lines);
+        let mut own_uris = collect_own_qml_uris(&spec_pkg.lines);
         let mut state = QtWalkState::new();
         for f in &pkg.files {
             if f.name.ends_with(".spec") {
@@ -6483,6 +6531,7 @@ impl SpecCheck {
                 break;
             }
         }
+        own_uris.extend(state.evidence.own_uris);
         let anchor_line = anchor.unwrap_or(1);
         for driver in &state.evidence.drivers {
             let Some(required) = QTSQL_DRIVER_REQUIRES
@@ -6504,15 +6553,35 @@ impl SpecCheck {
                 &[driver.as_str(), required],
             );
         }
+        for module in &state.evidence.qml_imports {
+            if own_uris.contains(module) {
+                continue;
+            }
+            if requires_has_qmlimport(&requires_raw, module) {
+                continue;
+            }
+            spec_pkg.current_linenum.set(Some(anchor_line));
+            self.info(
+                out,
+                spec_pkg,
+                Level::Warning,
+                "qml-import-without-requires",
+                &[&format!("qt6qmlimport({module})")],
+            );
+        }
         spec_pkg.current_linenum.set(None);
     }
 }
 
-/// The Qt source evidence (#1659) the source walk collects.
+/// The Qt source evidence (#1659, #1660) the source walk collects.
 #[derive(Default)]
 struct QtSourceEvidence {
     /// Driver names passed to `QSqlDatabase::addDatabase`.
     drivers: BTreeSet<String>,
+    /// Modules imported by `*.qml` sources.
+    qml_imports: BTreeSet<String>,
+    /// The package's own QML module URIs, from `qmldir` `module` lines.
+    own_uris: BTreeSet<String>,
 }
 
 /// Walk state for the Qt source walk: the evidence so far and the
@@ -6544,21 +6613,27 @@ impl QtWalkState {
 }
 
 /// Which Qt evidence a source file or archive member can carry
-/// (#1659), by name. Anything else is not read.
+/// (#1659, #1660), by name. Anything else is not read.
 enum QtSourceKind {
     Cpp,
+    Qml,
+    Qmldir,
 }
 
 fn qt_source_kind(name: &str) -> Option<QtSourceKind> {
     let base = name.rsplit('/').next().unwrap_or(name);
+    if base == "qmldir" {
+        return Some(QtSourceKind::Qmldir);
+    }
     let ext = base.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext.to_ascii_lowercase().as_str() {
         "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "hh" | "hxx" => Some(QtSourceKind::Cpp),
+        "qml" => Some(QtSourceKind::Qml),
         _ => None,
     }
 }
 
-/// Whether a source path lives under a test directory (#1659):
+/// Whether a source path lives under a test directory (#1659, #1660):
 /// a test's driver use or import is not a runtime requirement, so it
 /// must not fire the finding.
 fn qt_path_is_test(path: &str) -> bool {
@@ -6566,9 +6641,9 @@ fn qt_path_is_test(path: &str) -> bool {
         .any(|seg| matches!(seg, "test" | "tests" | "autotest" | "autotests" | "testing"))
 }
 
-/// Cut C++ comments from a source text (#1659): `//` line
+/// Cut C++ comments from a source text (#1659, #1660): `//` line
 /// comments and `/* */` block comments, outside string literals, so
-/// a commented-out call stays quiet. Comment characters are
+/// a commented-out call or import stays quiet. Comment characters are
 /// replaced with spaces and newlines are kept, so the line structure
 /// the `(?m)` patterns anchor on survives and a call wrapped across
 /// lines still matches. String state resets at a newline, matching
@@ -6739,8 +6814,9 @@ fn raw_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
     None
 }
 
-/// Grep one source text for the Qt evidence (#1659):
-/// `QSqlDatabase::addDatabase` driver names from C++ sources.
+/// Grep one source text for the Qt evidence (#1659, #1660):
+/// `QSqlDatabase::addDatabase` driver names from C++ sources, `import`
+/// modules from QML sources, `module` URIs from `qmldir` files.
 fn grep_qt_text(text: &str, kind: QtSourceKind, evidence: &mut QtSourceEvidence) {
     match kind {
         QtSourceKind::Cpp => {
@@ -6754,10 +6830,27 @@ fn grep_qt_text(text: &str, kind: QtSourceKind, evidence: &mut QtSourceEvidence)
                 }
             }
         }
+        QtSourceKind::Qml => {
+            let code = strip_qt_comments(text);
+            for caps in qml_import_re().captures_iter(&code).filter_map(|r| r.ok()) {
+                if let Some(module) = caps.get(1) {
+                    evidence.qml_imports.insert(module.as_str().to_string());
+                }
+            }
+        }
+        QtSourceKind::Qmldir => {
+            for line in text.lines() {
+                if let Ok(Some(caps)) = qmldir_module_re().captures(line)
+                    && let Some(module) = caps.get(1)
+                {
+                    evidence.own_uris.insert(module.as_str().to_string());
+                }
+            }
+        }
     }
 }
 
-/// Grep one source member's bytes (#1659): when the bytes are
+/// Grep one source member's bytes (#1659, #1660): when the bytes are
 /// themselves an archive (and `depth` is under the nesting cap), walk
 /// the archive instead; otherwise grep the text when the name is a
 /// source kind. `depth` is the nesting level of the archive the
@@ -6780,7 +6873,7 @@ fn qt_walk_member_bytes(name: &str, bytes: &[u8], depth: u8, state: &mut QtWalkS
     }
 }
 
-/// Walk one archive's bytes (#1659): zip, a compressed tar, or
+/// Walk one archive's bytes (#1659, #1660): zip, a compressed tar, or
 /// a plain tar. `depth` is the nesting level of this archive.
 fn qt_walk_archive_bytes(bytes: &[u8], depth: u8, state: &mut QtWalkState) {
     if bytes.starts_with(b"PK\x03\x04") {
@@ -6802,7 +6895,7 @@ fn qt_walk_archive_bytes(bytes: &[u8], depth: u8, state: &mut QtWalkState) {
     }
 }
 
-/// Walk one tar stream's members (#1659), grepping the text
+/// Walk one tar stream's members (#1659, #1660), grepping the text
 /// members and recursing into nested archives. Members over the entry
 /// cap are read through (not buffered); a short read ends the walk.
 fn qt_walk_tar<R: Read>(stream: &mut prebuilt::TarStream<R>, depth: u8, state: &mut QtWalkState) {
@@ -6824,7 +6917,7 @@ fn qt_walk_tar<R: Read>(stream: &mut prebuilt::TarStream<R>, depth: u8, state: &
     }
 }
 
-/// Walk one zip archive's entries (#1659), grepping the text
+/// Walk one zip archive's entries (#1659, #1660), grepping the text
 /// members and recursing into nested archives.
 fn qt_walk_zip<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
@@ -6865,7 +6958,7 @@ fn qt_walk_zip<R: Read + Seek>(
     }
 }
 
-/// Walk one top-level source file (#1659): a loose source file
+/// Walk one top-level source file (#1659, #1660): a loose source file
 /// is grepped directly; an archive is walked member by member. A zip
 /// over the archive cap is skipped (it needs `Seek`); the tar path
 /// streams, so it has no such cap.
@@ -6926,7 +7019,7 @@ fn qt_walk_top_file(path: &Path, name: &str, state: &mut QtWalkState) {
 
 /// Plain `Requires:` values across the whole spec (every subpackage),
 /// with the first `Requires:` line number for the finding anchor
-/// (#1659). A `Requires:` inside a conditional counts — the
+/// (#1659, #1660). A `Requires:` inside a conditional counts — the
 /// packager declared it. A literal `Requires:` line inside
 /// `%description` / `%changelog` is prose and does not count. Line
 /// continuations (`\`) are joined before parsing.
@@ -6989,6 +7082,68 @@ fn requires_has_package(requires_raw: &[String], package: &str) -> bool {
         .map(|token| token.split('%').next().unwrap_or(""))
         .any(|token| token == package)
     })
+}
+
+/// Whether any plain `Requires:` value declares
+/// `qt6qmlimport(<module>)` (#1660). The closing paren keeps the
+/// match exact: `qt6qmlimport(QtQuick.Controls)` is not a match for
+/// `QtQuick`.
+fn requires_has_qmlimport(requires_raw: &[String], module: &str) -> bool {
+    let wanted = format!("qt6qmlimport({module})");
+    requires_raw.iter().any(|raw| raw.contains(&wanted))
+}
+
+/// The package's own QML module URIs from `%files` entries under
+/// `%{_qt6_qmldir}` (or the literal `/usr/lib/qt6/qml` /
+/// `/usr/lib64/qt6/qml` paths) (#1660). A directory entry names the
+/// module directly; a file entry names it through its parent
+/// directory — the module is the directory holding the `qmldir` file.
+/// `%exclude`d directories do not count either.
+fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
+    let mut uris = BTreeSet::new();
+    let mut in_files = false;
+    for line in lines {
+        if let Ok(Some(caps)) = qt_files_section_re().captures(line) {
+            in_files = caps
+                .get(1)
+                .map(|m| m.as_str().eq_ignore_ascii_case("files"))
+                .unwrap_or(false);
+            continue;
+        }
+        if !in_files {
+            continue;
+        }
+        if line.trim_start().starts_with("%exclude") {
+            continue;
+        }
+        if let Ok(Some(caps)) = qt6_qmldir_files_re().captures(line) {
+            let path = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if let Some(uri) = qmldir_path_to_uri(path) {
+                uris.insert(uri);
+            }
+        }
+    }
+    uris
+}
+
+/// A `%files` qmldir path as a QML module URI (#1660): path segments
+/// joined with `.`. A segment that is not a QML identifier (a macro,
+/// a file name, a dash) disqualifies the path.
+fn qmldir_path_to_uri(path: &str) -> Option<String> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let valid = segments.iter().all(|s| {
+        s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
+    if !valid {
+        return None;
+    }
+    Some(segments.join("."))
 }
 
 /// A CMake truthy value for `-DBUILD_TESTING`: `1`, `ON`, `YES`,
@@ -11852,12 +12007,172 @@ exit 1"#,
     }
 
     #[test]
-    fn qt_findings_quiet_on_bare_spec_1659() {
-        // `check_spec` has no sources to grep, so the finding stays
+    fn qml_import_without_requires_fires_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qmlfoo.spec", "Name: qmlfoo\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "main.qml",
+            "import QtQuick 2.15\nimport QtQuick.Controls\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 2, "results: {results:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("qt6qmlimport(QtQuick)")),
+            "lines: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("qt6qmlimport(QtQuick.Controls)")),
+            "lines: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn qml_import_with_requires_is_quiet_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\nRequires: qt6qmlimport(QtQuick)\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import QtQuick 2.15\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_import_with_continued_requires_is_quiet_1660() {
+        // A backslash-continued `Requires:` joins before parsing:
+        // both modules are seen, so neither import fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\nRequires: qt6qmlimport(QtQuick) \\\n    qt6qmlimport(QtQuick.Controls)\n",
+        );
+        let src = source_spec(
+            &dir,
+            "main.qml",
+            "import QtQuick 2.15\nimport QtQuick.Controls\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_qmldir_is_quiet_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qmlfoo.spec", "Name: qmlfoo\nVersion: 1\n");
+        let qmldir = source_spec(&dir, "qmldir", "module org.kde.foo\n");
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, qmldir, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_is_quiet_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo/\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_file_entry_is_quiet_1660() {
+        // A `%files` file entry names the module through its parent
+        // directory: the `qmldir` file lives in `org/kde/foo`.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo/qmldir\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_quoted_import_is_quiet_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qmlfoo.spec", "Name: qmlfoo\nVersion: 1\n");
+        let src = source_spec(&dir, "main.qml", "import \"foo.js\" as Foo\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_import_in_block_comment_is_quiet_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qmlfoo.spec", "Name: qmlfoo\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "main.qml",
+            "/*\nimport QtQuick 2.15\n*/\nimport QtQuick.Controls\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(QtQuick.Controls)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qml_import_in_tarball_fires_1660() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qmlfoo.spec", "Name: qmlfoo\nVersion: 1\n");
+        let tar = ustar_single("main.qml", b"import QtQuick 2.15\n");
+        let archive = source_bytes(&dir, "qmlfoo-1.0.tar.gz", &gzip_bytes(&tar));
+        let results = run_source(vec![spec, archive]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(QtQuick)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qt_findings_quiet_on_bare_spec_1659_1660() {
+        // `check_spec` has no sources to grep, so both findings stay
         // quiet on a bare spec even with no `Requires:` at all.
         let results = run_mini("Name: foo\nVersion: 1\n");
         assert!(
             !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+        assert!(
+            !has(&results, "qml-import-without-requires"),
             "results: {results:?}"
         );
     }
