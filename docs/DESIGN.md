@@ -159,7 +159,8 @@ case or an explicit ledger entry):
   `W: sle-version-check` from `%sle_version` / `%sles_version` comparisons.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
-  pins.
+  pins, and new `W: obsoletes-conflicts-same-name` from a name in both
+  Obsoletes: and Conflicts:.
 - `FilesCheck`: `/var/spool/mail` dropped from `STANDARD_DIRS`.
 - `LogrotateCheck`: `/usr/etc/logrotate.d/` is now also accepted.
 

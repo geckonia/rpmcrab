@@ -130,6 +130,11 @@ The package obsoletes itself. This is known to cause errors in various
 tools and should thus be avoided, usually by using appropriately versioned
 Obsoletes and/or Provides and avoiding unversioned ones.
 """
+obsoletes-conflicts-same-name="""
+The package lists the same name in both Obsoletes: and Conflicts:.
+Obsoletes already removes the named package on upgrade, so a Conflicts
+on the same name is a contradiction: drop one of the two entries.
+"""
 unexpanded-macro="""
 This tag contains something that looks like an unexpanded macro; this is
 often the sign of a misspelling. Please check your specfile.

@@ -572,3 +572,10 @@ check = "exact-version-pin"
 kind = "behaviour"
 reason = "A new `exact-version-pin` warning fires on exact-version (`=`) Requires:/BuildRequires: pins, so pins that couple two independently-released packages get a human audit; the frozen 2.10.0 reference has no such check. A pin on the package's own EVR (the same-source sibling pattern) is credited, as are generated (find-requires) dependencies and `rpmlib(...)` capabilities."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "obsoletes-conflicts-same-name"
+kind = "behaviour"
+reason = "A new `obsoletes-conflicts-same-name` warning fires when the same name appears in both Obsoletes: and Conflicts:, which the reviewer flags as a contradiction; the frozen 2.10.0 reference has no such check. The comparison is name-based (versioned or not, rich-expression leaves included) with one finding per shared name."
+since = "0.4.5"

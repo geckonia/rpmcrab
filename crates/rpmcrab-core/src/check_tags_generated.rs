@@ -410,6 +410,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("TagsCheck", "no-version-dependency-on"),
     ("TagsCheck", "no-version-tag"),
     ("TagsCheck", "obsolete-not-provided"),
+    ("TagsCheck", "obsoletes-conflicts-same-name"),
     ("TagsCheck", "self-obsoletion"),
     ("TagsCheck", "spelling-error"),
     ("TagsCheck", "summary-ended-with-dot"),
