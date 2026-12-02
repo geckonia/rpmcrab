@@ -52,6 +52,13 @@ obsolete-tag="""
 The following tags are obsolete: Copyright and Serial. They must
 be replaced by License and Epoch respectively.
 """
+obsolete-scriptlet-macro="""
+The `%desktop_database_post`, `%mime_database_post` and
+`%icon_theme_cache_post` macros (and the `%postun` forms) are no-ops:
+the desktop and mime databases and the icon theme cache are rebuilt
+by file triggers at install time. Remove the macro call from the
+scriptlet.
+"""
 dead-configure-flag="""
 `--with-largefile` and `--enable-dependency-tracking` are no-ops in
 modern autoconf: largefile support and dependency tracking are on by

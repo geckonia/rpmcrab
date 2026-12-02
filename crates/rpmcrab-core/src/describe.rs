@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "530dcfa1c18fa4c2f2fa3d6c96bfe13ec4f543aae62e6690816b454230e8b370",
+                "f70d669ba1d2891eed2d6050df3aa0b4bf2d76c71bd276e3a007650e50927f63",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -565,6 +565,7 @@ mod tests {
             "exact-version-pin",
             "obsoletes-conflicts-same-name",
             "dead-configure-flag",
+            "obsolete-scriptlet-macro",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

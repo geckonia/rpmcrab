@@ -339,6 +339,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "no-spec-file"),
     ("SpecCheck", "non-break-space"),
     ("SpecCheck", "non-utf8-spec-file"),
+    ("SpecCheck", "obsolete-scriptlet-macro"),
     ("SpecCheck", "obsolete-suse-version-check"),
     ("SpecCheck", "obsolete-tag"),
     ("SpecCheck", "obsolete-tmpfiles-macro"),

@@ -258,6 +258,7 @@ objdump-failed = E
 obsolete-insserv-requirement = E
 obsolete-mime-format-dir = W
 obsolete-not-provided = W
+obsolete-scriptlet-macro = W
 obsolete-suse-version-check = E
 obsolete-tag = W
 obsolete-tmpfiles-macro = I

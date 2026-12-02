@@ -4386,6 +4386,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "obsolete-scriptlet-macro"
+kind = "behaviour"
+reason = "A new `obsolete-scriptlet-macro` warning fires on `%desktop_database_post`, `%mime_database_post` and `%icon_theme_cache_post` (and the `%postun` forms) in spec scriptlets: all six macros are no-ops now, the databases and the icon theme cache being rebuilt by file triggers at install time. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."
