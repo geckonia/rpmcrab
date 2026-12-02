@@ -374,6 +374,7 @@ summary-too-long = E
 summary-with-trademark-symbol = W
 superfluous-%clean-section = E
 suse-update-desktop-file-deprecated = W
+suse-version-gt-guard = W
 symlink-contains-up-and-down-segments = E
 symlink-has-too-many-up-segments = E
 symlink-loop = E

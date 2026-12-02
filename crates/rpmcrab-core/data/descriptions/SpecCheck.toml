@@ -233,6 +233,13 @@ The specfile contains a comparison of %sle_version or %sles_version
 against an SLE release. Such guards need a human audit: check whether
 the guarded code is still needed and whether the version is still right.
 """
+suse-version-gt-guard="""
+A bare `>` comparison against `%suse_version`, `%sle_version` or
+`%sles_version` silently excludes the named release itself: `%if
+%{suse_version} > 1600` is false on openSUSE 16.0, so the guarded
+code never applies there. Use `>=` when the named release should be
+included.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing

@@ -36,19 +36,20 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Four findings have no reference counterpart: `translated-description` for
+//! Five findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
 //! `%sle_version` / `%sles_version` comparisons (#1648),
-//! `dead-configure-flag` for known-dead `%configure` flags (#1654), and
+//! `dead-configure-flag` for known-dead `%configure` flags (#1654),
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
-//! scriptlet macros (#1663). Two more are rpmcrab-new (#1646):
-//! `patch-version-macro`, a `Patch:` file name carrying
-//! `%{version}` in any spelling that expands to the version, and
-//! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not
-//! naming the file, or citing no reference for an UPSTREAM tag. Both
-//! are whole-file: unlike the geectl commit gate they replace, they
-//! fire on every offending line, pre-existing ones included.
+//! scriptlet macros (#1663), and `suse-version-gt-guard` for bare `>`
+//! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666). Two
+//! more are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name
+//! carrying `%{version}` in any spelling that expands to the version, and
+//! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
+//! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
+//! unlike the geectl commit gate they replace, they fire on every offending
+//! line, pre-existing ones included.
 //!
 
 use std::collections::BTreeMap;
@@ -140,14 +141,15 @@ fn prereq_re() -> &'static Regex {
 static SUSE_VERSION_RE: OnceLock<Regex> = OnceLock::new();
 fn suse_version_re() -> &'static Regex {
     SUSE_VERSION_RE.get_or_init(|| {
-        Regex::new(r"%({|{\?)?suse_version}?\s*[<>=]+\s*(?P<version>\d+)").expect("static regex")
+        Regex::new(r"%({|{\?)?suse_version}?\s*(?P<op>[<>=]+)\s*(?P<version>\d+)")
+            .expect("static regex")
     })
 }
 
 static SLE_VERSION_RE: OnceLock<Regex> = OnceLock::new();
 fn sle_version_re() -> &'static Regex {
     SLE_VERSION_RE.get_or_init(|| {
-        Regex::new(r"%({|{\?)?(sles|sle)_version}?\s*[!<>=]+\s*(?P<version>\d+)")
+        Regex::new(r"%({|{\?)?(sles|sle)_version}?\s*(?P<op>[!<>=]+)\s*(?P<version>\d+)")
             .expect("static regex")
     })
 }
@@ -3906,32 +3908,49 @@ impl SpecCheck {
     }
 
     fn checkline_package_suse_prefix(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.suse_version_re.captures(line) {
-            let version: i64 = caps
-                .name("version")
-                .and_then(|m| m.as_str().parse().ok())
-                .unwrap_or(0);
-            let detail = version.to_string();
-            // 1320 is openSUSE 13.2 only: no SLE product shares the number,
-            // while 1315 stays quiet (shared with SLE 12) and 1500+ stays
-            // quiet (shared with SLE 15).
-            if version > 0 && (version < 1315 || version == 1320) {
-                self.info(
-                    out,
-                    pkg,
-                    Level::Error,
-                    "obsolete-suse-version-check",
-                    &[&detail],
-                );
-            } else if version > 1699 {
-                self.info(
-                    out,
-                    pkg,
-                    Level::Error,
-                    "invalid-suse-version-check",
-                    &[&detail],
-                );
-            }
+        let Ok(Some(caps)) = self.suse_version_re.captures(line) else {
+            return;
+        };
+        let version: i64 = caps
+            .name("version")
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(0);
+        let detail = version.to_string();
+        // 1320 is openSUSE 13.2 only: no SLE product shares the number,
+        // while 1315 stays quiet (shared with SLE 12) and 1500+ stays
+        // quiet (shared with SLE 15).
+        if version > 0 && (version < 1315 || version == 1320) {
+            self.info(
+                out,
+                pkg,
+                Level::Error,
+                "obsolete-suse-version-check",
+                &[&detail],
+            );
+        } else if version > 1699 {
+            self.info(
+                out,
+                pkg,
+                Level::Error,
+                "invalid-suse-version-check",
+                &[&detail],
+            );
+        }
+        // A bare `>` guard excludes the named release itself (#1666):
+        // `%if %{suse_version} > 1600` is false on 16.0, so the guarded
+        // code never applies there. A commented-out guard is not a guard.
+        if !line.trim_start().starts_with('#') && caps.name("op").map(|m| m.as_str()) == Some(">") {
+            let gt_detail = format!(
+                "> {}",
+                caps.name("version").map(|m| m.as_str()).unwrap_or("")
+            );
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "suse-version-gt-guard",
+                &[&gt_detail],
+            );
         }
     }
 
@@ -3951,6 +3970,19 @@ impl SpecCheck {
             // draw, so the finding asks a human to check whether the
             // guarded code is still needed and the version still right.
             self.info(out, pkg, Level::Warning, "sle-version-check", &[detail]);
+            // A bare `>` guard excludes the named release itself (#1666):
+            // `%if %{sle_version} > 15` is false on SLE 15, so the
+            // guarded code never applies there.
+            if caps.name("op").map(|m| m.as_str()) == Some(">") {
+                let gt_detail = format!("> {detail}");
+                self.info(
+                    out,
+                    pkg,
+                    Level::Warning,
+                    "suse-version-gt-guard",
+                    &[&gt_detail],
+                );
+            }
         }
     }
 
@@ -10339,6 +10371,81 @@ exit 1"#,
         let flat = text.replace('\n', " ");
         assert!(
             flat.contains("no-ops") && flat.contains("file triggers"),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn suse_version_gt_guard_fires_1666() {
+        for spec in [
+            "Name: foo\n%if %{suse_version} > 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if 0%{?suse_version} > 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{sle_version} > 15\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{sles_version} > 15\nBuildRequires: bar\n%endif\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "suse-version-gt-guard");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: suse-version-gt-guard"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail names the operator and the version.
+        let results =
+            run_mini("Name: foo\n%if %{suse_version} > 1600\nBuildRequires: bar\n%endif\n");
+        let found = lines_for(&results, "suse-version-gt-guard");
+        assert!(found[0].contains("> 1600"), "line: {}", found[0]);
+        // A compound guard mixing macro families flags each bare `>` comparison.
+        let results = run_mini(
+            "Name: foo\n%if %{suse_version} > 1600 && %{sle_version} > 15\nBuildRequires: bar\n%endif\n",
+        );
+        let found = lines_for(&results, "suse-version-gt-guard");
+        assert_eq!(found.len(), 2, "results: {results:?}");
+        // A same-macro compound fires once: only the first comparison
+        // on the line is seen, for `%suse_version` and for the
+        // `%sle_version` / `%sles_version` family alike.
+        let results = run_mini(
+            "Name: foo\n%if %{suse_version} > 1500 && %{suse_version} > 1600\nBuildRequires: bar\n%endif\n",
+        );
+        let found = lines_for(&results, "suse-version-gt-guard");
+        assert_eq!(found.len(), 1, "results: {results:?}");
+        let results = run_mini(
+            "Name: foo\n%if %{sle_version} > 15 && %{sles_version} > 15\nBuildRequires: bar\n%endif\n",
+        );
+        let found = lines_for(&results, "suse-version-gt-guard");
+        assert_eq!(found.len(), 1, "results: {results:?}");
+    }
+
+    #[test]
+    fn suse_version_gt_guard_quiet_cases_1666() {
+        // `>=`, `<`, `==` and `!=` guards, and a commented-out guard,
+        // all stay quiet.
+        for spec in [
+            "Name: foo\n%if %{suse_version} >= 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} < 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} == 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{sle_version} != 15\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n# %if %{suse_version} > 1600\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "suse-version-gt-guard"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn suse_version_gt_guard_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("suse-version-gt-guard", &config);
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("excludes") && flat.contains(">="),
             "description: {text:?}"
         );
     }

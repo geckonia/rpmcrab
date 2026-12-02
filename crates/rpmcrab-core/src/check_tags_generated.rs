@@ -365,6 +365,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "subpackage-without-files"),
     ("SpecCheck", "superfluous-%clean-section"),
     ("SpecCheck", "suse-update-desktop-file-deprecated"),
+    ("SpecCheck", "suse-version-gt-guard"),
     ("SpecCheck", "translated-description"),
     ("SysVInitOnSystemdCheck", "deprecated-boot-script"),
     ("SysVInitOnSystemdCheck", "deprecated-init-script"),
