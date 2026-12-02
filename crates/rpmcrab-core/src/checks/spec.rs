@@ -56,10 +56,16 @@
 //! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
 //! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
 //! unlike the geectl commit gate they replace, they fire on every offending
-//! line, pre-existing ones included.
+//! line, pre-existing ones included. One more reads the sources (#1659):
+//! `qtsql-driver-without-requires` for a `QSqlDatabase::addDatabase`
+//! driver without its matching `qt6-sql-*` `Requires:`. It runs on
+//! the SRPM's sources only — loose files and archive members, one nesting
+//! level, test directories skipped — so a bare spec stays quiet: it has no
+//! sources to grep.
 //!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -67,6 +73,7 @@ use fancy_regex::Regex;
 
 use crate::check::{Check, add_info, spec_add_info};
 use crate::checks::shared::macro_regex;
+use crate::checks::source::prebuilt;
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
@@ -446,6 +453,50 @@ fn buildrequires_re() -> &'static Regex {
         Regex::new(r"(?i)^BuildRequires(?:\([^)]+\))?:\s*(.*)").expect("static regex")
     })
 }
+
+static QTSQL_ADDRATABASE_RE: OnceLock<Regex> = OnceLock::new();
+/// An `addDatabase` call with a literal driver name (#1659): the
+/// plain `"QSQLITE"` form and the `QStringLiteral` / `QLatin1String`
+/// / `QString` wrapper forms. The match does not require the
+/// `QSqlDatabase::` qualifier; no non-Qt `addDatabase` is known in
+/// practice. A variable driver stays quiet: it cannot be resolved
+/// to a package.
+fn qtsql_adddatabase_re() -> &'static Regex {
+    QTSQL_ADDRATABASE_RE.get_or_init(|| {
+        Regex::new(
+            r#"addDatabase\s*\(\s*(?:(?:QStringLiteral|QLatin1String|QLatin1StringView|QString|QStringView)\s*\(\s*)?"([A-Za-z][A-Za-z0-9_]*)""#,
+        )
+        .expect("static regex")
+    })
+}
+
+static PLAIN_REQUIRES_RE: OnceLock<Regex> = OnceLock::new();
+/// A plain `Requires:` line (#1659): no `(qualifier)` —
+/// `Requires(pre):` / `Requires(post):` are scriptlet deps, not
+/// runtime linkage.
+fn plain_requires_re() -> &'static Regex {
+    PLAIN_REQUIRES_RE.get_or_init(|| Regex::new(r"(?i)^Requires:\s*(.*)").expect("static regex"))
+}
+
+/// `QSqlDatabase::addDatabase` driver name → the `Requires:` that
+/// installs it (#1659). Drivers outside this map stay quiet: no
+/// package is known for them.
+const QTSQL_DRIVER_REQUIRES: &[(&str, &str)] = &[
+    ("QSQLITE", "qt6-sql-sqlite"),
+    ("QPSQL", "qt6-sql-postgresql"),
+    ("QMYSQL", "qt6-sql-mysql"),
+    ("QODBC", "qt6-sql-unixODBC"),
+];
+
+/// Cap on the source bytes the Qt source walk (#1659) reads per
+/// source package: members and loose files charge their size, and the
+/// walk stops when the cap is reached. Content past the cap stays
+/// unexamined, so the findings stay quiet rather than half-covering.
+const QT_SOURCE_WALK_BUDGET_BYTES: u64 = 1 << 30;
+
+/// Archive nesting the Qt source walk opens: a top-level archive, plus
+/// one archive inside it. Deeper nesting stays unexamined.
+const QT_SOURCE_WALK_MAX_DEPTH: u8 = 1;
 
 static PROVIDES_RE: OnceLock<Regex> = OnceLock::new();
 fn provides_re() -> &'static Regex {
@@ -3134,6 +3185,7 @@ impl Check for SpecCheck {
         if let Some((f, Some(spec_pkg), _)) = selected {
             self.spec_name = Some(f.name.clone());
             self.check_spec(spec_pkg, config, out);
+            self.check_qt_source_deps(pkg, spec_pkg, out);
         }
     }
 
@@ -6403,6 +6455,540 @@ impl SpecCheck {
         }
         pkg.current_linenum.set(None);
     }
+
+    /// #1659: a Qt SQL driver used by the sources without its matching
+    /// `Requires:`.
+    ///
+    /// Runs on the SRPM's sources only, after the spec checks: a bare
+    /// spec has no sources to grep, so it stays quiet there. The
+    /// evidence is the source text — `QSqlDatabase::addDatabase`
+    /// driver names from C++ sources. One finding per missing driver,
+    /// at the first `Requires:` line (line 1 when the spec has none).
+    fn check_qt_source_deps(&self, pkg: &Pkg, spec_pkg: &SpecPkg, out: &mut Filter) {
+        let (requires_raw, anchor) = collect_plain_requires(&spec_pkg.lines);
+        let mut state = QtWalkState::new();
+        for f in &pkg.files {
+            if f.name.ends_with(".spec") {
+                continue;
+            }
+            // Patches carry diff hunks (`+` prefixes), not source text.
+            if f.name.ends_with(".patch") || f.name.ends_with(".diff") {
+                continue;
+            }
+            if qt_path_is_test(&f.name) {
+                continue;
+            }
+            qt_walk_top_file(Path::new(&f.path), &f.name, &mut state);
+            if state.budget_left == 0 {
+                break;
+            }
+        }
+        let anchor_line = anchor.unwrap_or(1);
+        for driver in &state.evidence.drivers {
+            let Some(required) = QTSQL_DRIVER_REQUIRES
+                .iter()
+                .find(|(name, _)| name == driver)
+                .map(|(_, package)| *package)
+            else {
+                continue;
+            };
+            if requires_has_package(&requires_raw, required) {
+                continue;
+            }
+            spec_pkg.current_linenum.set(Some(anchor_line));
+            self.info(
+                out,
+                spec_pkg,
+                Level::Warning,
+                "qtsql-driver-without-requires",
+                &[driver.as_str(), required],
+            );
+        }
+        spec_pkg.current_linenum.set(None);
+    }
+}
+
+/// The Qt source evidence (#1659) the source walk collects.
+#[derive(Default)]
+struct QtSourceEvidence {
+    /// Driver names passed to `QSqlDatabase::addDatabase`.
+    drivers: BTreeSet<String>,
+}
+
+/// Walk state for the Qt source walk: the evidence so far and the
+/// bytes left under the walk budget.
+struct QtWalkState {
+    evidence: QtSourceEvidence,
+    budget_left: u64,
+}
+
+impl QtWalkState {
+    fn new() -> Self {
+        QtWalkState {
+            evidence: QtSourceEvidence::default(),
+            budget_left: QT_SOURCE_WALK_BUDGET_BYTES,
+        }
+    }
+
+    /// Charge `n` bytes against the budget; false when the walk is over
+    /// budget and must stop. A single member larger than the remaining
+    /// budget stops the walk rather than going negative.
+    fn charge(&mut self, n: u64) -> bool {
+        if n > self.budget_left {
+            self.budget_left = 0;
+            return false;
+        }
+        self.budget_left -= n;
+        true
+    }
+}
+
+/// Which Qt evidence a source file or archive member can carry
+/// (#1659), by name. Anything else is not read.
+enum QtSourceKind {
+    Cpp,
+}
+
+fn qt_source_kind(name: &str) -> Option<QtSourceKind> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let ext = base.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    match ext.to_ascii_lowercase().as_str() {
+        "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "hh" | "hxx" => Some(QtSourceKind::Cpp),
+        _ => None,
+    }
+}
+
+/// Whether a source path lives under a test directory (#1659):
+/// a test's driver use or import is not a runtime requirement, so it
+/// must not fire the finding.
+fn qt_path_is_test(path: &str) -> bool {
+    path.split('/')
+        .any(|seg| matches!(seg, "test" | "tests" | "autotest" | "autotests" | "testing"))
+}
+
+/// Cut C++ comments from a source text (#1659): `//` line
+/// comments and `/* */` block comments, outside string literals, so
+/// a commented-out call stays quiet. Comment characters are
+/// replaced with spaces and newlines are kept, so the line structure
+/// the `(?m)` patterns anchor on survives and a call wrapped across
+/// lines still matches. String state resets at a newline, matching
+/// the pre-existing per-line behaviour; a backslash-newline inside a
+/// string keeps the string open. A C++ raw string (`R"delim(...)delim"`,
+/// with the `R`, `u8R`, `uR`, `UR`, or `LR` prefix) keeps its delimiters
+/// but has its contents blanked (spaces, newlines kept), so a quote
+/// inside it never opens a string literal and literal code inside it
+/// cannot match.
+fn strip_qt_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_line = false;
+    let mut in_block = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_block {
+            if b == b'\n' {
+                out.push(b);
+            } else if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                out.push(b' ');
+                out.push(b' ');
+                i += 2;
+                in_block = false;
+                continue;
+            } else {
+                out.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if in_line {
+            if b == b'\n' {
+                in_line = false;
+                out.push(b);
+            } else {
+                out.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if in_single || in_double {
+            out.push(b);
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if in_single && b == b'\'' {
+                in_single = false;
+            }
+            if in_double && b == b'"' {
+                in_double = false;
+            }
+            if b == b'\n' {
+                in_single = false;
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => match raw_string_end(bytes, i) {
+                Some(end) => {
+                    // Blank the raw string's contents: literal code
+                    // inside it (a snippet held as data) is not a live
+                    // call. The delimiters stay, and newlines stay, so
+                    // the line structure survives.
+                    let open = bytes[i + 1..=end]
+                        .iter()
+                        .position(|&b| b == b'(')
+                        .expect("raw string end guarantees an opening paren")
+                        + i
+                        + 1;
+                    let close = end - 1 - (open - (i + 1));
+                    for &rb in &bytes[i..=open] {
+                        out.push(rb);
+                    }
+                    for &rb in &bytes[open + 1..close] {
+                        out.push(if rb == b'\n' { b'\n' } else { b' ' });
+                    }
+                    for &rb in &bytes[close..=end] {
+                        out.push(rb);
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                None => in_double = true,
+            },
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                in_line = true;
+                out.push(b' ');
+                out.push(b' ');
+                i += 2;
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                in_block = true;
+                out.push(b' ');
+                out.push(b' ');
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(b);
+        i += 1;
+    }
+    // Only ever pushes original bytes or spaces, so this cannot fail.
+    String::from_utf8(out).expect("comment stripping preserves UTF-8")
+}
+
+/// The end index (inclusive) of a C++ raw string opening at the `"`
+/// at `quote` (#1659): `R"delim(...)delim"`, with the `R`, `u8R`,
+/// `uR`, `UR`, or `LR` prefix. `None` when the quote does not open a
+/// raw string — the prefix is the tail of a longer identifier, the
+/// delimiter is missing or too long, or the closing `)delim"` never
+/// arrives.
+fn raw_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
+    if quote == 0 || bytes[quote - 1] != b'R' {
+        return None;
+    }
+    // The byte before the prefix must not be part of a longer
+    // identifier, or the `R` is the tail of an identifier and the
+    // quote opens an ordinary string.
+    let r = quote - 1;
+    let plain = r == 0 || !(bytes[r - 1].is_ascii_alphanumeric() || bytes[r - 1] == b'_');
+    let single = r >= 1
+        && matches!(bytes[r - 1], b'u' | b'U' | b'L')
+        && (r < 2 || !(bytes[r - 2].is_ascii_alphanumeric() || bytes[r - 2] == b'_'));
+    let utf8 = r >= 2
+        && bytes[r - 1] == b'8'
+        && bytes[r - 2] == b'u'
+        && (r < 3 || !(bytes[r - 3].is_ascii_alphanumeric() || bytes[r - 3] == b'_'));
+    if !plain && !single && !utf8 {
+        return None;
+    }
+    // The delimiter runs from the quote to the opening paren: at most
+    // 16 characters, none of `(`, `)`, `\`, or whitespace.
+    let mut j = quote + 1;
+    while j < bytes.len() && j - (quote + 1) < 16 {
+        match bytes[j] {
+            b'(' => break,
+            b')' | b'\\' | b' ' | b'\t' | b'\n' | b'\r' => return None,
+            _ => j += 1,
+        }
+    }
+    if j >= bytes.len() || bytes[j] != b'(' {
+        return None;
+    }
+    let delim = &bytes[quote + 1..j];
+    // The raw string ends at `)delim"`.
+    let mut k = j + 1;
+    while k < bytes.len() {
+        if bytes[k] == b')'
+            && k + 1 + delim.len() < bytes.len()
+            && &bytes[k + 1..k + 1 + delim.len()] == delim
+            && bytes[k + 1 + delim.len()] == b'"'
+        {
+            return Some(k + 1 + delim.len());
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Grep one source text for the Qt evidence (#1659):
+/// `QSqlDatabase::addDatabase` driver names from C++ sources.
+fn grep_qt_text(text: &str, kind: QtSourceKind, evidence: &mut QtSourceEvidence) {
+    match kind {
+        QtSourceKind::Cpp => {
+            let code = strip_qt_comments(text);
+            for caps in qtsql_adddatabase_re()
+                .captures_iter(&code)
+                .filter_map(|r| r.ok())
+            {
+                if let Some(driver) = caps.get(1) {
+                    evidence.drivers.insert(driver.as_str().to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Grep one source member's bytes (#1659): when the bytes are
+/// themselves an archive (and `depth` is under the nesting cap), walk
+/// the archive instead; otherwise grep the text when the name is a
+/// source kind. `depth` is the nesting level of the archive the
+/// member came from.
+fn qt_walk_member_bytes(name: &str, bytes: &[u8], depth: u8, state: &mut QtWalkState) {
+    if qt_path_is_test(name) {
+        return;
+    }
+    if depth < QT_SOURCE_WALK_MAX_DEPTH
+        && (bytes.starts_with(b"PK\x03\x04")
+            || prebuilt::decoder_kind(bytes).is_some()
+            || prebuilt::is_tar(bytes))
+    {
+        qt_walk_archive_bytes(bytes, depth + 1, state);
+        return;
+    }
+    if let Some(kind) = qt_source_kind(name) {
+        let text = String::from_utf8_lossy(bytes);
+        grep_qt_text(&text, kind, &mut state.evidence);
+    }
+}
+
+/// Walk one archive's bytes (#1659): zip, a compressed tar, or
+/// a plain tar. `depth` is the nesting level of this archive.
+fn qt_walk_archive_bytes(bytes: &[u8], depth: u8, state: &mut QtWalkState) {
+    if bytes.starts_with(b"PK\x03\x04") {
+        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            qt_walk_zip(&mut archive, depth, state);
+        }
+        return;
+    }
+    if let Some(kind) = prebuilt::decoder_kind(bytes) {
+        if let Some(decoder) = prebuilt::decode(kind, std::io::Cursor::new(bytes)) {
+            let mut stream = prebuilt::TarStream::new(decoder);
+            qt_walk_tar(&mut stream, depth, state);
+        }
+        return;
+    }
+    if prebuilt::is_tar(bytes) {
+        let mut stream = prebuilt::TarStream::new(std::io::Cursor::new(bytes));
+        qt_walk_tar(&mut stream, depth, state);
+    }
+}
+
+/// Walk one tar stream's members (#1659), grepping the text
+/// members and recursing into nested archives. Members over the entry
+/// cap are read through (not buffered); a short read ends the walk.
+fn qt_walk_tar<R: Read>(stream: &mut prebuilt::TarStream<R>, depth: u8, state: &mut QtWalkState) {
+    while state.budget_left > 0 {
+        let Some(entry) = stream.next_regular() else {
+            break;
+        };
+        if !state.charge(entry.size) {
+            break;
+        }
+        if entry.size > prebuilt::MAX_ENTRY_BYTES as u64 {
+            let _ = stream.read_through(entry.size);
+            continue;
+        }
+        let Some(bytes) = stream.read_member(entry.size) else {
+            break;
+        };
+        qt_walk_member_bytes(&entry.name, &bytes, depth, state);
+    }
+}
+
+/// Walk one zip archive's entries (#1659), grepping the text
+/// members and recursing into nested archives.
+fn qt_walk_zip<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    depth: u8,
+    state: &mut QtWalkState,
+) {
+    for i in 0..archive.len() {
+        if state.budget_left == 0 {
+            break;
+        }
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let name = name.into_owned();
+        if name.ends_with('/') {
+            continue;
+        }
+        // The declared size is never trusted for the walk decision:
+        // read capped at the entry cap plus one byte, and charge what
+        // was actually read (see prebuilt::walk_zip). A
+        // small-declared/large-actual entry used to bypass the budget
+        // on its declared size, and a large-declared/small-actual
+        // one was skipped outright.
+        let mut bytes = Vec::new();
+        let read = (&mut entry)
+            .take(prebuilt::MAX_ENTRY_BYTES as u64 + 1)
+            .read_to_end(&mut bytes);
+        if !state.charge(bytes.len() as u64) {
+            break;
+        }
+        if read.is_err() || bytes.len() > prebuilt::MAX_ENTRY_BYTES {
+            continue;
+        }
+        qt_walk_member_bytes(&name, &bytes, depth, state);
+    }
+}
+
+/// Walk one top-level source file (#1659): a loose source file
+/// is grepped directly; an archive is walked member by member. A zip
+/// over the archive cap is skipped (it needs `Seek`); the tar path
+/// streams, so it has no such cap.
+fn qt_walk_top_file(path: &Path, name: &str, state: &mut QtWalkState) {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    let mut prefix = [0u8; 512];
+    let mut got = 0;
+    while got < prefix.len() {
+        match file.read(&mut prefix[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(_) => return,
+        }
+    }
+    let prefix = &prefix[..got];
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return;
+    }
+    if prefix.starts_with(b"PK\x03\x04") {
+        if metadata.len() > prebuilt::MAX_ARCHIVE_BYTES as u64 {
+            return;
+        }
+        if let Ok(mut archive) = zip::ZipArchive::new(file) {
+            qt_walk_zip(&mut archive, 0, state);
+        }
+        return;
+    }
+    if let Some(kind) = prebuilt::decoder_kind(prefix) {
+        if let Some(decoder) = prebuilt::decode(kind, file) {
+            let mut stream = prebuilt::TarStream::new(decoder);
+            qt_walk_tar(&mut stream, 0, state);
+        }
+        return;
+    }
+    if prebuilt::is_tar(prefix) {
+        let mut stream = prebuilt::TarStream::new(file);
+        qt_walk_tar(&mut stream, 0, state);
+        return;
+    }
+    if let Some(kind) = qt_source_kind(name) {
+        if metadata.len() > prebuilt::MAX_ENTRY_BYTES as u64 {
+            return;
+        }
+        if !state.charge(metadata.len()) {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(path) {
+            let text = String::from_utf8_lossy(&bytes);
+            grep_qt_text(&text, kind, &mut state.evidence);
+        }
+    }
+}
+
+/// Plain `Requires:` values across the whole spec (every subpackage),
+/// with the first `Requires:` line number for the finding anchor
+/// (#1659). A `Requires:` inside a conditional counts — the
+/// packager declared it. A literal `Requires:` line inside
+/// `%description` / `%changelog` is prose and does not count. Line
+/// continuations (`\`) are joined before parsing.
+fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
+    let mut values = Vec::new();
+    let mut anchor = None;
+    let mut i = 0;
+    // A literal `Requires:` line inside `%description` / `%changelog`
+    // is prose, not a dependency: skip those sections, like the
+    // `%files` tracking in `collect_own_qml_uris`.
+    let mut in_prose = false;
+    while i < lines.len() {
+        if let Ok(Some(caps)) = qt_files_section_re().captures(&lines[i]) {
+            in_prose = caps.get(1).is_some_and(|m| {
+                m.as_str().eq_ignore_ascii_case("description")
+                    || m.as_str().eq_ignore_ascii_case("changelog")
+            });
+        }
+        if in_prose {
+            i += 1;
+            continue;
+        }
+        let mut logical = lines[i].clone();
+        let first = (i + 1) as u32;
+        // The lines keep their trailing newline, so the backslash
+        // test runs on the line without it: `ends_with('\\')` on
+        // the raw line is always false. A CRLF line ends `\\\r\n`,
+        // so the `\r` is stripped too before the test.
+        while i + 1 < lines.len() {
+            let stripped = without_newline(&logical);
+            let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+            if !stripped.ends_with('\\') {
+                break;
+            }
+            // Drop the line ending and the backslash, then join the
+            // next physical line.
+            logical.truncate(stripped.len() - 1);
+            i += 1;
+            logical.push_str(&lines[i]);
+        }
+        if let Ok(Some(caps)) = plain_requires_re().captures(&logical) {
+            if anchor.is_none() {
+                anchor = Some(first);
+            }
+            values.push(caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string());
+        }
+        i += 1;
+    }
+    (values, anchor)
+}
+
+/// Whether any plain `Requires:` value names `package` (#1659): an
+/// exact token, with a macro suffix cut (`qt6-sql-sqlite%{?_isa}`
+/// counts) and version operators / rich-dep punctuation ignored.
+fn requires_has_package(requires_raw: &[String], package: &str) -> bool {
+    requires_raw.iter().any(|raw| {
+        raw.split(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | '(' | ')' | '<' | '>' | '=' | '!' | '|' | '&')
+        })
+        .map(|token| token.split('%').next().unwrap_or(""))
+        .any(|token| token == package)
+    })
 }
 
 /// A CMake truthy value for `-DBUILD_TESTING`: `1`, `ON`, `YES`,
@@ -10724,6 +11310,556 @@ exit 1"#,
         let lines = lines_for(&results, "superfluous-%clean-section");
         assert_eq!(lines.len(), 1, "results: {results:?}");
         assert!(lines[0].contains("dos.spec"), "line: {}", lines[0]);
+    }
+
+    /// Write a payload file's bytes into `dir` and return its `PkgFile`,
+    /// for `check_source` Qt tests (archive fixtures).
+    fn source_bytes(
+        dir: &tempfile::TempDir,
+        name: &str,
+        bytes: &[u8],
+    ) -> crate::pkg::pkgfile::PkgFile {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        crate::pkg::pkgfile::PkgFile {
+            name: name.to_string(),
+            path: path.to_string_lossy().to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// A minimal ustar archive holding one regular file, for Qt archive
+    /// tests: a 512-byte header (name, octal size, `ustar` magic), the
+    /// data padded to 512, and the end-of-archive zero blocks.
+    fn ustar_single(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        let name_bytes = name.as_bytes();
+        header[..name_bytes.len()].copy_from_slice(name_bytes);
+        let size = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[156] = b'0';
+        header[257..262].copy_from_slice(b"ustar");
+        let mut checksum = 0u32;
+        for (i, b) in header.iter().enumerate() {
+            checksum += if (148..156).contains(&i) {
+                b' ' as u32
+            } else {
+                *b as u32
+            };
+        }
+        let checksum_field = format!("{:06o}\0 ", checksum);
+        header[148..156].copy_from_slice(checksum_field.as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(data);
+        out.resize(out.len() + (512 - data.len() % 512) % 512, 0);
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    }
+
+    /// Gzip a byte slice, for Qt archive tests.
+    fn gzip_bytes(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// A zip archive holding deflated files, with each entry's
+    /// declared uncompressed size set to its `declared` value in both
+    /// the local and the central-directory headers (the CRC stays the
+    /// CRC of the actual content). For Qt zip-walk tests with lying
+    /// headers.
+    fn zip_lying_entries(entries: &[(&str, &[u8], u64)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+            for (name, data, _) in entries {
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated);
+                writer.start_file(name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        // Patch the uncompressed-size fields in file order: local
+        // headers (+22), then central-directory headers (+24). The
+        // headers are found by walking the archive structurally, so
+        // a `PK` byte sequence inside entry data is never mistaken
+        // for a header.
+        let mut pos = 0;
+        for (_, _, declared) in entries {
+            assert!(
+                out[pos..].starts_with(b"PK\x03\x04"),
+                "local header at {pos}"
+            );
+            let compressed =
+                u32::from_le_bytes(out[pos + 18..pos + 22].try_into().unwrap()) as usize;
+            let name_len = u16::from_le_bytes(out[pos + 26..pos + 28].try_into().unwrap()) as usize;
+            let extra_len =
+                u16::from_le_bytes(out[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let has_descriptor = out[pos + 6] & 0x08 != 0;
+            out[pos + 22..pos + 26].copy_from_slice(&(*declared as u32).to_le_bytes());
+            pos += 30 + name_len + extra_len + compressed;
+            // A data descriptor follows the data when flag bit 3 is
+            // set (12 bytes, 16 with its `PK\x07\x08` signature).
+            if has_descriptor {
+                pos += if out[pos..].starts_with(b"PK\x07\x08") {
+                    16
+                } else {
+                    12
+                };
+            }
+        }
+        for (_, _, declared) in entries {
+            assert!(
+                out[pos..].starts_with(b"PK\x01\x02"),
+                "central directory at {pos}"
+            );
+            let name_len = u16::from_le_bytes(out[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let extra_len =
+                u16::from_le_bytes(out[pos + 30..pos + 32].try_into().unwrap()) as usize;
+            let comment_len =
+                u16::from_le_bytes(out[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            out[pos + 24..pos + 28].copy_from_slice(&(*declared as u32).to_le_bytes());
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        out
+    }
+
+    #[test]
+    fn qtsql_driver_without_requires_fires_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("W: qtsql-driver-without-requires"),
+            "line: {}",
+            lines[0]
+        );
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+        assert!(lines[0].contains("qt6-sql-sqlite"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_with_requires_is_quiet_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\nRequires: qt6-sql-sqlite >= 6.0\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "QSqlDatabase::addDatabase(QStringLiteral(\"QSQLITE\"));\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_unknown_driver_is_quiet_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(&dir, "db.cpp", "QSqlDatabase::addDatabase(\"QIBASE\");\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_comment_is_quiet_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "// QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_block_comment_is_quiet_1659() {
+        // A `/* */` comment hides the call, whether it spans lines or
+        // not, and code after the comment still fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "/* QSqlDatabase::addDatabase(\"QSQLITE\"); */\n/*\nQSqlDatabase::addDatabase(\"QPSQL\");\n*/\nQSqlDatabase::addDatabase(\"QMYSQL\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QMYSQL"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_wrapped_call_fires_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\n    QStringLiteral(\n        \"QSQLITE\"));\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_url_string_does_not_hide_call_1659() {
+        // A `//` inside a string literal is not a comment start, so
+        // the call after it still fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto url = \"http://example.com\";\nQSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_raw_string_quote_does_not_hide_comment_1659() {
+        // A quote inside a C++ raw string never opens a string
+        // literal, so a commented-out call on the same line after
+        // it stays quiet.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto s = R\"sql(a\"b)sql\"; // QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_call_after_raw_string_fires_1659() {
+        // A live call after a raw string still fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto s = R\"(a\"b)\";\nQSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_in_raw_string_is_quiet_1659() {
+        // Literal call text inside a raw string is data, not a live
+        // call: the raw string's contents are blanked before grepping.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto s = R\"(db.addDatabase(\"QSQLITE\");)\";\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_odbc_driver_without_requires_fires_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QODBC\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QODBC"), "line: {}", lines[0]);
+        assert!(lines[0].contains("qt6-sql-unixODBC"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_in_patch_is_quiet_1659() {
+        // A patch or diff carries diff hunks, not source text: a
+        // firing call inside one stays quiet.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let patch = source_spec(
+            &dir,
+            "fix.patch",
+            "--- a/db.cpp\n+++ b/db.cpp\n+QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let diff = source_spec(
+            &dir,
+            "fix.diff",
+            "--- a/db.cpp\n+++ b/db.cpp\n+QSqlDatabase::addDatabase(\"QPSQL\");\n",
+        );
+        let results = run_source(vec![spec, patch, diff]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_nested_tarball_fires_1659() {
+        // One archive inside the top-level archive is still walked.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let inner = ustar_single("db.cpp", b"QSqlDatabase::addDatabase(\"QPSQL\");\n");
+        let outer = ustar_single("inner.tar.gz", &gzip_bytes(&inner));
+        let archive = source_bytes(&dir, "qtsql-1.0.tar.gz", &gzip_bytes(&outer));
+        let results = run_source(vec![spec, archive]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QPSQL"), "line: {}", lines[0]);
+        assert!(
+            lines[0].contains("qt6-sql-postgresql"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_doubly_nested_tarball_is_quiet_1659() {
+        // The nesting cap is one level: an archive inside an archive
+        // inside the top-level archive is never walked, so a driver
+        // call in a depth-2 member stays quiet.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let deepest = ustar_single("db.cpp", b"QSqlDatabase::addDatabase(\"QPSQL\");\n");
+        let middle = ustar_single("deep.tar.gz", &gzip_bytes(&deepest));
+        let inner = ustar_single("mid.tar.gz", &gzip_bytes(&middle));
+        let archive = source_bytes(&dir, "qtsql-1.0.tar.gz", &gzip_bytes(&inner));
+        let results = run_source(vec![spec, archive]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_zip_with_large_declared_size_fires_1659() {
+        // A large-declared/small-actual entry used to be skipped on
+        // its header claim even when it hides a valid driver call;
+        // the walk now follows the capped read instead.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let driver = b"QSqlDatabase::addDatabase(\"QPSQL\");\n";
+        let zip = zip_lying_entries(&[(
+            "db.cpp",
+            driver as &[u8],
+            prebuilt::MAX_ENTRY_BYTES as u64 + 1,
+        )]);
+        let archive = source_bytes(&dir, "qtsql-1.0.zip", &zip);
+        let results = run_source(vec![spec, archive]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QPSQL"), "line: {}", lines[0]);
+        assert!(
+            lines[0].contains("qt6-sql-postgresql"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qt_walk_zip_charges_actual_bytes_1659() {
+        // Small-declared/large-actual entries used to be charged on
+        // their header claim, so five of them exhausted a 40-byte
+        // budget before the real entry was reached; the walk now
+        // charges what was actually read (nothing: the read fails on
+        // the size limit), so the driver call is still found. The
+        // declared size is 0, so the pin does not depend on the
+        // reader's first-probe size: the read fails before any byte
+        // lands whatever the probe.
+        let driver = b"QSqlDatabase::addDatabase(\"QPSQL\");\n";
+        let lying_data = [b'A'; 1000];
+        let lying_names: Vec<String> = (0..5).map(|i| format!("lying{i}.cpp")).collect();
+        let mut entries: Vec<(&str, &[u8], u64)> = lying_names
+            .iter()
+            .map(|name| (name.as_str(), &lying_data[..], 0))
+            .collect();
+        entries.push(("db.cpp", driver as &[u8], driver.len() as u64));
+        let zip = zip_lying_entries(&entries);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let mut state = QtWalkState {
+            evidence: QtSourceEvidence::default(),
+            budget_left: 40,
+        };
+        qt_walk_zip(&mut archive, 0, &mut state);
+        assert!(
+            state.evidence.drivers.contains("QPSQL"),
+            "drivers: {:?}",
+            state.evidence.drivers
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_with_scriptlet_requires_only_fires_1659() {
+        // `Requires(pre):` / `Requires(post):` are scriptlet deps, not
+        // runtime linkage: they do not satisfy the driver requirement.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\nRequires(pre): qt6-sql-sqlite\nRequires(post): qt6-sql-sqlite\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_with_isa_requires_is_quiet_1659() {
+        // A macro suffix on the `Requires:` value still counts.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\nRequires: qt6-sql-sqlite%{?_isa}\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_with_crlf_continued_requires_is_quiet_1659() {
+        // A CRLF spec line ends `\\\r\n`: the continuation join
+        // must still see the backslash past the `\r`.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\r\nVersion: 1\r\nRequires: qt6-sql-postgresql \\\r\n  qt6-sql-sqlite\r\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_with_requires_only_in_prose_sections_fires_1659() {
+        // A literal `Requires:` line inside `%description` /
+        // `%changelog` is prose, not a dependency: it must not
+        // satisfy the driver requirement.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\n%description\nRequires: qt6-sql-sqlite\n%changelog\nRequires: qt6-sql-sqlite\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_in_test_dir_is_quiet_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+        let src = source_spec(
+            &dir,
+            "tests/db.cpp",
+            "QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_tarball_fires_1659() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let tar = ustar_single("db.cpp", b"QSqlDatabase::addDatabase(\"QPSQL\");\n");
+        let archive = source_bytes(&dir, "qtsql-1.0.tar.gz", &gzip_bytes(&tar));
+        let results = run_source(vec![spec, archive]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QPSQL"), "line: {}", lines[0]);
+        assert!(
+            lines[0].contains("qt6-sql-postgresql"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qt_findings_quiet_on_bare_spec_1659() {
+        // `check_spec` has no sources to grep, so the finding stays
+        // quiet on a bare spec even with no `Requires:` at all.
+        let results = run_mini("Name: foo\nVersion: 1\n");
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
     }
 
     #[test]

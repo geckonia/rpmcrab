@@ -279,6 +279,14 @@ so an explicit `BuildRequires: gcc-c++` alongside it is redundant:
 drop the `gcc-c++` line. A versioned `gcc-c++` pin or a `gccNN-c++`
 compiler is not redundant.
 """
+qtsql-driver-without-requires="""
+The sources call `QSqlDatabase::addDatabase` with a driver but the spec
+has no matching `Requires:`. Linking `Qt6::Sql` does not install a
+database driver: `QSQLITE` needs `Requires: qt6-sql-sqlite`, `QPSQL`
+needs `Requires: qt6-sql-postgresql`, `QMYSQL` needs
+`Requires: qt6-sql-mysql`, and `QODBC` needs `Requires:
+qt6-sql-unixODBC`. Add the matching `Requires:`.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing
