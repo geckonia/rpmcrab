@@ -52,6 +52,11 @@ obsolete-tag="""
 The following tags are obsolete: Copyright and Serial. They must
 be replaced by License and Epoch respectively.
 """
+dead-configure-flag="""
+`--with-largefile` and `--enable-dependency-tracking` are no-ops in
+modern autoconf: largefile support and dependency tracking are on by
+default, so passing them to `%configure` does nothing. Drop them.
+"""
 deprecated-grep="""
 Direct use of grep as egrep or fgrep is deprecated in GNU grep and
 historical in POSIX, use grep -E and grep -F instead.
