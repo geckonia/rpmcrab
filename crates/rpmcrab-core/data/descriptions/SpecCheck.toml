@@ -253,6 +253,17 @@ with a buildroot path after it writes into the installed tree instead
 of testing it. Move the mutation into `%install`, or test against a
 copy under `%{_builddir}`.
 """
+rust-tier1-arches-empty-fallback="""
+`ExclusiveArch: %{rust_tier1_arches}` is meant to be used bare: the
+macro already expands to the tier-1 architecture list, and on a
+target outside that list the package simply does not build. Wrapping
+it in an `%if "x%{?rust_tier1_arches}" == "x"` (or
+`"%{?rust_tier1_arches}" == ""`) guard, a `%{defined
+...}` / `%{undefined ...}` test, a `%ifdef` / `%ifndef` test, or an
+inline `%{!?rust_tier1_arches:...}` default reintroduces a
+hand-maintained fallback that drifts from the tier list. Drop the
+fallback and use the macro bare.
+"""
 shared-dir-glob-in-files="""
 The %files section contains "%{_bindir}/*", "%{_datadir}/*", "%{_docdir}/*",
 "%{_includedir}/*" or "%{_mandir}/*".  These can lead to packagers not noticing

@@ -36,7 +36,7 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Seven findings have no reference counterpart: `translated-description` for
+//! Eight findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
 //! `%sle_version` / `%sles_version` comparisons (#1648),
@@ -46,7 +46,9 @@
 //! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666),
 //! and `parse-time-construct-in-tag` for parse-time constructs in
 //! preamble tag values (#1667), and `buildroot-write-in-check` for
-//! buildroot mutations in `%check` (#1664). Two more are rpmcrab-new (#1646):
+//! buildroot mutations in `%check` (#1664), and
+//! `rust-tier1-arches-empty-fallback` for empty/undefined fallbacks
+//! around `%{rust_tier1_arches}` (#1656). Two more are rpmcrab-new (#1646):
 //! `patch-version-macro`, a `Patch:` file name carrying `%{version}` in any
 //! spelling that expands to the version, and `patch-tag`, the `PATCH-*` tag
 //! above a `Patch:` line missing, not naming the file, or citing no reference
@@ -382,6 +384,28 @@ fn sed_in_place_re() -> &'static Regex {
         Regex::new(r"(?:^|\s)(?:--in-place(?:=\S*)?|-[A-Za-z]*i[^\s]*)(?:\s|$)")
             .expect("static regex")
     })
+}
+
+static RUST_TIER1_EMPTY_TEST_RE: OnceLock<Regex> = OnceLock::new();
+/// An `%if` / `%elif` emptiness/definedness test on
+/// `%{rust_tier1_arches}` (#1656): the quoted-`x` `==` / `!=` form, the
+/// quoted `== ""` / `!= ""` form, a `%{defined ...}` /
+/// `%{undefined ...}` test, or a direct `%ifdef` / `%ifndef` test.
+/// Anything before the test must not cross a `#` comment start.
+fn rust_tier1_empty_test_re() -> &'static Regex {
+    RUST_TIER1_EMPTY_TEST_RE.get_or_init(|| {
+        Regex::new(r#"^\s*(?:%(?:ifdef|ifndef)\s+rust_tier1_arches\b|%(?:if|elif)\b[^#]*?(?:%\{(?:defined|undefined)\s+rust_tier1_arches\}|["']x%\{?\??rust_tier1_arches\}?["']\s*(?:==|!=)\s*["']x["']|["']%\{?\??rust_tier1_arches\}?["']\s*(?:==|!=)\s*["']["']))"#)
+            .expect("static regex")
+    })
+}
+
+static RUST_TIER1_INLINE_FALLBACK_RE: OnceLock<Regex> = OnceLock::new();
+/// An inline `%{!?rust_tier1_arches:...}` fallback (#1656): expands to
+/// the default when the macro is undefined. The `%` must not be part
+/// of a `%%` escape.
+fn rust_tier1_inline_fallback_re() -> &'static Regex {
+    RUST_TIER1_INLINE_FALLBACK_RE
+        .get_or_init(|| Regex::new(r"(?:^|[^%])%\{!\?rust_tier1_arches:").expect("static regex"))
 }
 fn depscript_override_re() -> &'static Regex {
     DEPSCRIPT_OVERRIDE_RE.get_or_init(|| {
@@ -2658,6 +2682,8 @@ pub struct SpecCheck {
     parse_time_include_re: Regex,
     buildroot_write_re: Regex,
     sed_in_place_re: Regex,
+    rust_tier1_empty_test_re: Regex,
+    rust_tier1_inline_fallback_re: Regex,
     /// Required: spec parsing shells out to `rpm`.
     rpm: Tool,
     depscript_override_re: Regex,
@@ -2821,6 +2847,8 @@ impl SpecCheck {
             parse_time_include_re: parse_time_include_re().clone(),
             buildroot_write_re: buildroot_write_re().clone(),
             sed_in_place_re: sed_in_place_re().clone(),
+            rust_tier1_empty_test_re: rust_tier1_empty_test_re().clone(),
+            rust_tier1_inline_fallback_re: rust_tier1_inline_fallback_re().clone(),
             depscript_override_re: depscript_override_re().clone(),
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
@@ -3545,6 +3573,7 @@ impl SpecCheck {
         self.note_body_line(pkg, line);
         self.checkline_buildroot_usage(pkg, out, line);
         self.checkline_buildroot_write_in_check(pkg, out, line);
+        self.checkline_rust_tier1_arches_empty_fallback(pkg, out, line);
         self.checkline_make_check(pkg, out, line);
         self.checkline_dead_configure_flag(pkg, out, line);
         self.checkline_setup(pkg, out, line);
@@ -3726,6 +3755,45 @@ impl SpecCheck {
             "buildroot-write-in-check",
             &[detail],
         );
+    }
+
+    /// An empty/undefined fallback around `%{rust_tier1_arches}` (#1656):
+    /// `ExclusiveArch: %{rust_tier1_arches}` is meant to be used bare --
+    /// wrapping it in an `%if "x%{?rust_tier1_arches}" == "x"` guard (or
+    /// a `"%{?rust_tier1_arches}" == ""` one), a `%{defined ...}` /
+    /// `%{undefined ...}` test, a `%ifdef` / `%ifndef` test, or an
+    /// inline `%{!?rust_tier1_arches:...}` default defeats that. A bare
+    /// `%{?rust_tier1_arches:...}` guarded use with no fallback stays
+    /// quiet, as does a value comparison against the macro.
+    fn checkline_rust_tier1_arches_empty_fallback(
+        &self,
+        pkg: &SpecPkg,
+        out: &mut Filter,
+        line: &str,
+    ) {
+        // A commented-out line and a changelog entry are not a guard or
+        // a fallback: changelog text is literal.
+        if line.trim_start().starts_with('#') || self.current_section == "changelog" {
+            return;
+        }
+        if self
+            .rust_tier1_empty_test_re
+            .is_match(line)
+            .unwrap_or(false)
+            || self
+                .rust_tier1_inline_fallback_re
+                .is_match(line)
+                .unwrap_or(false)
+        {
+            let detail = without_newline(line).trim();
+            self.info(
+                out,
+                pkg,
+                Level::Warning,
+                "rust-tier1-arches-empty-fallback",
+                &[detail],
+            );
+        }
     }
 
     fn checkline_make_check(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -10734,6 +10802,75 @@ exit 1"#,
         let flat = text.replace('\n', " ");
         assert!(
             flat.contains("must never mutate") && flat.contains("%check"),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn rust_tier1_arches_empty_fallback_fires_1656() {
+        for spec in [
+            "Name: foo\n%if \"x%{?rust_tier1_arches}\" == \"x\"\nExclusiveArch: x86_64\n%endif\n",
+            "Name: foo\n%if \"x%{?rust_tier1_arches}\" != \"x\"\nExclusiveArch: %{rust_tier1_arches}\n%endif\n",
+            "Name: foo\n%if %{defined rust_tier1_arches}\nExclusiveArch: %{rust_tier1_arches}\n%endif\n",
+            "Name: foo\n%if %{undefined rust_tier1_arches}\nExclusiveArch: x86_64\n%endif\n",
+            "Name: foo\n%ifdef rust_tier1_arches\nExclusiveArch: %{rust_tier1_arches}\n%endif\n",
+            "Name: foo\n%ifndef rust_tier1_arches\nExclusiveArch: x86_64\n%endif\n",
+            "Name: foo\n%if 0%{?suse_version}\nBuildRequires: a\n%elif \"x%{?rust_tier1_arches}\" == \"x\"\nExclusiveArch: x86_64\n%endif\n",
+            "Name: foo\n%if \"%{rust_tier1_arches}\" == \"\"\nExclusiveArch: x86_64\n%endif\n",
+            "Name: foo\n%if \"%{?rust_tier1_arches}\" != \"\"\nExclusiveArch: %{rust_tier1_arches}\n%endif\n",
+            "Name: foo\nExclusiveArch: %{!?rust_tier1_arches:x86_64}\n",
+            "Name: foo\nExclusiveArch: %{!?rust_tier1_arches:%{ix86} x86_64}\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "rust-tier1-arches-empty-fallback");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: rust-tier1-arches-empty-fallback"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail is the offending line.
+        let results = run_mini("Name: foo\nExclusiveArch: %{!?rust_tier1_arches:x86_64}\n");
+        let found = lines_for(&results, "rust-tier1-arches-empty-fallback");
+        assert!(
+            found[0].contains("%{!?rust_tier1_arches:x86_64}"),
+            "line: {}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn rust_tier1_arches_empty_fallback_quiet_cases_1656() {
+        // The bare use, the guarded use with no fallback, a commented-out
+        // guard, a changelog mention, a value comparison, and an escaped
+        // fallback all stay quiet.
+        for spec in [
+            "Name: foo\nExclusiveArch: %{rust_tier1_arches}\n",
+            "Name: foo\nExclusiveArch: %{?rust_tier1_arches:%{rust_tier1_arches}}\n",
+            "Name: foo\n# %if \"x%{?rust_tier1_arches}\" == \"x\"\n",
+            "Name: foo\n%changelog\n* Mon Dec 1 2026 - %{!?rust_tier1_arches:x}\n",
+            "Name: foo\n%if %{rust_tier1_arches} == \"x86_64\"\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if \"%{rust_tier1_arches}\" == \"x86_64\"\nBuildRequires: bar\n%endif\n",
+            "Name: foo\nExclusiveArch: %%{!?rust_tier1_arches:x86_64}\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "rust-tier1-arches-empty-fallback"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_tier1_arches_empty_fallback_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("rust-tier1-arches-empty-fallback", &config);
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("bare") && flat.contains("rust_tier1_arches"),
             "description: {text:?}"
         );
     }

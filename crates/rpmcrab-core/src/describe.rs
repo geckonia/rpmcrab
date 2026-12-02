@@ -451,7 +451,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "cb035a36e65fd4e1fbd267d76d82192da8342b63d86f43fac2ce341772d8e74e",
+                "ef59a6ae7f780d15e8e822d3bf37937106e2b1673dc75ae05806ca502a747d7e",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -569,6 +569,7 @@ mod tests {
             "suse-version-gt-guard",
             "parse-time-construct-in-tag",
             "buildroot-write-in-check",
+            "rust-tier1-arches-empty-fallback",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

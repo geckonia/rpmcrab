@@ -358,6 +358,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "python-setup-test"),
     ("SpecCheck", "python-sitelib-glob-in-files"),
     ("SpecCheck", "rpm-buildroot-usage"),
+    ("SpecCheck", "rust-tier1-arches-empty-fallback"),
     ("SpecCheck", "setup-not-in-prep"),
     ("SpecCheck", "shared-dir-glob-in-files"),
     ("SpecCheck", "sle-version-check"),
