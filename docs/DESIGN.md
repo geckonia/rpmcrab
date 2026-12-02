@@ -157,7 +157,9 @@ case or an explicit ledger entry):
 - `SpecCheck`: new `E: obsolete-suse-version-check` / `E:
   invalid-suse-version-check` from `%suse_version` comparisons, and new
   `W: sle-version-check` from `%sle_version` / `%sles_version` comparisons,
-  and new `W: dead-configure-flag` from known-dead `%configure` flags.
+  and new `W: dead-configure-flag` from known-dead `%configure` flags,
+  and new `W: obsolete-scriptlet-macro` from obsolete desktop/mime/icon-cache
+  scriptlet macros.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both

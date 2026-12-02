@@ -36,12 +36,14 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Three findings have no reference counterpart: `translated-description` for
+//! Four findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons (#1648), and
-//! `dead-configure-flag` for known-dead `%configure` flags (#1654). Two more
-//! are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name carrying
+//! `%sle_version` / `%sles_version` comparisons (#1648),
+//! `dead-configure-flag` for known-dead `%configure` flags (#1654), and
+//! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
+//! scriptlet macros (#1663). Two more are rpmcrab-new (#1646):
+//! `patch-version-macro`, a `Patch:` file name carrying
 //! `%{version}` in any spelling that expands to the version, and
 //! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not
 //! naming the file, or citing no reference for an UPSTREAM tag. Both
@@ -310,6 +312,19 @@ fn tmpfiles_macro_re() -> &'static Regex {
             r"%tmpfiles_create_package\b|%tmpfiles_create\b|%\{tmpfiles_create_package\}|%\{tmpfiles_create\}",
         )
         .expect("static regex")
+    })
+}
+
+static OBSOLETE_SCRIPTLET_MACRO_RE: OnceLock<Regex> = OnceLock::new();
+/// An obsolete desktop/mime/icon-cache scriptlet macro
+/// (`%desktop_database_post`, `%mime_database_post`,
+/// `%icon_theme_cache_post`, and the `%postun` forms) as a word in a
+/// shell line (#1663): not after a `#` comment start, and not a `%%`
+/// escape. The braced `%{...}` spellings match too.
+fn obsolete_scriptlet_macro_re() -> &'static Regex {
+    OBSOLETE_SCRIPTLET_MACRO_RE.get_or_init(|| {
+        Regex::new(r"^[^#]*?(?:^|[\s;&|!()])(%(?:desktop_database|mime_database|icon_theme_cache)_post(?:un)?|%\{(?:desktop_database|mime_database|icon_theme_cache)_post(?:un)?\})(?![A-Za-z0-9_])")
+            .expect("static regex")
     })
 }
 
@@ -2583,6 +2598,7 @@ pub struct SpecCheck {
     section_res: Vec<(String, Regex)>,
     deprecated_grep_re: Regex,
     tmpfiles_macro_re: Regex,
+    obsolete_scriptlet_macro_re: Regex,
     /// Required: spec parsing shells out to `rpm`.
     rpm: Tool,
     depscript_override_re: Regex,
@@ -2740,6 +2756,7 @@ impl SpecCheck {
             section_res: section_res(),
             deprecated_grep_re: deprecated_grep_re().clone(),
             tmpfiles_macro_re: tmpfiles_macro_re().clone(),
+            obsolete_scriptlet_macro_re: obsolete_scriptlet_macro_re().clone(),
             depscript_override_re: depscript_override_re().clone(),
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
@@ -3474,6 +3491,7 @@ impl SpecCheck {
         self.checkline_files(pkg, out, line);
         self.checkline_deprecated_grep(pkg, out, line);
         self.checkline_obsolete_tmpfiles_macro(pkg, out, line);
+        self.checkline_obsolete_scriptlet_macro(pkg, out, line);
         self.checkline_macros_in_comments(pkg, out, line);
         self.checkline_python_setup_test(pkg, out, line);
         self.checkline_python_setup_install(pkg, out, line);
@@ -4601,6 +4619,29 @@ impl SpecCheck {
         };
         let name = m.get(0).map(|m| m.as_str()).unwrap_or("");
         self.info(out, pkg, Level::Info, "obsolete-tmpfiles-macro", &[name]);
+    }
+
+    /// An obsolete desktop/mime/icon-cache scriptlet macro (#1663):
+    /// `%desktop_database_post`, `%mime_database_post` and
+    /// `%icon_theme_cache_post` (and the `%postun` forms) are no-ops
+    /// now -- the desktop and mime databases and the icon theme cache
+    /// are rebuilt by file triggers at install time -- so a spec
+    /// should not call them. Fires in scriptlet sections only.
+    fn checkline_obsolete_scriptlet_macro(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if !RPM_SCRIPTLETS.contains(&self.current_section.as_str()) {
+            return;
+        }
+        let Ok(Some(caps)) = self.obsolete_scriptlet_macro_re.captures(line) else {
+            return;
+        };
+        let name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        self.info(
+            out,
+            pkg,
+            Level::Warning,
+            "obsolete-scriptlet-macro",
+            &[name],
+        );
     }
 
     fn checkline_macros_in_comments(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -10233,6 +10274,71 @@ exit 1"#,
         let text = out.get_description("obsolete-tmpfiles-macro", &config);
         assert!(
             text.contains("no-ops") && text.contains("file triggers"),
+            "description: {text:?}"
+        );
+    }
+
+    #[test]
+    fn obsolete_scriptlet_macro_fires_1663() {
+        for spec in [
+            "Name: foo\n%post\n%desktop_database_post\n",
+            "Name: foo\n%post\n%mime_database_post\n",
+            "Name: foo\n%post\n%icon_theme_cache_post\n",
+            "Name: foo\n%postun\n%desktop_database_postun\n",
+            "Name: foo\n%postun\n%mime_database_postun\n",
+            "Name: foo\n%postun\n%icon_theme_cache_postun\n",
+            "Name: foo\n%post\n%{desktop_database_post}\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "obsolete-scriptlet-macro");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+            assert!(
+                found[0].contains("W: obsolete-scriptlet-macro"),
+                "line: {}",
+                found[0]
+            );
+        }
+        // The detail names the macro.
+        let results = run_mini("Name: foo\n%post\n%icon_theme_cache_post\n");
+        let found = lines_for(&results, "obsolete-scriptlet-macro");
+        assert!(
+            found[0].contains("%icon_theme_cache_post"),
+            "line: {}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn obsolete_scriptlet_macro_quiet_cases_1663() {
+        // A live macro, an escaped macro, a commented-out line, a
+        // mention in prose, and a call outside any scriptlet all stay
+        // quiet.
+        for spec in [
+            "Name: foo\n%post\n%glib2_gsettings_schema_post\n",
+            "Name: foo\n%post\n%%desktop_database_post\n",
+            "Name: foo\n%post\n# %desktop_database_post\n",
+            "Name: foo\n%description\nUses %desktop_database_post.\n",
+            "Name: foo\n%build\n%desktop_database_post\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "obsolete-scriptlet-macro"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn obsolete_scriptlet_macro_has_description() {
+        let config = config_mini();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        SpecCheck::register_error_details(&config, &mut out);
+        let text = out.get_description("obsolete-scriptlet-macro", &config);
+        // The staged TOML text keeps its line breaks; normalize them
+        // before matching phrases.
+        let flat = text.replace('\n', " ");
+        assert!(
+            flat.contains("no-ops") && flat.contains("file triggers"),
             "description: {text:?}"
         );
     }
