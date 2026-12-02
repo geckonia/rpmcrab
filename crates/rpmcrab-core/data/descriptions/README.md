@@ -94,8 +94,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   (#1663), `suse-version-gt-guard` (#1666), `parse-time-construct-in-tag`
   (#1667), `buildroot-write-in-check` (#1664),
   `rust-tier1-arches-empty-fallback` (#1656),
-  `redundant-gcc-cxx-with-kf6-extra-cmake-modules` (#1658), and `manual-strip-in-install` (#1650), and
-  `no-%check-section-with-tests` (scan-2 C7). The reference has no such
+  `redundant-gcc-cxx-with-kf6-extra-cmake-modules` (#1658), `manual-strip-in-install` (#1650),
+  `no-%check-section-with-tests` (scan-2 C7) and `qtsql-driver-without-requires` (#1659). The reference has no such
   findings, so `--explain` would print `Unknown message` for them;
   minus the eleven entries dropped with their deliberately-removed findings
   (`no-buildroot-tag`, `hardcoded-path-in-buildroot-tag`,

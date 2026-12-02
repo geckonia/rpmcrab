@@ -887,7 +887,7 @@ fn has_url_scheme(s: &str) -> bool {
 /// declared over the cap over small actual content is visited for bidi
 /// only, since the old bidi walk saw through the lie and the old
 /// prebuilt walk did not.
-mod prebuilt {
+pub(crate) mod prebuilt {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::io::{self, Read, Seek, SeekFrom};
@@ -899,7 +899,7 @@ mod prebuilt {
     pub const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
     /// Cap on one archive entry's bytes: a member up to this size is
     /// buffered; a larger one is read through (see the module doc).
-    const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+    pub(crate) const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
     /// Nesting limit for archives inside archives: the top-level archive
     /// is depth 0, and an archive nested inside a depth-3 archive is the
     /// deepest one opened, so five levels are walked in all.
@@ -1760,7 +1760,7 @@ mod prebuilt {
     /// Concatenated members decode as one stream (issue #1416):
     /// the flags carry LZMA_CONCATENATED, so a second stream after
     /// the first is decoded, not dropped.
-    fn decode<'a, R: Read + 'a>(kind: DecoderKind, r: R) -> Option<Box<dyn Read + 'a>> {
+    pub(crate) fn decode<'a, R: Read + 'a>(kind: DecoderKind, r: R) -> Option<Box<dyn Read + 'a>> {
         match kind {
             DecoderKind::Gzip => Some(Box::new(flate2::read::GzDecoder::new(r))),
             DecoderKind::Xz => {
@@ -1849,7 +1849,7 @@ mod prebuilt {
     /// A ustar header is recognized by its magic alone: the prebuilt
     /// check never validates checksums, and V7 tarballs have no magic
     /// at all, so they are never recognized here.
-    fn is_tar(data: &[u8]) -> bool {
+    pub(crate) fn is_tar(data: &[u8]) -> bool {
         data.len() >= 512 && &data[257..262] == b"ustar"
     }
 
@@ -1900,9 +1900,9 @@ mod prebuilt {
 
     /// One regular member of a tar stream: its raw name (as written,
     /// long-name or ustar prefix included) and its declared size.
-    struct TarEntry {
-        name: String,
-        size: u64,
+    pub(crate) struct TarEntry {
+        pub(crate) name: String,
+        pub(crate) size: u64,
     }
 
     /// A minimal streaming ustar reader. It yields regular members
@@ -1962,7 +1962,7 @@ mod prebuilt {
             true
         }
 
-        fn next_regular(&mut self) -> Option<TarEntry> {
+        pub(crate) fn next_regular(&mut self) -> Option<TarEntry> {
             if self.pending_padding > 0 {
                 let pad = self.pending_padding;
                 self.pending_padding = 0;
@@ -2078,7 +2078,7 @@ mod prebuilt {
         /// size against the entry cap first). `None` on a short read
         /// or a read error: the caller checks the budget flag to tell
         /// a budget stop from a truncated stream.
-        fn read_member(&mut self, size: u64) -> Option<Vec<u8>> {
+        pub(crate) fn read_member(&mut self, size: u64) -> Option<Vec<u8>> {
             // Lazy growth like read_up_to: the loop below is bounded
             // by `size`, which the caller already checked against the
             // entry cap, so the buffer never exceeds it (issue #1416).
@@ -2102,7 +2102,7 @@ mod prebuilt {
         /// Read a member through without buffering it, keeping only
         /// its first head bytes. Returns the head plus whether the
         /// whole declared size was consumed.
-        fn read_through(&mut self, size: u64) -> (Vec<u8>, bool) {
+        pub(crate) fn read_through(&mut self, size: u64) -> (Vec<u8>, bool) {
             let mut head = Vec::new();
             let mut chunk = [0u8; 65536];
             let mut left = size;

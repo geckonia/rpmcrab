@@ -328,6 +328,7 @@ python-setup-test = W
 python-sitelib-glob-in-files = W
 python-sphinx-doctrees-leftover = W
 python-unflavoured-require = W
+qtsql-driver-without-requires = W
 read-error = W
 readelf-failed = E
 redundant-gcc-cxx-with-kf6-extra-cmake-modules = W
