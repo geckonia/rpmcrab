@@ -510,3 +510,11 @@ than the 8 header bytes. Such a file cannot load. Ship the real class
 file, or drop it. Only the header is judged here: the major version
 is not floored, since no openSUSE policy floor exists for it.
 """
+
+static-library-in-main-or-devel-package="""
+A static archive (.a) is shipped outside a -devel-static
+subpackage. Static archives belong in a dedicated -devel-static
+subpackage (or should be deleted when nothing links against them):
+the main package is for runtime files and the -devel package for
+headers and the linker symlink, not for archives.
+"""

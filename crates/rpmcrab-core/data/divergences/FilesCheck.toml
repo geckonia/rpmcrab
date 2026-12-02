@@ -1136,3 +1136,10 @@ check = "hidden-file-or-dir"
 kind = "behaviour"
 reason = "Fix-and-diverge: the /.dwz directory entry is exempt alongside /.build-id. find-debuginfo --run-dwz writes the partial DWARF index to /usr/lib/debug/.dwz/<package>, so the .dwz directory entry is a deliberate toolchain artifact, not a hidden payload dir (plusky/rpmcrab#1477, filed on the ucpp debuginfo package's /usr/lib/debug/.dwz finding). The credit is name-exact and location-free exactly like the /.build-id one; an extended suffix keeps firing. Files beneath .dwz need no credit: the check tests only the final path component, so their non-hidden final components are already silent — a hidden file beneath .dwz still fires. Pinned by hidden_file_or_dir_dwz in files.rs."
 since = "0.4.2"
+
+[[divergence]]
+case = "global"
+check = "static-library-in-main-or-devel-package"
+kind = "behaviour"
+reason = "Fix-and-diverge (issue #1651): a new `static-library-in-main-or-devel-package` warning fires on a static archive (`.a`) shipped in a main or `-devel` package: a static archive belongs in a dedicated `-devel-static` subpackage (or deleted when nothing links against it) — the reference's `devel-file-in-non-devel-package` would only move it into `-devel`, which is still the wrong home. A package whose name ends in `-static` stays quiet, as does a MinGW cross package's payload under its target sys-root. The replacement is exact: the port's `devel-file-in-non-devel-package` no longer fires on `.a` files at all, so where the pinned 2.10.0 reference prints `W: devel-file-in-non-devel-package` for a static archive in a non-devel package, the port prints `W: static-library-in-main-or-devel-package` instead; in a `-devel` package the reference stays silent and the port fires. Pinned by static_archive_in_main_or_devel_package_fires in files.rs."
+since = "0.4.5"
