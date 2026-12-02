@@ -319,6 +319,7 @@ python-leftover-require = W
 python-missing-require = W
 python-module-def = W
 python-pyc-multiple-versions = W
+python-pytest-without-pytest-arch = W
 python-require-floor-below-metadata = W
 python-require-unversioned-despite-metadata-floor = W
 python-require-upper-bound-contradicts-metadata = I

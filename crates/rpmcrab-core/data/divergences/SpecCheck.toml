@@ -492,3 +492,10 @@ check = "update-desktop-files-in-requires-post"
 kind = "behaviour"
 reason = "A new `update-desktop-files-in-requires-post` warning fires on `update-desktop-files` in `Requires(post)`: the tool belongs in `%post`, not in a post dependency. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "python-pytest-without-pytest-arch"
+kind = "behaviour"
+reason = "A new `python-pytest-without-pytest-arch` warning fires when an archful Python package runs plain `%pytest` in `%check` instead of `%pytest_arch`; noarch packages correctly use `%pytest`, and a `%check` section that already uses `%pytest_arch` stays quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"

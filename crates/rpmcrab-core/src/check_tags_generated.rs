@@ -361,6 +361,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("SpecCheck", "patch-version-macro"),
     ("SpecCheck", "prereq-use"),
     ("SpecCheck", "python-module-def"),
+    ("SpecCheck", "python-pytest-without-pytest-arch"),
     ("SpecCheck", "python-setup-install"),
     ("SpecCheck", "python-setup-test"),
     ("SpecCheck", "python-sitelib-glob-in-files"),

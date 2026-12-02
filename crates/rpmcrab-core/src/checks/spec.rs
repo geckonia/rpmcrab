@@ -36,11 +36,13 @@
 //! port-only audit flag over `%sle_version` / `%sles_version`
 //! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
 //!
-//! Ten findings have no reference counterpart: `translated-description` for
+//! Eleven findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons (#1648), and `update-desktop-files-in-requires-post` for `update-desktop-files` in
-//! `Requires(post)` (#1662),
+//! `%sle_version` / `%sles_version` comparisons (#1648), `update-desktop-files-in-requires-post` for `update-desktop-files` in
+//! `Requires(post)` (#1662), `python-pytest-without-pytest-arch` for
+//! a plain `%pytest` in the `%check` section of an archful Python
+//! package (#1657),
 //! `dead-configure-flag` for known-dead `%configure` flags (#1654),
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
 //! scriptlet macros (#1663), `suse-version-gt-guard` for bare `>`
@@ -619,6 +621,27 @@ fn pkgname_re() -> &'static Regex {
 static PYTHON_SETUP_TEST_RE: OnceLock<Regex> = OnceLock::new();
 fn python_setup_test_re() -> &'static Regex {
     PYTHON_SETUP_TEST_RE.get_or_init(|| Regex::new(r"^[^#]*(setup.py test)").expect("static regex"))
+}
+
+static PYTEST_PLAIN_RE: OnceLock<Regex> = OnceLock::new();
+/// A plain `%pytest` (or `%{pytest}`) invocation at command position
+/// in a shell line: not `%pytest_arch`, not a `%%` escape, and nothing
+/// after a `#` comment start.
+fn pytest_plain_re() -> &'static Regex {
+    PYTEST_PLAIN_RE.get_or_init(|| {
+        Regex::new(r"^[^#]*?(?:^|[\s;&|!()`])(?:%pytest|%\{pytest\})(?![A-Za-z0-9_])")
+            .expect("static regex")
+    })
+}
+
+static PYTEST_ARCH_RE: OnceLock<Regex> = OnceLock::new();
+/// A `%pytest_arch` (or `%{pytest_arch}`) invocation, same shape as
+/// the plain form.
+fn pytest_arch_re() -> &'static Regex {
+    PYTEST_ARCH_RE.get_or_init(|| {
+        Regex::new(r"^[^#]*?(?:^|[\s;&|!()`])(?:%pytest_arch|%\{pytest_arch\})(?![A-Za-z0-9_])")
+            .expect("static regex")
+    })
 }
 
 static PYTHON_SETUP_INSTALL_RE: OnceLock<Regex> = OnceLock::new();
@@ -1865,22 +1888,157 @@ struct CondFrame {
     segment: u32,
 }
 
+/// A conditional construct's full segment domain, recorded by the
+/// raw-line walk (`checkline_cond_stack`) for `cond_contexts_cover`:
+/// the highest `%elif` segment seen (`segment` 0 is the `%if` branch
+/// and increments per `%elif`, so segments `0..=max_segment` all
+/// exist), and whether an `%else` branch exists. Keyed by the
+/// condition text, the same identity `CondFrame` uses -- two blocks
+/// written with the same condition merge their domains, the same
+/// approximation as `cond_contexts_compatible`.
+#[derive(Clone, Copy, Debug)]
+struct CondDomain {
+    max_segment: u32,
+    has_else: bool,
+}
+
 /// Whether two conditional contexts can hold in the same build. The
-/// only provable exclusion is a level where both sides share a
-/// condition (the same directive instance, or the same condition
-/// text) but sit in different branches of it: branches of one
-/// condition are mutually exclusive. A level where the sides sit
-/// under different conditions proves nothing by itself -- a deeper
-/// level may still share a condition in different branches -- so
-/// every level is examined; only running out of levels without
-/// finding a shared-condition exclusion means compatible.
+/// only provable exclusion is a shared condition (the same directive
+/// instance, or the same condition text) pinned to different
+/// branches: branches of one condition are mutually exclusive.
+/// Frames are compared across all levels, not just zipped positions
+/// -- a condition nested deeper on one side still excludes the other
+/// side's branch of it, since the two contexts can never hold in the
+/// same build. Only finding no shared condition in different
+/// branches means compatible.
 fn cond_contexts_compatible(a: &[CondFrame], b: &[CondFrame]) -> bool {
-    for (fa, fb) in a.iter().zip(b.iter()) {
-        if (fa.construct == fb.construct || fa.text == fb.text) && fa.segment != fb.segment {
-            return false;
+    for fa in a {
+        for fb in b {
+            if (fa.construct == fb.construct || fa.text == fb.text) && fa.segment != fb.segment {
+                return false;
+            }
         }
     }
     true
+}
+
+/// Whether the `BuildArch: noarch` declarations jointly cover an
+/// invocation context: every build in which the invocation runs is a
+/// noarch build. One declaration covers on its own only where each of
+/// its conditions is pinned the same way by the invocation; jointly,
+/// the declarations must leave no build satisfying the invocation but
+/// none of them -- a declaration under one condition does not cover an
+/// unconditional invocation, or one under another condition. A
+/// condition's domain is its full segment list from the walk's
+/// per-condition table (`domains`): segment 0 (the `%if` branch)
+/// through the highest `%elif` segment, plus the `%else` branch
+/// (segment `u32::MAX`) where one exists, plus "not taken" unless an
+/// `%else` exists -- with an else branch some branch always runs,
+/// without one the block may simply not run. A branch holding neither
+/// a declaration nor an invocation is still modelled: its segment is
+/// in the domain even though no frame mentions it, so declarations
+/// under two branches of a three-branch condition do not cover an
+/// invocation running in the third. Conditions absent from the table
+/// (none in practice -- every frame comes from the walk) fall back to
+/// the segments mentioned for them.
+fn cond_contexts_cover(
+    invocation: &[CondFrame],
+    decls: &[Vec<CondFrame>],
+    domains: &BTreeMap<String, CondDomain>,
+) -> bool {
+    // Normalise a context to (condition text, segment) pairs; `None`
+    // where one condition is pinned to two segments at once -- such
+    // a context can never hold.
+    fn normalise(ctx: &[CondFrame]) -> Option<Vec<(String, u32)>> {
+        let mut out: Vec<(String, u32)> = Vec::new();
+        for f in ctx {
+            match out.iter().find(|(t, _)| t == &f.text) {
+                Some((_, seg)) if *seg != f.segment => return None,
+                Some(_) => {}
+                None => out.push((f.text.clone(), f.segment)),
+            }
+        }
+        Some(out)
+    }
+    let Some(inv) = normalise(invocation) else {
+        // The invocation can never run.
+        return true;
+    };
+    let decls: Vec<Vec<(String, u32)>> = decls.iter().filter_map(|d| normalise(d)).collect();
+    // Fast path: one declaration whose conditions the invocation
+    // already pins the same way (an unconditional declaration has no
+    // conditions at all).
+    if decls.iter().any(|d| {
+        d.iter()
+            .all(|(t, s)| inv.iter().any(|(it, is)| it == t && is == s))
+    }) {
+        return true;
+    }
+    // Distinct conditions across the invocation and the declarations,
+    // with their full segment domains: the table's segment list
+    // where the walk recorded one, else the mentioned segments.
+    let mut conditions: Vec<(String, Vec<u32>, bool)> = Vec::new();
+    for (t, s) in inv.iter().chain(decls.iter().flatten()) {
+        match conditions.iter_mut().find(|(ct, _, _)| ct == t) {
+            Some((_, segs, has_else)) => {
+                if !segs.contains(s) {
+                    segs.push(*s);
+                }
+                if *s == u32::MAX {
+                    *has_else = true;
+                }
+            }
+            None => {
+                let (segs, has_else) = match domains.get(t) {
+                    Some(domain) => {
+                        let mut segs: Vec<u32> = (0..=domain.max_segment).collect();
+                        if domain.has_else {
+                            segs.push(u32::MAX);
+                        }
+                        (segs, domain.has_else)
+                    }
+                    None => (vec![*s], *s == u32::MAX),
+                };
+                conditions.push((t.clone(), segs, has_else));
+            }
+        }
+    }
+    // Enumerate the builds satisfying the invocation; each must
+    // satisfy some declaration.
+    fn search(
+        conditions: &[(String, Vec<u32>, bool)],
+        idx: usize,
+        assignment: &mut Vec<(String, Option<u32>)>,
+        inv: &[(String, u32)],
+        decls: &[Vec<(String, u32)>],
+    ) -> bool {
+        if idx == conditions.len() {
+            let holds = |ctx: &[(String, u32)]| {
+                ctx.iter()
+                    .all(|(t, s)| assignment.iter().any(|(at, av)| at == t && av == &Some(*s)))
+            };
+            if !holds(inv) {
+                return true;
+            }
+            return decls.iter().any(|d| holds(d));
+        }
+        let (text, segs, has_else) = &conditions[idx];
+        let mut values: Vec<Option<u32>> = segs.iter().map(|s| Some(*s)).collect();
+        if !has_else {
+            values.push(None);
+        }
+        for v in values {
+            assignment.push((text.clone(), v));
+            let ok = search(conditions, idx + 1, assignment, inv, decls);
+            assignment.pop();
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+    let mut assignment = Vec::new();
+    search(&conditions, 0, &mut assignment, &inv, &decls)
 }
 
 // `patch-version-macro` / `patch-tag` (#1646): the `PATCH-*` tag and
@@ -2841,6 +2999,8 @@ pub struct SpecCheck {
     filelist_re: Regex,
     pkgname_re: Regex,
     python_setup_test_re: Regex,
+    pytest_plain_re: Regex,
+    pytest_arch_re: Regex,
     python_setup_install_re: Regex,
     python_module_def_re: Regex,
     python_sitelib_glob_re: Regex,
@@ -2880,6 +3040,10 @@ pub struct SpecCheck {
     /// enclosing `%if`-family directive, outermost first. Maintained
     /// by `checkline_cond_stack` ahead of the other per-line scans.
     cond_stack: Vec<CondFrame>,
+    /// Per-condition segment domains for `cond_contexts_cover`,
+    /// recorded by `checkline_cond_stack` alongside the frames;
+    /// reset per spec.
+    cond_domains: BTreeMap<String, CondDomain>,
     /// Id source for `CondFrame::construct`; reset per spec.
     cond_next_construct: u64,
     spec_only: bool,
@@ -2916,6 +3080,15 @@ pub struct SpecCheck {
     /// #1650: the here-document delimiter the manual-strip scan is
     /// inside, if any: a heredoc body is content, not a command.
     strip_heredoc: Option<String>,
+    /// #1657: every plain `%pytest` invocation seen in `%check`
+    /// (line number, line text, conditional context at the line),
+    /// and every `%pytest_arch` invocation's conditional context.
+    /// Flushed at the end of the run (`flush_python_pytest_arch`):
+    /// a plain invocation stays quiet only where the `%pytest_arch`
+    /// invocations jointly cover it: every build running the plain
+    /// invocation also runs an arch variant.
+    pytest_plain: Vec<(u32, String, Vec<CondFrame>)>,
+    pytest_arch: Vec<Vec<CondFrame>>,
     // Silent-constructs scan (#1020) state.
     sc_defines: Vec<(String, String)>,
     sc_main_name: Option<String>,
@@ -3023,6 +3196,8 @@ impl SpecCheck {
             filelist_re: filelist_re().clone(),
             pkgname_re: pkgname_re().clone(),
             python_setup_test_re: python_setup_test_re().clone(),
+            pytest_plain_re: pytest_plain_re().clone(),
+            pytest_arch_re: pytest_arch_re().clone(),
             python_setup_install_re: python_setup_install_re().clone(),
             python_module_def_re: python_module_def_re().clone(),
             python_sitelib_glob_re: python_sitelib_glob_re().clone(),
@@ -3050,6 +3225,7 @@ impl SpecCheck {
             gcc_cxx_brs: Vec::new(),
             kf6_ecm_brs: Vec::new(),
             cond_stack: Vec::new(),
+            cond_domains: BTreeMap::new(),
             cond_next_construct: 0,
             spec_only: false,
             license_sections: Vec::new(),
@@ -3071,6 +3247,8 @@ impl SpecCheck {
             install_post_nil: false,
             strip_if_depth: 0,
             strip_heredoc: None,
+            pytest_plain: Vec::new(),
+            pytest_arch: Vec::new(),
             sc_defines: Vec::new(),
             sc_main_name: None,
             sc_version: None,
@@ -3266,6 +3444,7 @@ impl Check for SpecCheck {
         pkg.current_linenum.set(None);
         self.flush_license_marking(pkg, out);
         self.flush_check_soundness(pkg, out);
+        self.flush_python_pytest_arch(pkg, out);
         self.flush_silent_constructs(pkg, out);
         self.flush_gcc_cxx_kf6(pkg, out);
         if !self.declarative {
@@ -3381,6 +3560,7 @@ impl Check for SpecCheck {
         self.gcc_cxx_brs.clear();
         self.kf6_ecm_brs.clear();
         self.cond_stack.clear();
+        self.cond_domains.clear();
         self.cond_next_construct = 0;
         self.spec_only = false;
         self.license_sections.clear();
@@ -3402,6 +3582,8 @@ impl Check for SpecCheck {
         self.install_post_nil = false;
         self.strip_if_depth = 0;
         self.strip_heredoc = None;
+        self.pytest_plain.clear();
+        self.pytest_arch.clear();
         self.sc_defines.clear();
         self.sc_main_name = None;
         self.sc_version = None;
@@ -3769,6 +3951,7 @@ impl SpecCheck {
         self.checkline_parse_time_construct_in_tag(pkg, out, line);
         self.checkline_macros_in_comments(pkg, out, line);
         self.checkline_python_setup_test(pkg, out, line);
+        self.checkline_python_pytest(pkg, line);
         self.checkline_python_setup_install(pkg, out, line);
         self.checkline_python_module_def(pkg, out, line);
         self.checkline_python_sitelib_glob(pkg, out, line);
@@ -4680,20 +4863,37 @@ impl SpecCheck {
             "%if" | "%ifarch" | "%ifnarch" | "%ifos" | "%ifnos" | "%ifdef" | "%ifndef"
             | "%ifexpr" => {
                 self.cond_next_construct += 1;
+                let text = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
                 self.cond_stack.push(CondFrame {
                     construct: self.cond_next_construct,
-                    text: trimmed.split_whitespace().collect::<Vec<_>>().join(" "),
+                    text: text.clone(),
                     segment: 0,
+                });
+                self.cond_domains.entry(text).or_insert(CondDomain {
+                    max_segment: 0,
+                    has_else: false,
                 });
             }
             "%elif" | "%elifarch" | "%elifnarch" | "%elifos" | "%elifnos" => {
                 if let Some(top) = self.cond_stack.last_mut() {
                     top.segment = top.segment.saturating_add(1);
                 }
+                if let Some(top) = self.cond_stack.last() {
+                    let (segment, text) = (top.segment, top.text.clone());
+                    if let Some(domain) = self.cond_domains.get_mut(&text) {
+                        domain.max_segment = domain.max_segment.max(segment);
+                    }
+                }
             }
             "%else" => {
                 if let Some(top) = self.cond_stack.last_mut() {
                     top.segment = u32::MAX;
+                }
+                if let Some(top) = self.cond_stack.last() {
+                    let text = top.text.clone();
+                    if let Some(domain) = self.cond_domains.get_mut(&text) {
+                        domain.has_else = true;
+                    }
                 }
             }
             "%endif" => {
@@ -5351,6 +5551,69 @@ impl SpecCheck {
                 &[without_newline(line)],
             );
         }
+    }
+
+    /// Record `%pytest` / `%pytest_arch` invocations in `%check`
+    /// (#1657): the finding itself is flushed at the end of the run,
+    /// once the whole section is known and the main package's
+    /// archfulness is settled per invocation.
+    fn checkline_python_pytest(&mut self, pkg: &SpecPkg, line: &str) {
+        if self.current_section != "check" {
+            return;
+        }
+        if self.pytest_arch_re.is_match(line).unwrap_or(false) {
+            self.pytest_arch.push(self.cond_stack.clone());
+            return;
+        }
+        if self.pytest_plain_re.is_match(line).unwrap_or(false) {
+            self.pytest_plain.push((
+                pkg.current_linenum.get().unwrap_or(0),
+                without_newline(line).to_string(),
+                self.cond_stack.clone(),
+            ));
+        }
+    }
+
+    /// #1657: a native (archful) Python package runs plain `%pytest`
+    /// in `%check` instead of `%pytest_arch`. Fires once per spec, at
+    /// the first plain invocation that is neither jointly covered by
+    /// the `%pytest_arch` invocations -- every build running the plain
+    /// invocation also runs an arch variant, so an arch variant under
+    /// one condition does not quiet an unconditional plain invocation,
+    /// or one under another condition -- nor covered by the main
+    /// package's `BuildArch: noarch` declarations: the declarations
+    /// must jointly cover the invocation -- every build running it is
+    /// a noarch build -- so a declaration under one condition does not
+    /// quiet an unconditional invocation, or one under another
+    /// condition. A noarch main package stays quiet, as does a `%check`
+    /// section whose plain invocations are all covered by
+    /// `%pytest_arch`.
+    fn flush_python_pytest_arch(&mut self, pkg: &SpecPkg, out: &mut Filter) {
+        if self.pytest_plain.is_empty() {
+            return;
+        }
+        let plain = std::mem::take(&mut self.pytest_plain);
+        let arch = std::mem::take(&mut self.pytest_arch);
+        let noarch_decls = self.package_noarch.get(&None);
+        let hit = plain.iter().find(|(_, _, cond_stack)| {
+            if cond_contexts_cover(cond_stack, &arch, &self.cond_domains) {
+                return false;
+            }
+            !noarch_decls
+                .is_some_and(|decls| cond_contexts_cover(cond_stack, decls, &self.cond_domains))
+        });
+        let Some((lineno, line, _)) = hit else {
+            return;
+        };
+        pkg.current_linenum.set(Some(*lineno));
+        self.info(
+            out,
+            pkg,
+            Level::Warning,
+            "python-pytest-without-pytest-arch",
+            &[line],
+        );
+        pkg.current_linenum.set(None);
     }
 
     fn checkline_python_setup_install(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -9890,6 +10153,255 @@ make install
         );
         assert!(
             has(&results, "update-desktop-files-in-requires-post"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_fires_1657() {
+        let results = run_mini("Name: foo\n%description\nx\n%check\n%pytest\n%changelog\n");
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+        assert!(found[0].contains("%pytest"), "line: {}", found[0]);
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_with_args_fires_1657() {
+        let results =
+            run_mini("Name: foo\n%description\nx\n%check\n%pytest -k 'not network'\n%changelog\n");
+        assert!(
+            has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_quiet_cases_1657() {
+        // Noarch packages correctly use plain %pytest; an archful
+        // package using %pytest_arch stays quiet, as do a commented-out
+        // %pytest, the bare pytest binary, and a %check section with
+        // no pytest invocation at all.
+        for spec in [
+            "Name: foo\nBuildArch: noarch\n%description\nx\n%check\n%pytest\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\n%pytest_arch\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\n# %pytest\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\npytest\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\nmake test\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "python-pytest-without-pytest-arch"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_arch_variant_suppresses_1657() {
+        // A %check section that runs both stays quiet: the arch
+        // variant is present, so the plain invocation is not a
+        // missing-%pytest_arch case.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%pytest_arch\n%pytest -k slow\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_brace_forms_1657() {
+        // The braced macro forms behave like the bare ones.
+        let results = run_mini("Name: foo\n%description\nx\n%check\n%{pytest}\n%changelog\n");
+        assert!(
+            has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+        let results = run_mini("Name: foo\n%description\nx\n%check\n%{pytest_arch}\n%changelog\n");
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+        // An escaped `%%pytest` is literal text, not a run.
+        let results = run_mini("Name: foo\n%description\nx\n%check\n%%pytest\n%changelog\n");
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_conditional_noarch_1657() {
+        // A noarch declaration in one branch of a condition and a
+        // plain %pytest in the other branch still fire: the package
+        // is archful where the invocation runs.
+        let results = run_mini(
+            "Name: foo\n%if 0%{?with_flavour}\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%if 0%{?with_flavour}\n%pytest\n%else\n%pytest\n%endif\n%changelog\n",
+        );
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+        // The same declaration outside any condition quiets a
+        // conditional invocation.
+        let results = run_mini(
+            "Name: foo\nBuildArch: noarch\n%description\nx\n%check\n%if 0%{?with_tests}\n%pytest\n%endif\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_exclusive_arch_branch_fires_1657() {
+        // A %pytest_arch in one branch of a condition does not quiet
+        // a plain %pytest in the other branch: the %else arm runs
+        // plain %pytest with no arch variant.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if 0%{?with_flavour}\n%pytest_arch\n%else\n%pytest\n%endif\n%changelog\n",
+        );
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+        // The same branch does quiet it: the arch variant can run in
+        // the same build as the plain invocation.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if 0%{?with_flavour}\n%pytest_arch\n%pytest\n%endif\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_nested_depth_arch_does_not_cover_1657() {
+        // A %pytest_arch under one condition at depth 0 does not cover
+        // a plain %pytest under a different condition with the same
+        // condition nested deeper: the plain runs where bar holds and
+        // foo does not, and no arch invocation can run there.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if 0%{?with_foo}\n%pytest_arch\n%endif\n%if 0%{?with_bar}\n%if 0%{?with_foo}\n%else\n%pytest\n%endif\n%endif\n%changelog\n",
+        );
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_conditional_arch_must_cover_1657() {
+        // A %pytest_arch under one condition does not quiet an
+        // unconditional plain %pytest: the condition-false build runs
+        // plain with no arch variant. Arch variants in both branches
+        // of one condition jointly cover it: every build runs one.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if 0%{?with_foo}\n%pytest_arch\n%endif\n%pytest\n%changelog\n",
+        );
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if 0%{?with_foo}\n%pytest_arch\n%else\n%pytest_arch\n%endif\n%pytest\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_conditional_noarch_must_cover_1657() {
+        // A noarch declaration under one condition does not quiet an
+        // unconditional invocation: the cond=false build is archful
+        // and runs plain %pytest. Neither does a declaration under a
+        // different condition than the invocation.
+        for spec in [
+            "Name: foo\n%if 0%{?with_flavour}\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%pytest\n%changelog\n",
+            "Name: foo\n%if 0%{?with_flavour}\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%if 0%{?with_tests}\n%pytest\n%endif\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "python-pytest-without-pytest-arch");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+        }
+        // Declarations in both branches of one condition jointly
+        // cover an unconditional invocation: every build is noarch.
+        let results = run_mini(
+            "Name: foo\n%if 0%{?with_flavour}\nBuildArch: noarch\n%else\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%pytest\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_backticked_forms_1657() {
+        // A backticked `%pytest` is still a run: the backtick is a
+        // command-position separator, like `;` or `(`.
+        for spec in [
+            "Name: foo\n%description\nx\n%check\n`%pytest`\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\n`%{pytest}`\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\nout=`%pytest -k slow`\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                has(&results, "python-pytest-without-pytest-arch"),
+                "must fire for {spec:?}: {results:?}"
+            );
+        }
+        // And a backticked `%pytest_arch` still counts as the covering
+        // variant.
+        for spec in [
+            "Name: foo\n%description\nx\n%check\n`%pytest_arch`\n%changelog\n",
+            "Name: foo\n%description\nx\n%check\n`%{pytest_arch}`\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "python-pytest-without-pytest-arch"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_elif_segment_not_covered_1657() {
+        // A noarch declaration under two branches of a three-branch
+        // condition does not cover an unconditional invocation: the
+        // third branch is archful and runs plain `%pytest`. The
+        // unmentioned branch is modelled from the walk's segment
+        // table, not just from the mentioned segments.
+        for spec in [
+            "Name: foo\n%if \"%{flavor}\" == \"a\"\nBuildArch: noarch\n%elif \"%{flavor}\" == \"b\"\nBuildRequires: foo\n%else\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%pytest\n%changelog\n",
+            "Name: foo\n%if \"%{flavor}\" == \"a\"\nBuildRequires: foo\n%elif \"%{flavor}\" == \"b\"\nBuildArch: noarch\n%else\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%pytest\n%changelog\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "python-pytest-without-pytest-arch");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+        }
+        // Declarations under every branch of the condition jointly
+        // cover the invocation: every build is noarch.
+        let results = run_mini(
+            "Name: foo\n%if \"%{flavor}\" == \"a\"\nBuildArch: noarch\n%elif \"%{flavor}\" == \"b\"\nBuildArch: noarch\n%else\nBuildArch: noarch\n%endif\n%description\nx\n%check\n%pytest\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn python_pytest_without_pytest_arch_elif_arch_branch_not_covered_1657() {
+        // A `%pytest_arch` under two branches of a three-branch
+        // condition does not cover an unconditional plain invocation:
+        // the third branch runs plain `%pytest` with no arch variant.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if \"%{flavor}\" == \"a\"\n%pytest_arch\n%elif \"%{flavor}\" == \"b\"\n# no arch variant here\n%else\n%pytest_arch\n%endif\n%pytest\n%changelog\n",
+        );
+        let found = lines_for(&results, "python-pytest-without-pytest-arch");
+        assert_eq!(found.len(), 1, "{results:?}");
+        // Arch variants under every branch jointly cover it.
+        let results = run_mini(
+            "Name: foo\n%description\nx\n%check\n%if \"%{flavor}\" == \"a\"\n%pytest_arch\n%elif \"%{flavor}\" == \"b\"\n%pytest_arch\n%else\n%pytest_arch\n%endif\n%pytest\n%changelog\n",
+        );
+        assert!(
+            !has(&results, "python-pytest-without-pytest-arch"),
             "{results:?}"
         );
     }

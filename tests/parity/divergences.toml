@@ -4505,6 +4505,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "python-pytest-without-pytest-arch"
+kind = "behaviour"
+reason = "A new `python-pytest-without-pytest-arch` warning fires when an archful Python package runs plain `%pytest` in `%check` instead of `%pytest_arch`; noarch packages correctly use `%pytest`, and a `%check` section that already uses `%pytest_arch` stays quiet. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."
