@@ -7935,6 +7935,7 @@ impl FilesCheck {
         self.check_normal_rpaths_in_buildconfig(pkg, fname, &fd, out);
         self.check_normal_bin(pkg, fname, pkgfile, st, out);
         self.check_normal_devel(pkg, fname, st, &fd, out);
+        self.check_normal_static_archive(pkg, fname, out);
         self.check_normal_world_w(pkg, fname, pkgfile, out);
         self.check_normal_perl_dep(pkg, fname, st);
         self.check_normal_python_dep(pkg, fname, st);
@@ -8079,16 +8080,19 @@ impl FilesCheck {
     ) {
         // FilesCheck.py:1174, _check_file_normal_file_devel. The .so
         // symlink half already lives in check_file_link; this is the
-        // normal-file half: headers, static libs and build config files
-        // (the latter only when the file is text, via fd.is_buildconfig)
-        // in a non-devel package, excluding listed documentation.
+        // normal-file half: headers and build config files (the latter
+        // only when the file is text, via fd.is_buildconfig) in a
+        // non-devel package, excluding listed documentation. Static
+        // archives (.a) are excluded here: the dedicated
+        // static-library finding owns them (issue #1651), since moving
+        // an archive into -devel would still be the wrong home.
         let is_doc = pkg.doc_files.iter().any(|d| d == fname);
         if !st.devel_pkg
             && !is_doc
             && !mingw_sysroot_devel_exempt(&pkg.name, fname)
             && (fd.is_buildconfig
                 || is_match(&self.includefile_re, fname)
-                || is_match(&self.develfile_re, fname))
+                || (is_match(&self.develfile_re, fname) && !fname.ends_with(".a")))
         {
             add_info(
                 out,
@@ -8098,6 +8102,32 @@ impl FilesCheck {
                 &[fname],
             );
         }
+    }
+
+    fn check_normal_static_archive(&self, pkg: &Pkg, fname: &str, out: &mut Filter) {
+        // Issue #1651: a static archive belongs in a dedicated
+        // -devel-static subpackage, not in the main or -devel
+        // package -- the devel-file finding only moves it into
+        // -devel, which is still the wrong home. A package whose
+        // name marks the static home stays quiet, as does a MinGW
+        // cross package's payload under its target sys-root, where
+        // the import libraries are the product.
+        if !fname.ends_with(".a") {
+            return;
+        }
+        if pkg.name.ends_with("-static") {
+            return;
+        }
+        if mingw_sysroot_devel_exempt(&pkg.name, fname) {
+            return;
+        }
+        add_info(
+            out,
+            Level::Warning,
+            pkg,
+            "static-library-in-main-or-devel-package",
+            &[fname],
+        );
     }
 
     fn check_normal_lib(
@@ -18757,9 +18787,6 @@ print("hi")
                 ..mkfile("/usr/include/foo.h", 0o100644, 71)
             },
             PkgFile {
-                ..mkfile("/usr/lib64/libfoo.a", 0o100644, 72)
-            },
-            PkgFile {
                 ..mkfile("/usr/bin/foo", 0o100755, 73)
             },
         ]);
@@ -18777,11 +18804,7 @@ print("hi")
             ..mkfile("/usr/lib64/pkgconfig/foo.pc", 0o100644, 74)
         });
         let results = run_check_binary(&pkg);
-        for f in [
-            "/usr/include/foo.h",
-            "/usr/lib64/libfoo.a",
-            "/usr/lib64/pkgconfig/foo.pc",
-        ] {
+        for f in ["/usr/include/foo.h", "/usr/lib64/pkgconfig/foo.pc"] {
             assert!(
                 results
                     .iter()
@@ -18800,13 +18823,81 @@ print("hi")
             .filter(|(n, _)| n == "devel-file-in-non-devel-package")
             .map(|(_, l)| l)
             .collect();
-        assert_eq!(lines.len(), 3, "unexpected: {results:?}");
+        assert_eq!(lines.len(), 2, "unexpected: {results:?}");
         for line in &lines {
             assert!(
                 line.contains(": W: devel-file-in-non-devel-package"),
                 "level: {line}"
             );
         }
+    }
+
+    #[test]
+    fn static_archive_in_main_or_devel_package_fires() {
+        fn archive_lines(pkg_name: &str, fnames: &[&str]) -> Vec<String> {
+            let (mut pkg, _dir) = pkg_with_files(
+                fnames
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| PkgFile {
+                        ..mkfile(f, 0o100644, 90 + i as u32)
+                    })
+                    .collect(),
+            );
+            pkg.name = pkg_name.to_string();
+            run_check_binary(&pkg)
+                .iter()
+                .filter(|(n, _)| n == "static-library-in-main-or-devel-package")
+                .map(|(_, l)| l.clone())
+                .collect()
+        }
+        // A .a in the main package fires, and so does one in -devel:
+        // both are the wrong home for a static archive.
+        for pkg_name in ["foo", "foo-devel"] {
+            let lines = archive_lines(pkg_name, &["/usr/lib64/libfoo.a"]);
+            assert_eq!(lines.len(), 1, "{pkg_name}: {lines:?}");
+            // And it fires ONLY the static-library finding: the
+            // devel-file finding must stay quiet for a .a, since its
+            // prescription (move it into -devel) is still the wrong
+            // home (issue #1651).
+            let (mut pkg, _dir) = pkg_with_files(vec![PkgFile {
+                ..mkfile("/usr/lib64/libfoo.a", 0o100644, 90)
+            }]);
+            pkg.name = pkg_name.to_string();
+            let results = run_check_binary(&pkg);
+            assert!(
+                !results
+                    .iter()
+                    .any(|(n, d)| n == "devel-file-in-non-devel-package"
+                        && d.contains("/usr/lib64/libfoo.a")),
+                "{pkg_name}: devel-file must stay quiet for a .a: {results:?}"
+            );
+            assert!(
+                lines[0]
+                    .contains(": W: static-library-in-main-or-devel-package /usr/lib64/libfoo.a"),
+                "{pkg_name}: {}",
+                lines[0]
+            );
+        }
+        // A -devel-static (or -static) package is the designated
+        // home: quiet.
+        for pkg_name in ["foo-devel-static", "foo-static"] {
+            let lines = archive_lines(pkg_name, &["/usr/lib64/libfoo.a"]);
+            assert!(lines.is_empty(), "{pkg_name} must be quiet: {lines:?}");
+        }
+        // Near misses stay quiet: a versioned .so, a .a2 suffix.
+        let lines = archive_lines("foo", &["/usr/lib64/libfoo.so.1", "/usr/lib64/libfoo.a2"]);
+        assert!(lines.is_empty(), "near misses must be quiet: {lines:?}");
+        // A MinGW cross package's sys-root payload is the product,
+        // not a misplaced archive.
+        let lines = archive_lines(
+            "mingw64-libfoo",
+            &["/usr/x86_64-w64-mingw32/sys-root/mingw/lib/libfoo.dll.a"],
+        );
+        assert!(lines.is_empty(), "mingw sys-root must be quiet: {lines:?}");
+        // The same import library outside the sys-root fires.
+        let lines = archive_lines("mingw64-libfoo", &["/usr/lib64/libfoo.dll.a"]);
+        assert_eq!(lines.len(), 1, "mingw non-sysroot must fire: {lines:?}");
     }
 
     /// Build a package whose files have real on-disk content, so the
@@ -19238,7 +19329,9 @@ print("hi")
     #[test]
     fn sysroot_devel_files_fire_in_non_mingw_package() {
         // The exemption is name-scoped: the same sys-root payload in a
-        // package outside the mingw32-/mingw64- family still fires.
+        // package outside the mingw32-/mingw64- family still fires. The
+        // import library fires the static-library finding instead of
+        // the devel-file finding (issue #1651 owns `.a` files).
         let (mut pkg, dir) = pkg_with_files(vec![
             PkgFile {
                 ..mkfile(
@@ -19277,7 +19370,6 @@ print("hi")
         let results = run_check_binary(&pkg);
         for f in [
             "/usr/i686-w64-mingw32/sys-root/mingw/include/stdio.h",
-            "/usr/i686-w64-mingw32/sys-root/mingw/lib/libfoo.dll.a",
             "/usr/i686-w64-mingw32/sys-root/mingw/lib/libfoo.so",
             "/usr/i686-w64-mingw32/sys-root/mingw/lib/pkgconfig/foo.pc",
         ] {
@@ -19288,6 +19380,16 @@ print("hi")
                 "missing finding for {f}: {results:?}"
             );
         }
+        // The import library still fires -- via the static-library
+        // finding, which owns `.a` files -- so the exemption stays
+        // name-scoped for it too.
+        assert!(
+            results
+                .iter()
+                .any(|(n, d)| n == "static-library-in-main-or-devel-package"
+                    && d.contains("/usr/i686-w64-mingw32/sys-root/mingw/lib/libfoo.dll.a")),
+            "missing static-library finding for libfoo.dll.a: {results:?}"
+        );
     }
 
     #[test]
