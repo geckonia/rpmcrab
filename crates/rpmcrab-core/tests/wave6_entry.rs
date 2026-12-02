@@ -217,6 +217,7 @@ fn alternatives_flags_missing_prereqs_and_links() {
         &[
             ("update-alternatives-requirement-missing", ""),
             ("update-alternatives-postun-call-missing", ""),
+            ("update-alternatives-use", ""),
             ("alternative-link-missing", "/etc/alternatives/w6cmd"),
             ("alternative-generic-name-missing", "/usr/bin/w6cmd"),
         ],
@@ -246,6 +247,12 @@ fn alternatives_cleanup_only_has_no_supports_marker() {
             .iter()
             .any(|(name, _)| name == "package-supports-update-alternatives"),
         "cleanup-only package must not carry the supports marker: {results:?}"
+    );
+    assert!(
+        !results
+            .iter()
+            .any(|(name, _)| name == "update-alternatives-use"),
+        "cleanup-only package registers nothing, so the use error must not fire: {results:?}"
     );
 }
 

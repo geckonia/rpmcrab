@@ -103,7 +103,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   `use-of-RPM_SOURCE_DIR`, `hardcoded-library-path`,
   `mixed-use-of-spaces-and-tabs`).
   Ledgered in `tests/parity/divergences.toml`.
-- `AlternativesCheck.toml`, `FileDigestCheck.toml`, `FilelistCheck.toml`
+- `AlternativesCheck.toml` (besides its one port-only entry above),
+  `FileDigestCheck.toml`, `FilelistCheck.toml`
   (minus the dropped `filelist-forbidden-xinetd-configuration` entry),
   `FilesCheck.toml`, `KMPPolicyCheck.toml`,
   `LogrotateCheck.toml`, `MenuCheck.toml`, `MenuXDGCheck.toml`,
@@ -118,6 +119,10 @@ Provenance, verified against the pinned reference (`84848c0`):
   naming the wrong package, wrong
   scriptlet phase, self-contradictory sentences, ungrammatical wording);
   each fix is a deliberate `kind="detail"` divergence, ledgered in
+  `tests/parity/divergences.toml`.
+- `AlternativesCheck.toml` — the reference file, plus the port-only
+  `update-alternatives-use` entry. The reference has no such finding, so
+  `--explain` would print `Unknown message` for it; ledgered in
   `tests/parity/divergences.toml`.
 - `SharedLibraryPolicyCheck.toml` — the reference file, plus the
   port-only `shlib-policy-obsoletes-sibling` and

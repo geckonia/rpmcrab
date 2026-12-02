@@ -146,6 +146,7 @@ existing checks:
 **Check-internal patches** (these change *findings*, so each wants a corpus
 case or an explicit ledger entry):
 
+- `AlternativesCheck`: new `E: update-alternatives-use` from a package registering an alternative with update-alternatives (convert to libalternatives on sight).
 - `BinariesCheck`: `missing-call-to-setgroups-before-setuid` severity
   is a uniform `W` in rpmcrab (fix-and-diverge #743); upstream splits
   (`E if is_uid else W`). Not a flavour patch.

@@ -557,6 +557,12 @@ impl Check for AlternativesCheck {
                 "package-supports-update-alternatives",
                 &[],
             );
+            // C3: use itself is an error -- the skill's HARD RULE is to
+            // convert update-alternatives to libalternatives on sight.
+            // The shared-command-pair exception (convert both sides
+            // together) cannot be judged from one package, so the
+            // description carries it instead of the predicate.
+            add_info(out, Level::Error, pkg, "update-alternatives-use", &[]);
         }
 
         if !pkg

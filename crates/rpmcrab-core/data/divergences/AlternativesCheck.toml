@@ -102,3 +102,10 @@ check = "AlternativesCheck"
 kind = "behaviour"
 reason = "The `package-supports-update-alternatives` marker fires only when the package registers an alternative: it ships an /etc/alternatives entry, or its %post installs or slaves at least one link (the install set this check itself computes). The reference emits the marker on any presence signal, including packages whose scriptlets only remove or inspect legacy registrations left over from a libalternatives migration -- the java and nodejs families and the remove-only deregistration packages, 45 packages in the Tumbleweed corpus, register nothing with update-alternatives. The presence gate and all error findings for such packages are unchanged. Pinned by supports_marker_needs_a_registration and cleanup_only_post_install_set_is_empty in alternatives.rs and by the wave6 entry test alternatives_cleanup_only_has_no_supports_marker."
 since = "0.4.1"
+
+[[divergence]]
+case = "global"
+check = "update-alternatives-use"
+kind = "behaviour"
+reason = "A new `update-alternatives-use` error fires exactly where the `package-supports-update-alternatives` Info marker fires -- the package registers an alternative with update-alternatives (it ships an /etc/alternatives entry, or its %post installs or slaves at least one link): the skill's HARD RULE is to convert update-alternatives to libalternatives on sight. The shared-command-pair exception cannot be judged from one package, so it is carried in the description instead of the predicate. The frozen 2.10.0 reference has no such check."
+since = "0.4.5"
