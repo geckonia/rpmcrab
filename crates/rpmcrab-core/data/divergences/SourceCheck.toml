@@ -83,3 +83,10 @@ check = "source-fetchcontent-network-fetch"
 kind = "behaviour"
 reason = "A new `source-fetchcontent-network-fetch` warning fires when a `CMakeLists.txt` or `*.cmake` member inside a source archive calls `FetchContent_Declare`, `FetchContent_MakeAvailable` or `FetchContent_Populate`: the build then needs network access and the fetched bytes are not part of the reviewed sources. Any of the three commands fires, as a word followed by an opening paren, with comments and string contents stripped first (bracket comments and double-quoted strings tracked across lines); one warning per member, at the first fetching line. The frozen 2.10.0 reference has no such check. Pinned by fetchcontent_in_cmake_files_fires_with_line_and_command, fetchcontent_variants_fire_and_non_calls_stay_quiet, fetchcontent_midline_fires_and_bracket_comments_stay_quiet and fetchcontent_inside_continued_string_stays_quiet in source.rs."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "source-meson-wrap-network-fetch"
+kind = "behaviour"
+reason = "A new `source-meson-wrap-network-fetch` warning fires when a `subprojects/*.wrap` member inside a source archive declares a `[wrap-git]` subproject, or a `[wrap-file]` subproject carrying a URL key (`source_url`, `source_fallback_url` or `patch_url`): the build then needs network access and the fetched bytes are not part of the reviewed sources. A `[wrap-file]` section without a URL key (a local file only) stays quiet; section headers and keys must start a line (after whitespace) and `#` comment lines stay quiet; one warning per member, at the section header line. The frozen 2.10.0 reference has no such check. Pinned by meson_wrap_git_and_wrap_file_with_url_fire and meson_wrap_file_url_keys_fire_and_local_only_stays_quiet in source.rs."
+since = "0.4.5"

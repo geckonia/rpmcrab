@@ -77,3 +77,13 @@ needs network access and the fetched bytes are not part of the
 reviewed sources: vendor the dependency into the sources instead,
 so the build works offline from what the package ships.
 """
+
+source-meson-wrap-network-fetch="""
+A subprojects/*.wrap file inside a source archive fetches a
+dependency at build time: a [wrap-git] subproject clones a git
+repository, and a [wrap-file] subproject with a source_url (or
+source_fallback_url, or patch_url) downloads an archive. The build
+then needs network access and the fetched bytes are not part of the
+reviewed sources: vendor the dependency into the sources instead,
+so the build works offline from what the package ships.
+"""

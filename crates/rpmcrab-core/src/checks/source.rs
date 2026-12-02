@@ -6,8 +6,9 @@
 //! content warnings `prebuilt-binary-in-sources`,
 //! `source-archive-contains-vcs-metadata`,
 //! `source-archive-contains-lfs-pointer`,
-//! `source-archive-contains-bidi-control` and
-//! `source-fetchcontent-network-fetch`.
+//! `source-archive-contains-bidi-control`,
+//! `source-fetchcontent-network-fetch` and
+//! `source-meson-wrap-network-fetch`.
 //!
 //! `prebuilt-binary-in-sources` is rpmcrab-new (upstream rpmlint#4, still
 //! open): the reference never unpacks source archives.
@@ -667,13 +668,26 @@ impl SourceCheck {
             }
             for hit in &outcome.network_fetch {
                 let detail = format!("{} line {} {}", hit.path, hit.line, hit.what);
-                add_info(
-                    out,
-                    Level::Warning,
-                    pkg,
-                    "source-fetchcontent-network-fetch",
-                    &[&detail],
-                );
+                match hit.kind {
+                    prebuilt::NetworkFetchKind::CmakeFetchContent => {
+                        add_info(
+                            out,
+                            Level::Warning,
+                            pkg,
+                            "source-fetchcontent-network-fetch",
+                            &[&detail],
+                        );
+                    }
+                    prebuilt::NetworkFetchKind::MesonWrap => {
+                        add_info(
+                            out,
+                            Level::Warning,
+                            pkg,
+                            "source-meson-wrap-network-fetch",
+                            &[&detail],
+                        );
+                    }
+                }
             }
             // Skips are never silent (issue #1387): every recorded
             // stop is logged, in the manner of pkg/extract.rs.
@@ -1461,7 +1475,7 @@ mod prebuilt {
                     self.fetch_cap_stop_recorded = true;
                     self.out.stops.record(
                         "finding-cap",
-                        "source-fetchcontent-network-fetch reached the finding cap".to_owned(),
+                        "network-fetch reached the finding cap".to_owned(),
                     );
                 }
                 return;
@@ -1476,19 +1490,20 @@ mod prebuilt {
         }
 
         /// Scan one member's bytes for a build-time network fetch
-        /// (issue #1653): a CMake `FetchContent` call in a
-        /// `CMakeLists.txt` or `*.cmake` member. One finding per
-        /// member, at the first fetching line; the member name
+        /// (issues #1653, #1652): a CMake `FetchContent` call in a
+        /// `CMakeLists.txt` or `*.cmake` member, or a meson wrap
+        /// subproject in a `subprojects/*.wrap` member. One finding
+        /// per member, at the first fetching line; the member name
         /// gates, so binary bytes never match.
         fn scan_network_fetch(&mut self, name: &str, data: &[u8], ctx: &str) {
-            let Some((line, what)) = first_network_fetch(name, data) else {
+            let Some((line, what, kind)) = first_network_fetch(name, data) else {
                 return;
             };
             self.push_network_fetch(NetworkFetchHit {
                 path: ctx.to_owned(),
                 line,
                 what,
-                kind: NetworkFetchKind::CmakeFetchContent,
+                kind,
             });
         }
     }
@@ -2597,10 +2612,11 @@ mod prebuilt {
         pub kind: NetworkFetchKind,
     }
     /// The family of a network-fetch hit: a CMake `FetchContent`
-    /// call.
+    /// call or a meson wrap subproject.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum NetworkFetchKind {
         CmakeFetchContent,
+        MesonWrap,
     }
     /// The nine Unicode bidirectional control characters
     /// (U+202A-U+202E, U+2066-U+2069) with their Unicode names.
@@ -2711,30 +2727,105 @@ mod prebuilt {
     }
     /// The first build-time network fetch in `data`, when `name` is
     /// a file that can carry one: a CMake `FetchContent` call in a
-    /// `CMakeLists.txt` or `*.cmake` member. Returns the 1-based line
-    /// and the command as written. The text must decode as UTF-8
-    /// (after an optional byte-order mark); anything else is binary,
-    /// not CMake, and stays quiet. Only a call at the start of a line
-    /// (after whitespace) counts, so a commented-out call and a call
-    /// inside a string stay quiet; the command name is
-    /// case-insensitive, like CMake itself, and may be followed by
-    /// whitespace before the opening paren.
-    fn first_network_fetch(name: &str, data: &[u8]) -> Option<(u32, String)> {
-        if !is_cmake_file(name) {
-            return None;
-        }
+    /// `CMakeLists.txt` or `*.cmake` member, or a meson wrap fetch in
+    /// a `subprojects/*.wrap` member. Returns the 1-based line, what
+    /// fetches (the command or section header as written), and the
+    /// family. The text must decode as UTF-8 (after an optional
+    /// byte-order mark); anything else is binary, not a build file,
+    /// and stays quiet.
+    fn first_network_fetch(name: &str, data: &[u8]) -> Option<(u32, String, NetworkFetchKind)> {
         let text = std::str::from_utf8(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
-        // Bracket comments (`#[[` ... `]]`), bracket arguments
-        // (`[[` ... `]]`) and double-quoted strings can span
-        // lines, so that state carries across the file.
-        let mut bracket_comment: Option<usize> = None;
-        let mut bracket_arg: Option<usize> = None;
-        let mut in_string = false;
-        for (idx, line) in text.lines().enumerate() {
-            let code =
-                cmake_code_line(line, &mut bracket_comment, &mut bracket_arg, &mut in_string);
-            if let Some(command) = cmake_fetch_command(&code) {
-                return Some(((idx + 1) as u32, command.to_string()));
+        if is_cmake_file(name) {
+            // Bracket comments (`#[[` ... `]]`), bracket arguments
+            // (`[[` ... `]]`) and double-quoted strings can span
+            // lines, so that state carries across the file.
+            let mut bracket_comment: Option<usize> = None;
+            let mut bracket_arg: Option<usize> = None;
+            let mut in_string = false;
+            for (idx, line) in text.lines().enumerate() {
+                let code =
+                    cmake_code_line(line, &mut bracket_comment, &mut bracket_arg, &mut in_string);
+                if let Some(command) = cmake_fetch_command(&code) {
+                    return Some((
+                        (idx + 1) as u32,
+                        command.to_string(),
+                        NetworkFetchKind::CmakeFetchContent,
+                    ));
+                }
+            }
+        } else if is_meson_wrap(name)
+            && let Some((line, what)) = meson_wrap_fetch(text)
+        {
+            return Some((line, what, NetworkFetchKind::MesonWrap));
+        }
+        None
+    }
+    /// Whether `name` is a meson wrap subproject file: a `*.wrap`
+    /// member directly under a `subprojects` directory at the archive
+    /// root (the directory itself, or one level down under the
+    /// tarball's top-level project directory -- a nested project
+    /// inside a monorepo tarball keeps its own `subprojects` at the
+    /// same depth). A `subprojects` directory deeper in the tree is
+    /// not meson's subprojects directory, and neither is a wrap file
+    /// nested below `subprojects/` (meson only reads
+    /// `subprojects/*.wrap`); both stay quiet.
+    fn is_meson_wrap(name: &str) -> bool {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if !base.ends_with(".wrap") {
+            return false;
+        }
+        let parts: Vec<&str> = name
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
+        // The wrap file must sit directly under `subprojects/`: meson
+        // only reads `subprojects/*.wrap`, never a wrap nested deeper
+        // below it (issue #1652).
+        let Some(parent) = parts.len().checked_sub(2) else {
+            return false;
+        };
+        parent <= 1 && parts[parent] == "subprojects"
+    }
+    /// The first meson wrap fetch in `text`: a `[wrap-git]` section,
+    /// or a `[wrap-file]` section carrying a URL key
+    /// (`source_url`, `source_fallback_url` or `patch_url`).
+    /// Returns the 1-based line of the section header and the
+    /// section as written. Section headers and keys must start a
+    /// line (after whitespace); `#` comment lines stay quiet, and a
+    /// `[wrap-file]` without a URL key (a local file only) stays
+    /// quiet too.
+    fn meson_wrap_fetch(text: &str) -> Option<(u32, String)> {
+        let mut section: Option<(u32, String)> = None;
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') {
+                let Some(end) = line.find(']') else {
+                    continue;
+                };
+                let name = line[1..end].trim();
+                if name == "wrap-git" {
+                    return Some(((idx + 1) as u32, "[wrap-git]".to_string()));
+                }
+                section = if name == "wrap-file" {
+                    Some(((idx + 1) as u32, "[wrap-file]".to_string()))
+                } else {
+                    None
+                };
+                continue;
+            }
+            if let Some((line_no, what)) = &section {
+                let Some((key, _)) = line.split_once('=') else {
+                    continue;
+                };
+                if matches!(
+                    key.trim(),
+                    "source_url" | "source_fallback_url" | "patch_url"
+                ) {
+                    return Some((*line_no, what.clone()));
+                }
             }
         }
         None
@@ -5899,6 +5990,92 @@ mod prebuilt_tests {
             archive_lines(&findings, "source-fetchcontent-network-fetch"),
             ["prebuilt-test.src: W: source-fetchcontent-network-fetch \
                  fetch-1.0.tar.gz: a.cmake line 4 FetchContent_Declare",]
+        );
+    }
+
+    #[test]
+    fn meson_wrap_git_and_wrap_file_with_url_fire() {
+        let tar = tarball(&[
+            (
+                "pkg-1.0/subprojects/foo.wrap",
+                b"[wrap-git]\nurl = https://github.com/example/foo.git\nrevision = main\n",
+            ),
+            (
+                "pkg-1.0/subprojects/bar.wrap",
+                b"[wrap-file]\ndirectory = bar-1.0\nsource_url = https://example.com/bar-1.0.tar.gz\nsource_filename = bar-1.0.tar.gz\nsource_hash = abc\n",
+            ),
+            (
+                "pkg-1.0/subprojects/baz.wrap",
+                b"[wrap-file]\ndirectory = baz-1.0\nsource_filename = baz-1.0.tar.gz\nsource_hash = abc\n",
+            ),
+            (
+                "pkg-1.0/subprojects/qux.wrap",
+                b"# [wrap-git]\n[wrap-redirect]\n",
+            ),
+            (
+                "pkg-1.0/other/foo.wrap",
+                b"[wrap-git]\nurl = https://github.com/example/foo.git\n",
+            ),
+            (
+                "a/b/subprojects/deep.wrap",
+                b"[wrap-git]\nurl = https://github.com/example/deep.git\n",
+            ),
+            (
+                "pkg-1.0/subprojects/nested/deep.wrap",
+                b"[wrap-git]\nurl = https://github.com/example/deep.git\n",
+            ),
+            (
+                "subprojects/top.wrap",
+                b"[wrap-git]\nurl = https://github.com/example/top.git\n",
+            ),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-meson-wrap-network-fetch"),
+            [
+                "prebuilt-test.src: W: source-meson-wrap-network-fetch \
+                 fetch-1.0.tar.gz: pkg-1.0/subprojects/bar.wrap line 1 [wrap-file]",
+                "prebuilt-test.src: W: source-meson-wrap-network-fetch \
+                 fetch-1.0.tar.gz: pkg-1.0/subprojects/foo.wrap line 1 [wrap-git]",
+                "prebuilt-test.src: W: source-meson-wrap-network-fetch \
+                 fetch-1.0.tar.gz: subprojects/top.wrap line 1 [wrap-git]",
+            ]
+        );
+    }
+
+    #[test]
+    fn meson_wrap_file_url_keys_fire_and_local_only_stays_quiet() {
+        let tar = tarball(&[
+            (
+                "subprojects/a.wrap",
+                b"[wrap-file]\ndirectory = a\nsource_fallback_url = https://example.com/a.tar.gz\n",
+            ),
+            (
+                "subprojects/b.wrap",
+                b"[wrap-file]\ndirectory = b\npatch_url = https://example.com/b.patch\n",
+            ),
+            (
+                "subprojects/c.wrap",
+                b"[wrap-file]\ndirectory = c\nsource_filename = c.tar.gz\n",
+            ),
+        ]);
+        let (pkg, _src, _extract) = source_pkg(&[
+            ("prebuilt-test.spec", b"Name: prebuilt-test\n".to_vec()),
+            ("fetch-1.0.tar.gz", gzip_bytes(&tar)),
+        ]);
+        let findings = run_source(&pkg);
+        assert_eq!(
+            archive_lines(&findings, "source-meson-wrap-network-fetch"),
+            [
+                "prebuilt-test.src: W: source-meson-wrap-network-fetch \
+                 fetch-1.0.tar.gz: subprojects/a.wrap line 1 [wrap-file]",
+                "prebuilt-test.src: W: source-meson-wrap-network-fetch \
+                 fetch-1.0.tar.gz: subprojects/b.wrap line 1 [wrap-file]",
+            ]
         );
     }
 
