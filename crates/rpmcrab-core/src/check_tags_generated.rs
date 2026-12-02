@@ -408,6 +408,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("TagsCheck", "invalid-license-exception"),
     ("TagsCheck", "invalid-license-spellcheck"),
     ("TagsCheck", "invalid-url"),
+    ("TagsCheck", "isa-qualified-dependency"),
     ("TagsCheck", "missing-dependency-on"),
     ("TagsCheck", "name-repeated-in-summary"),
     ("TagsCheck", "no-buildhost-tag"),

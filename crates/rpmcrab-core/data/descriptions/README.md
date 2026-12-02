@@ -63,7 +63,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   of the reference per the fix-in-port rule; plus the port-only
   `summary-with-trademark-symbol` entry (the reference has no
   trademark-symbol check), `exact-version-pin` (#1665) and
-  `obsoletes-conflicts-same-name` (#1649); minus the `non-standard-group`,
+  `obsoletes-conflicts-same-name` (#1649) and `isa-qualified-dependency`
+  (#1655); minus the `non-standard-group`,
   `no-group-tag`, `devel-package-with-non-devel-group`,
   `no-major-in-name`, `incoherent-version-in-changelog`,
   `invalid-buildhost`, `invalid-packager`, `invalid-version`,

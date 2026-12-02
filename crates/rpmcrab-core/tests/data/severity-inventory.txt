@@ -152,6 +152,7 @@ invalid-spec-name = E
 invalid-suse-version-check = E
 invalid-title = E
 invalid-url = W
+isa-qualified-dependency = W
 kernel-modules-not-in-kernel-packages = E
 kmp-excessive-enhances = E
 kmp-excessive-supplements = W

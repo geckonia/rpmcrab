@@ -87,6 +87,7 @@ pub struct TagsCheck {
     macro_re: Regex,
     devel_re: Regex,
     lib_package_re: Regex,
+    isa_qualifier_re: Regex,
     leading_space_re: Regex,
     license_exception_re: Regex,
     pkg_config_re: Regex,
@@ -302,6 +303,8 @@ impl TagsCheck {
             license_exception_re: Regex::new(r"([^(\s]+)\s(?:WITH|with)\s([^)\s]+)").expect("static regex"),
             pkg_config_re: Regex::new(r"^/usr/(?:lib\d*|share)/pkgconfig/").expect("static regex"),
             tag_re: Regex::new(r"(?i)^((?:Auto(?:Req|Prov|ReqProv)|Build(?:Arch(?:itectures)?|Root)|(?:Build)?Conflicts|(?:Build)?(?:Pre)?Requires|Copyright|(?:CVS|SVN)Id|Dist(?:ribution|Tag|URL)|DocDir|(?:Build)?Enhances|Epoch|Exclude(?:Arch|OS)|Exclusive(?:Arch|OS)|Group|Icon|License|Name|No(?:Patch|Source)|Obsoletes|Packager|Patch\d*|Prefix(?:es)?|Provides|(?:Build)?Recommends|Release|RHNPlatform|Serial|Source\d*|(?:Build)?Suggests|Summary|(?:Build)?Supplements|(?:Bug)?URL|Vendor|Version)(?:\([^)]+\))?:)\s*\S").expect("static regex"),
+            isa_qualifier_re: Regex::new(r"^(.+)\([A-Za-z0-9_]+-(?:32|64)\)$")
+                .expect("static regex"),
             spellchecker: if config.mini_mode {
                 None
             } else {
@@ -419,6 +422,7 @@ impl TagsCheck {
         self.check_forbidden_controlchar(pkg, out);
         self.check_self_obsoletion(pkg, out);
         self.check_obsoletes_conflicts(pkg, out);
+        self.check_isa_qualified_dependency(pkg, out);
 
         for (tagname, tag) in [
             ("Distribution", Tag::DISTRIBUTION),
@@ -1003,6 +1007,34 @@ impl FamilyRequirer {
             FamilyRequirer::Neither => false,
         }
     }
+}
+
+/// The stem of a dependency name carrying a trailing `(word-32|64)`
+/// suffix — `libfoo(x86-64)` yields `libfoo` — or `None` when the name
+/// carries no such suffix. The suffix has the shape of an ISA qualifier
+/// (`(x86-64)`, `(x86-32)`, `(aarch64-64)`): the form `%{?_isa}` expands
+/// to in the built package. The match is shape-only: any trailing
+/// `(word-32|64)` matches, including a non-ISA suffix such as
+/// `pkgconfig(foo-64)`. Any other trailing parenthesised suffix is part
+/// of the name — a soname's `()(64bit)`, a capability's argument, a
+/// `(foo-1)` version-style suffix — so those do not match.
+fn isa_qualifier_stem<'a>(name: &'a str, re: &Regex) -> Option<&'a str> {
+    let Ok(Some(caps)) = re.captures(name) else {
+        return None;
+    };
+    caps.get(1).map(|m| m.as_str())
+}
+
+/// Whether a bare qualifier word is an ISA qualifier — `x86-64`,
+/// `x86-32`, `aarch64-64`: a name plus a 32/64 bit width. The qualifier
+/// field of a rich-expression leaf holds the word without parens.
+fn is_isa_qualifier(q: &str) -> bool {
+    let Some((name, bits)) = q.rsplit_once('-') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && (bits == "32" || bits == "64")
 }
 
 /// `formatRequire`: `name [<|>|= version]`.
@@ -2069,6 +2101,66 @@ impl TagsCheck {
                         pkg,
                         "obsoletes-conflicts-same-name",
                         &[&name],
+                    );
+                }
+            }
+        }
+    }
+
+    /// Issue #1655: a `%{?_isa}` in `Requires:`/`Supplements:` pins the
+    /// dependency to one architecture; the macro belongs in build-time
+    /// dependencies. In the built package the macro is already expanded,
+    /// so the finding matches the expanded ISA qualifier
+    /// (`foo(x86-64)`). The packaging skill mandates the pattern for
+    /// Firefox add-ons and the translations packages
+    /// (`Requires: MozillaFirefox%{?_isa}`), so a `MozillaFirefox`
+    /// dependency is exempt. On a source package the same header list
+    /// is BuildRequires, where the macro belongs, so source packages
+    /// are exempt. One finding per qualified leaf, in Requires order
+    /// then Supplements order. A plain dep keeps the qualifier in the
+    /// leaf name; a leaf inside a rich expression splits it into the
+    /// qualifier field, so both are checked.
+    fn check_isa_qualified_dependency(&self, pkg: &Pkg, out: &mut Filter) {
+        if pkg.is_source {
+            return;
+        }
+        for (tagname, deps) in [
+            ("Requires", pkg.requires.as_slice()),
+            ("Requires", pkg.prereq.as_slice()),
+            ("Supplements", pkg.supplements.as_slice()),
+        ] {
+            for dep in deps {
+                for leaf in dep.leaves() {
+                    // A plain dep keeps the qualifier in the name; a
+                    // rich-expression leaf splits it into the qualifier
+                    // field (`baz(x86-64)` -> name `baz`, qualifier
+                    // `x86-64`), so both shapes are checked and the
+                    // detail renders the leaf as written.
+                    let (stem, qualified) =
+                        match isa_qualifier_stem(&leaf.name, &self.isa_qualifier_re) {
+                            Some(stem) => (stem.to_string(), leaf.display()),
+                            None => match leaf.qualifier.as_deref().filter(|q| is_isa_qualifier(q))
+                            {
+                                Some(q) => {
+                                    let mut rendered = format!("{}({})", leaf.name, q);
+                                    let d = leaf.display();
+                                    if d.len() > leaf.name.len() {
+                                        rendered.push_str(&d[leaf.name.len()..]);
+                                    }
+                                    (leaf.name.clone(), rendered)
+                                }
+                                None => continue,
+                            },
+                        };
+                    if stem == "MozillaFirefox" {
+                        continue;
+                    }
+                    add_info(
+                        out,
+                        Level::Warning,
+                        pkg,
+                        "isa-qualified-dependency",
+                        &[&format!("{tagname}: {qualified}")],
                     );
                 }
             }
@@ -5258,6 +5350,251 @@ mod tests {
         let results = run_check(&pkg);
         assert!(
             tag_hits(&results, "obsoletes-conflicts-same-name").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_fires() {
+        // #1655: an ISA qualifier in Requires: or Supplements: fires
+        // once per qualified leaf, with the tag and the leaf as detail;
+        // a leaf inside a rich expression counts, and a versioned leaf
+        // keeps its constraint. `MozillaFirefox` is exempt: the skill
+        // mandates `Requires: MozillaFirefox%{?_isa}` for Firefox
+        // add-ons and the translations packages.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "libfoo(x86-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "MozillaFirefox(x86-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "(baz(x86-64) or qux)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libbar(x86-64)".to_string(),
+                flags: RPMSENSE_GREATER | RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("2.0".to_string()),
+                release: None,
+            },
+        ];
+        pkg.supplements = vec![
+            DepInfo {
+                name: "supp(x86-32)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "MozillaFirefox(x86-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "isa-qualified-dependency");
+        assert_eq!(hits.len(), 4, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: libfoo(x86-64)"
+        );
+        assert_eq!(
+            hits[1].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: baz(x86-64)"
+        );
+        assert_eq!(
+            hits[2].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: libbar(x86-64) >= 2.0"
+        );
+        assert_eq!(
+            hits[3].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Supplements: supp(x86-32)"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_fires_on_prereq() {
+        // #1655: a `Requires(pre):` entry is a prereq, and the check
+        // iterates it labelled `Requires` (the sibling exact-version-pin
+        // convention), so a qualified prereq fires the same way a
+        // qualified plain requirement does.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.prereq = vec![DepInfo {
+            name: "libpre(x86-64)".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "isa-qualified-dependency");
+        assert_eq!(hits.len(), 1, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: libpre(x86-64)"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_versioned_rich_leaf_renders() {
+        // #1655: a versioned leaf inside a rich expression renders the
+        // qualifier and the constraint together (`ver(x86-64) >= 2.0`):
+        // the display carries only the bare name plus the constraint, so
+        // the suffix-append branch appends the constraint after the
+        // qualified name.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![DepInfo {
+            name: "(ver(x86-64) >= 2.0 or plain)".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "isa-qualified-dependency");
+        assert_eq!(hits.len(), 1, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: ver(x86-64) >= 2.0"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_quiet_without_qualifier() {
+        // #1655: plain names stay quiet, and so do other parenthesised
+        // suffixes that are not ISA qualifiers — a soname's `()(64bit)`,
+        // an `rpmlib(...)` capability, a `(foo-1)` version-style suffix.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "libfoo".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo.so.1()(64bit)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "rpmlib(CompressedFileNames)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "pkgconfig(foo-1)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        pkg.supplements = vec![DepInfo {
+            name: "plain".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "isa-qualified-dependency").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_quiet_on_non_isa_rich_qualifier() {
+        // #1655: a rich-expression leaf whose qualifier field is present
+        // but not ISA-shaped stays quiet — `foo(meta)` is an RPM 4.16
+        // dependency qualifier, not an ISA qualifier, so the
+        // `is_isa_qualifier` false path must not fire.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![DepInfo {
+            name: "(foo(meta) or bar)".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "isa-qualified-dependency").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_quiet_on_multi_dash_qualifier() {
+        // #1655: a multi-dash qualifier is not an ISA qualifier — the
+        // name part before the bit width must be a single word, so
+        // `foo-bar-64` stays quiet in both the plain and the rich-leaf
+        // shape.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "foo(foo-bar-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "(bar(foo-bar-64) or baz)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "isa-qualified-dependency").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_source_package_quiet() {
+        // #1655: on a source package the same header list is
+        // BuildRequires, where the macro belongs, so a qualified
+        // requirement stays quiet.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.is_source = true;
+        pkg.requires = vec![DepInfo {
+            name: "libfoo(x86-64)".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "isa-qualified-dependency").is_empty(),
             "all: {results:?}"
         );
     }
