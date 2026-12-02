@@ -96,6 +96,7 @@ empty-libalternatives-directory = E
 empty-package = W
 env-script-interpreter = E
 epoch-tag = E
+exact-version-pin = W
 executable-crontab-file = E
 executable-docs = E
 executable-menu-file = E

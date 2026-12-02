@@ -565,3 +565,10 @@ check = "spelling-error"
 kind = "behaviour"
 reason = "The bundled supplementary vocabulary gains five shadow spelling terms (plusky/rpmcrab#1580: defs for the login.defs configuration file name, uid and gid for subordinate user and group ID ranges, subid for subordinate ID ranges, linux for the util-linux name). All five are absent from the pinned en_US dictionary, so the reference flags them and the port stays silent. Verified against the pinned en_US dictionary and pinned by shadow_login_defs_terms_are_accepted and shadow_prose_lines_produce_no_spelling_findings in spellcheck.rs."
 since = "0.4.3"
+
+[[divergence]]
+case = "global"
+check = "exact-version-pin"
+kind = "behaviour"
+reason = "A new `exact-version-pin` warning fires on exact-version (`=`) Requires:/BuildRequires: pins, so pins that couple two independently-released packages get a human audit; the frozen 2.10.0 reference has no such check. A pin on the package's own EVR (the same-source sibling pattern) is credited, as are generated (find-requires) dependencies and `rpmlib(...)` capabilities."
+since = "0.4.5"

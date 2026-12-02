@@ -5084,6 +5084,13 @@ since = "0.4.3"
 
 [[divergence]]
 case = "global"
+check = "exact-version-pin"
+kind = "behaviour"
+reason = "A new `exact-version-pin` warning fires on exact-version (`=`) Requires:/BuildRequires: pins, so pins that couple two independently-released packages get a human audit; the frozen 2.10.0 reference has no such check. A pin on the package's own EVR (the same-source sibling pattern) is credited, as are generated (find-requires) dependencies and `rpmlib(...)` capabilities."
+since = "0.4.5"
+
+[[divergence]]
+case = "global"
 check = "tmpfile-not-in-filelist"
 kind = "behaviour"
 reason = "The reference (TmpFilesCheck._check_tmpfile_in_filelist) emits one finding per matching tmpfiles.d line, preserving duplicates and file order; the port collects the missing paths, then sorts and dedups them, emitting one finding per path in sorted order. Duplicate lines for the same path produce one finding instead of several, and findings come out sorted rather than in file order."

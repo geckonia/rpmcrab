@@ -33,7 +33,7 @@ use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::Pkg;
 use crate::pkg::dep::{
-    DepInfo, RPMSENSE_EQUAL, RPMSENSE_FIND_REQUIRES, RPMSENSE_GREATER, RPMSENSE_LESS,
+    DepInfo, DepLeaf, RPMSENSE_EQUAL, RPMSENSE_FIND_REQUIRES, RPMSENSE_GREATER, RPMSENSE_LESS,
     version_to_string,
 };
 use crate::pkg::pkgfile::is_reg;
@@ -580,6 +580,34 @@ impl TagsCheck {
                         &[&leaf_value],
                     );
                 }
+                // Issue #1665: an exact-version pin (`Requires: foo =
+                // X.Y.Z`) couples two independently-released packages,
+                // so every update of either one opens a window where the
+                // other is unresolvable in Factory. Default to a `>=`
+                // floor. A pin on the package's own EVR is the
+                // same-source sibling pattern (`Requires: %{name} =
+                // %{version}-%{release}`) and is credited; a genuine
+                // 1:1 lockstep pin on another version still fires as a
+                // warning for a human to confirm. Generated
+                // (find-requires) dependencies are not packager-written
+                // pins, and `rpmlib(...)` capabilities are installer
+                // contracts, so neither fires. Runs over requires plus
+                // prereq, which on a source package is BuildRequires.
+                if (leaf.flags & (RPMSENSE_LESS | RPMSENSE_GREATER | RPMSENSE_EQUAL))
+                    == RPMSENSE_EQUAL
+                    && leaf.version.is_some()
+                    && leaf.flags & RPMSENSE_FIND_REQUIRES == 0
+                    && !leaf.name.starts_with("rpmlib(")
+                    && !same_evr_pin(pkg, &leaf)
+                {
+                    add_info(
+                        out,
+                        Level::Warning,
+                        pkg,
+                        "exact-version-pin",
+                        &[&leaf_value],
+                    );
+                }
                 // Issue #1443/#1444: check every requirement, not just the first.
                 for req in &self.invalid_requires {
                     if is_match(req, &leaf.name) {
@@ -994,6 +1022,28 @@ fn format_require(dep: &DepInfo) -> String {
         s.push_str(&dep.evr_string());
     }
     s
+}
+
+/// Whether an exact-version pin names the package's own EVR: the
+/// same-source sibling pattern (`Requires: %{name} =
+/// %{version}-%{release}`, or the version-only `= %{version}` form).
+/// A version-only pin credits on the version alone; a pin carrying a
+/// release or an epoch must match those too.
+fn same_evr_pin(pkg: &Pkg, leaf: &DepLeaf) -> bool {
+    let Some(version) = leaf.version.as_deref() else {
+        return false;
+    };
+    if version != pkg.tag_str(Tag::VERSION).as_deref().unwrap_or("") {
+        return false;
+    }
+    if let Some(release) = leaf.release.as_deref()
+        && release != pkg.tag_str(Tag::RELEASE).as_deref().unwrap_or("")
+    {
+        return false;
+    }
+    // RPM treats a missing epoch as 0, so the comparison normalises
+    // both sides the same way.
+    leaf.epoch.unwrap_or(0) == pkg.tag_i64(Tag::EPOCH).unwrap_or(0)
 }
 
 /// Compare two EVRs with rpm's segmented algorithm: -1/0/1.
@@ -4948,6 +4998,156 @@ mod tests {
         let results = run_check(&pkg);
         let hits = tag_hits(&results, "epoch-tag");
         assert_eq!(hits.len(), 0, "all: {results:?}");
+    }
+
+    #[test]
+    fn exact_version_pin_fires_on_requires_and_prereq() {
+        // #1665: a bare `=` pin on an unrelated name fires once per
+        // pinned leaf, in Requires and in prereq alike; the fixture
+        // is tags-emission-pins 1.0-1.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![DepInfo {
+            name: "foo".to_string(),
+            flags: RPMSENSE_EQUAL,
+            epoch: None,
+            version: Some("1.2.3".to_string()),
+            release: None,
+        }];
+        pkg.prereq = vec![DepInfo {
+            name: "bar".to_string(),
+            flags: RPMSENSE_EQUAL,
+            epoch: None,
+            version: Some("2.0".to_string()),
+            release: Some("1".to_string()),
+        }];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "exact-version-pin");
+        assert_eq!(hits.len(), 2, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: exact-version-pin foo = 1.2.3"
+        );
+        assert_eq!(
+            hits[1].1,
+            "tags-emission-pins.noarch: W: exact-version-pin bar = 2.0-1"
+        );
+    }
+
+    #[test]
+    fn exact_version_pin_same_evr_sibling_is_quiet() {
+        // #1665: the same-source sibling pattern -- a pin on the
+        // package's own EVR, with or without the release -- is
+        // credited, as are floors, ceilings, unversioned deps,
+        // `rpmlib(...)` capabilities and generated dependencies.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "tags-emission-pins".to_string(),
+                flags: RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("1.0".to_string()),
+                release: Some("1".to_string()),
+            },
+            DepInfo {
+                name: "tags-emission-pins-sub".to_string(),
+                flags: RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("1.0".to_string()),
+                release: None,
+            },
+            DepInfo {
+                name: "foo".to_string(),
+                flags: RPMSENSE_GREATER | RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("1.2.3".to_string()),
+                release: None,
+            },
+            DepInfo {
+                name: "bar".to_string(),
+                flags: RPMSENSE_LESS | RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("9.9".to_string()),
+                release: None,
+            },
+            DepInfo {
+                name: "baz".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "rpmlib(CompressedFileNames)".to_string(),
+                flags: RPMSENSE_EQUAL,
+                epoch: None,
+                version: Some("3.0.4".to_string()),
+                release: Some("1".to_string()),
+            },
+            DepInfo {
+                name: "qux".to_string(),
+                flags: RPMSENSE_EQUAL | RPMSENSE_FIND_REQUIRES,
+                epoch: None,
+                version: Some("1.0".to_string()),
+                release: None,
+            },
+            DepInfo {
+                name: "tags-emission-pins-zero".to_string(),
+                flags: RPMSENSE_EQUAL,
+                epoch: Some(0),
+                version: Some("1.0".to_string()),
+                release: Some("1".to_string()),
+            },
+        ];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "exact-version-pin").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn exact_version_pin_fires_on_rich_leaf() {
+        // #1665: a rich term pins its own leaf (`foo = 1.2.3` inside
+        // `(foo = 1.2.3 or bar)`), and the leaf detail names the pin.
+        // The pinned version differs from the fixture's own 1.0, or
+        // the same-EVR sibling credit would silence it.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![DepInfo {
+            name: "(foo = 1.2.3 or bar)".to_string(),
+            flags: 0,
+            epoch: None,
+            version: None,
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "exact-version-pin");
+        assert_eq!(hits.len(), 1, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: exact-version-pin foo = 1.2.3"
+        );
+    }
+
+    #[test]
+    fn exact_version_pin_fires_on_source_buildrequires() {
+        // #1665: on a source package the same list is BuildRequires,
+        // and a pin there fires the same way.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.is_source = true;
+        pkg.requires = vec![DepInfo {
+            name: "foo".to_string(),
+            flags: RPMSENSE_EQUAL,
+            epoch: None,
+            version: Some("1.2.3".to_string()),
+            release: None,
+        }];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "exact-version-pin");
+        assert_eq!(hits.len(), 1, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: exact-version-pin foo = 1.2.3"
+        );
     }
 }
 
