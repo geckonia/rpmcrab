@@ -9,6 +9,10 @@
 # source), whose bytes match no source in the run, so it stays quiet.
 # The source is the pinned prebuilt-true blob committed beside the
 # spec; the build script places it into SOURCES before rpmbuild runs.
+# The shared body asserts the built payload still hashes to the
+# blob: the blob is already stripped, so brp strip leaves it alone
+# today, but a re-pinned unstripped blob would come out stripped and
+# the firing arm would silently stop firing.
 #
 # Usage: bash tests/parity/pkg/inputs/build-sourceprobe-fixtures.sh
 # Needs: podman (or PODMAN=/path/to/podman), an openSUSE container image
@@ -24,5 +28,6 @@ source "$here/build-fixtures-lib.sh"
 SPEC=sourceprobe.spec
 EXPECTED=(sourceprobe-1.0-1.noarch.rpm sourceprobe-false-1.0-1.noarch.rpm sourceprobe-1.0-1.src.rpm)
 EXTRA_SOURCES=(prebuilt-true)
+PAYLOAD_ASSERTS=(usr/bin/sourceprobe-true:prebuilt-true)
 
 build_fixtures

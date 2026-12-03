@@ -7,12 +7,17 @@
 #   EXPECTED      the RPM file names the build must produce
 #   EXTRA_SOURCES files in this directory to copy into SOURCES before
 #                 the build (sourceprobe: the pinned prebuilt-true blob)
+#   PAYLOAD_ASSERTS payload-path:source-file pairs whose built payload
+#                 must still hash to the source file (sourceprobe:
+#                 the shipped /usr/bin/sourceprobe-true must stay
+#                 byte-identical to the pinned blob)
 #   PODMAN / IMAGE may be overridden from the environment, as before.
 #
 # The build runs in the container; the built RPMs are validated there
 # (each expected file parses, binary RPMs share one SOURCERPM naming
-# the source RPM, every RPM carries a non-empty payload, and the built
-# set is exactly EXPECTED) and staged. Only then does the publish step
+# the source RPM, every RPM carries a non-empty payload, the built
+# set is exactly EXPECTED, and each PAYLOAD_ASSERTS payload still
+# hashes to its source file) and staged. Only then does the publish step
 # move the staged files over the committed fixtures, so a failed build
 # never touches them (issue #804); each file moves by rename, so no
 # single file is ever partially written, but a mid-publish failure can
@@ -25,7 +30,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 build_fixtures() {
-    local here work podman_bin image build validate count name src
+    local here work podman_bin image build validate count name src asserts pair path sha
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     # Inside $here so the stage and the destination share a filesystem
     # and the publish mv is a rename, not a copy: mktemp -d honors
@@ -60,6 +65,24 @@ build_fixtures() {
     for src in ${EXTRA_SOURCES[@]+"${EXTRA_SOURCES[@]}"}; do
         cp -p "$here/$src" "$work/rpmbuild/SOURCES/"
     done
+
+    # Each PAYLOAD_ASSERTS pair names a payload path inside a built
+    # RPM and the source file it must still hash to. The host hashes
+    # the committed source; the container compares that digest
+    # against the RPM header file digest of the built payload, so a
+    # build step that rewrites the bytes (brp strip on a re-pinned
+    # unstripped blob) fails the build instead of silently breaking
+    # the finding the payload pins. The
+    # ${array[@]+"${array[@]}"} form is the same bash 3.2 guard as
+    # for EXTRA_SOURCES above.
+    asserts=""
+    for pair in ${PAYLOAD_ASSERTS[@]+"${PAYLOAD_ASSERTS[@]}"}; do
+        path=${pair%%:*}
+        src=${pair##*:}
+        sha=$(sha256sum "$here/$src" | awk '{print $1}')
+        asserts="$asserts $path:$sha"
+    done
+    asserts=${asserts# }
 
     # The validation runs in the container, where rpm can read the
     # built packages; EXPECTED travels as an environment variable so
@@ -116,7 +139,44 @@ fi
 if [ -z "$sourcerpm" ] || [ ! -f "/work/rpmbuild/SRPMS/$sourcerpm" ]; then
     echo "error: no source RPM $sourcerpm was built" >&2
     exit 1
-fi'
+fi
+# A pinned prebuilt blob is only a pin if the built payload still
+# carries its bytes: the blob is already stripped, so brp strip is a
+# no-op on it today, but a re-pinned unstripped blob would come out
+# stripped and the firing arm would silently stop firing. Each
+# PAYLOAD_ASSERTS entry names a payload path and the sha256 its
+# source file hashes to; the digest comes from the RPM header, so no
+# payload extraction is needed. FILEDIGESTALGO 8 is SHA256; any
+# other algorithm fails loudly instead of comparing digests across
+# algorithms. The find is the same checked -print -quit form as the
+# loop above, over the expected binary RPMs only.
+for pair in ${PAYLOAD_ASSERTS:-}; do
+    path=${pair%%:*}
+    want=${pair##*:}
+    found=""
+    for name in $EXPECTED; do
+        case "$name" in
+            *.src.rpm) continue ;;
+        esac
+        if ! f=$(find /work/rpmbuild/RPMS /work/rpmbuild/SRPMS -name "$name" -print -quit); then
+            echo "error: find failed for $name" >&2
+            exit 1
+        fi
+        if rpm -qpl "$f" | grep -Fxq "/$path"; then
+            found="$f"
+            break
+        fi
+    done
+    if [ -z "$found" ]; then
+        echo "error: no built RPM ships /$path" >&2
+        exit 1
+    fi
+    got=$(rpm -qp --queryformat "[%{FILENAMES} %{FILEDIGESTALGO}:%{FILEDIGESTS}\n]" "$found" | awk -v want="/$path" '\''$1 == want {print $2}'\'')
+    if [ "$got" != "8:$want" ]; then
+        echo "error: payload /$path digest $got, expected 8:$want" >&2
+        exit 1
+    fi
+done'
 
     build="zypper -n in -y rpm-build >/dev/null"
     build="$build && rpmbuild -ba --define \"_topdir /work/rpmbuild\" /work/rpmbuild/SPECS/$SPEC"
@@ -125,6 +185,7 @@ fi'
     "$podman_bin" run --rm \
         -v "$work:/work:z" \
         -e "EXPECTED=${EXPECTED[*]}" \
+        -e "PAYLOAD_ASSERTS=$asserts" \
         "$image" \
         bash -c "$build"
 
