@@ -303,7 +303,7 @@ impl TagsCheck {
             license_exception_re: Regex::new(r"([^(\s]+)\s(?:WITH|with)\s([^)\s]+)").expect("static regex"),
             pkg_config_re: Regex::new(r"^/usr/(?:lib\d*|share)/pkgconfig/").expect("static regex"),
             tag_re: Regex::new(r"(?i)^((?:Auto(?:Req|Prov|ReqProv)|Build(?:Arch(?:itectures)?|Root)|(?:Build)?Conflicts|(?:Build)?(?:Pre)?Requires|Copyright|(?:CVS|SVN)Id|Dist(?:ribution|Tag|URL)|DocDir|(?:Build)?Enhances|Epoch|Exclude(?:Arch|OS)|Exclusive(?:Arch|OS)|Group|Icon|License|Name|No(?:Patch|Source)|Obsoletes|Packager|Patch\d*|Prefix(?:es)?|Provides|(?:Build)?Recommends|Release|RHNPlatform|Serial|Source\d*|(?:Build)?Suggests|Summary|(?:Build)?Supplements|(?:Bug)?URL|Vendor|Version)(?:\([^)]+\))?:)\s*\S").expect("static regex"),
-            isa_qualifier_re: Regex::new(r"^(.+)\([A-Za-z0-9_]+-(?:32|64)\)$")
+            isa_qualifier_re: Regex::new(r"^(.+)\(([A-Za-z0-9_]+-(?:32|64))\)$")
                 .expect("static regex"),
             spellchecker: if config.mini_mode {
                 None
@@ -1009,32 +1009,82 @@ impl FamilyRequirer {
     }
 }
 
-/// The stem of a dependency name carrying a trailing `(word-32|64)`
-/// suffix — `libfoo(x86-64)` yields `libfoo` — or `None` when the name
-/// carries no such suffix. The suffix has the shape of an ISA qualifier
-/// (`(x86-64)`, `(x86-32)`, `(aarch64-64)`): the form `%{?_isa}` expands
-/// to in the built package. The match is shape-only: any trailing
-/// `(word-32|64)` matches, including a non-ISA suffix such as
-/// `pkgconfig(foo-64)`. Any other trailing parenthesised suffix is part
-/// of the name — a soname's `()(64bit)`, a capability's argument, a
-/// `(foo-1)` version-style suffix — so those do not match.
+/// The stem of a dependency name carrying a trailing ISA qualifier —
+/// `libfoo(x86-64)` yields `libfoo` — or `None` when the name carries
+/// no such suffix. The qualifier is one of the words rpm's `%{?_isa}`
+/// can expand to (`%__isa_name-%__isa_bits` per platform), checked by
+/// `is_isa_qualifier`; a same-shaped non-ISA suffix such as
+/// `pkgconfig(foo-64)` does not match. Any other trailing
+/// parenthesised suffix is part of the name — a soname's `()(64bit)`,
+/// a capability's argument, a `(foo-1)` version-style suffix — so
+/// those do not match.
 fn isa_qualifier_stem<'a>(name: &'a str, re: &Regex) -> Option<&'a str> {
     let Ok(Some(caps)) = re.captures(name) else {
         return None;
     };
+    let word = caps.get(2)?.as_str();
+    if !is_isa_qualifier(word) {
+        return None;
+    }
     caps.get(1).map(|m| m.as_str())
 }
 
-/// Whether a bare qualifier word is an ISA qualifier — `x86-64`,
-/// `x86-32`, `aarch64-64`: a name plus a 32/64 bit width. The qualifier
-/// field of a rich-expression leaf holds the word without parens.
+/// Whether a bare qualifier word is an ISA qualifier — one of the
+/// words rpm's `%{?_isa}` can expand to (`%__isa_name-%__isa_bits`
+/// per platform, rpm `installplatform`): `x86-64`, `x86-32`,
+/// `aarch-64`, and the other arch families. The qualifier field of a
+/// rich-expression leaf holds the word without parens. A same-shaped
+/// non-ISA word such as `foo-64` is not one. The ARM arm matches the
+/// `armv<digits><lowercase>-32` shape rather than rpm's finite ARM
+/// arch list (see `is_arm_isa_qualifier`).
 fn is_isa_qualifier(q: &str) -> bool {
-    let Some((name, bits)) = q.rsplit_once('-') else {
+    matches!(
+        q,
+        "x86-32"
+            | "x86-64"
+            | "aarch-64"
+            | "ppc-32"
+            | "ppc-64"
+            | "s390-32"
+            | "s390-64"
+            | "sparc-32"
+            | "sparc-64"
+            | "ia-64"
+            | "sh-32"
+            | "alpha-64"
+            | "mips-32"
+            | "mips-64"
+            | "mipsr6-32"
+            | "mipsr6-64"
+            | "m68k-32"
+            | "riscv-64"
+            | "loongarch-64"
+            | "e2k-64"
+    ) || is_arm_isa_qualifier(q)
+}
+
+/// Whether a bare qualifier word is an ARM ISA qualifier. rpm's
+/// `installplatform` derives the ARM ISA name from the arch itself
+/// (`armv7hl-32`, `armv6l-32`), so the family part is the arch name,
+/// not a fixed word; only the 32-bit form exists. The shape is
+/// accepted, not enumerated: a non-existent spelling such as
+/// `armv7-32` can only appear in a hand-written dependency, never
+/// from a real `%{?_isa}` expansion.
+fn is_arm_isa_qualifier(q: &str) -> bool {
+    let Some(family) = q.strip_suffix("-32") else {
         return false;
     };
-    !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && (bits == "32" || bits == "64")
+    if family == "arm" {
+        return true;
+    }
+    let Some(rest) = family.strip_prefix("armv") else {
+        return false;
+    };
+    let split = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let (digits, suffix) = rest.split_at(split);
+    !digits.is_empty() && suffix.chars().all(|c| c.is_ascii_lowercase())
 }
 
 /// `formatRequire`: `name [<|>|= version]`.
@@ -5524,6 +5574,146 @@ mod tests {
         assert!(
             tag_hits(&results, "isa-qualified-dependency").is_empty(),
             "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_quiet_on_non_isa_word_suffix() {
+        // #1686: a same-shaped non-ISA suffix stays quiet — the
+        // qualifier word must be one rpm's `%{?_isa}` can expand to,
+        // not any `word-32|64`. `pkgconfig(libpcre2-32)` is the measured
+        // real-world case (rizin-devel on Tumbleweed); `aarch64-64` is
+        // not an rpm ISA word (aarch64's is `aarch-64`).
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "pkgconfig(foo-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "pkgconfig(libpcre2-32)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(foo-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(aarch64-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "(bar(foo-64) or baz)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        let results = run_check(&pkg);
+        assert!(
+            tag_hits(&results, "isa-qualified-dependency").is_empty(),
+            "all: {results:?}"
+        );
+    }
+
+    #[test]
+    fn isa_qualified_dependency_fires_on_real_isa_words() {
+        // #1686: rpm-defined ISA words still fire — the tightening
+        // must not silence a genuine `%{?_isa}` expansion. One
+        // finding per qualified leaf, in Requires order.
+        let (_tmp, mut pkg) = fixture_pkg("tags-emission-pins-1.0-1.noarch.rpm");
+        pkg.requires = vec![
+            DepInfo {
+                name: "libfoo(aarch-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(ppc-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(s390-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(riscv-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(armv7hl-32)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(x86-32)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(sparc-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "libfoo(loongarch-64)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "(bar(aarch-64) or baz)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
+        let results = run_check(&pkg);
+        let hits = tag_hits(&results, "isa-qualified-dependency");
+        assert_eq!(hits.len(), 9, "all: {results:?}");
+        assert_eq!(
+            hits[0].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: libfoo(aarch-64)"
+        );
+        assert_eq!(
+            hits[4].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: libfoo(armv7hl-32)"
+        );
+        assert_eq!(
+            hits[8].1,
+            "tags-emission-pins.noarch: W: isa-qualified-dependency Requires: bar(aarch-64)"
         );
     }
 
