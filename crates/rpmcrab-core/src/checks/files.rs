@@ -245,6 +245,15 @@ fn mingw_sysroot_devel_exempt(pkg_name: &str, fname: &str) -> bool {
         && matches!(segments.next(), Some("sys-root"))
 }
 
+/// Whether `fname` is a JavaScript source file: `.js`, `.mjs` or
+/// `.cjs` (issue #1683). Only these are the module's dependency
+/// payload for `private-js-in-nodejs-sitelib`: a vendored README,
+/// LICENSE, `package.json`, data file or native addon is not JS and
+/// draws nothing, so a module with no JS files at all stays quiet.
+fn is_nodejs_script_file(fname: &str) -> bool {
+    fname.ends_with(".js") || fname.ends_with(".mjs") || fname.ends_with(".cjs")
+}
+
 /// The top-level module installed under `%{nodejs_sitelib}` in
 /// `fname`: the first path component, or `@scope/name` for a scoped
 /// module. `None` when `fname` is not under the sitelib
@@ -8195,6 +8204,13 @@ impl FilesCheck {
         // global tree. A package installing its own module stays
         // quiet, as does the node runtime itself, which owns the tree
         // and ships its bundled tools (npm, corepack) in it.
+        // Issue #1683: only JavaScript files are the module's
+        // dependency payload -- a vendored README, LICENSE or
+        // package.json inside a private module is not JS and draws
+        // nothing, and a module with no JS files at all stays quiet.
+        if !is_nodejs_script_file(fname) {
+            return;
+        }
         let Some(module) = nodejs_sitelib_module(fname) else {
             return;
         };
@@ -19012,6 +19028,30 @@ print("hi")
         // The lib64 sitelib counts too.
         let lines = sitelib_lines("myapp", &["/usr/lib64/node_modules/lodash/index.js"]);
         assert_eq!(lines.len(), 1, "lib64 sitelib must fire: {lines:?}");
+        // Only JavaScript files are the payload (issue #1683): a
+        // vendored README, LICENSE, package.json, data file,
+        // declaration file or native addon inside a private module
+        // stays quiet, and a module with no JS files at all draws
+        // nothing.
+        for fname in [
+            "/usr/lib/node_modules/lodash/README.md",
+            "/usr/lib/node_modules/lodash/LICENSE",
+            "/usr/lib/node_modules/lodash/package.json",
+            "/usr/lib/node_modules/lodash/data.json",
+            "/usr/lib/node_modules/lodash/index.d.ts",
+            "/usr/lib/node_modules/lodash/binding.node",
+        ] {
+            let lines = sitelib_lines("myapp", &[fname]);
+            assert!(lines.is_empty(), "{fname} must be quiet: {lines:?}");
+        }
+        // The other JavaScript extensions fire too.
+        for fname in [
+            "/usr/lib/node_modules/lodash/index.mjs",
+            "/usr/lib/node_modules/lodash/index.cjs",
+        ] {
+            let lines = sitelib_lines("myapp", &[fname]);
+            assert_eq!(lines.len(), 1, "{fname} must fire: {lines:?}");
+        }
         // A package installing its own module stays quiet, with or
         // without the nodejs- prefix.
         for pkg_name in ["foo", "nodejs-foo"] {

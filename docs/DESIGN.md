@@ -185,8 +185,8 @@ case or an explicit ledger entry):
   `W: static-library-in-main-or-devel-package` from `.a` files in main or
   `-devel` packages (replacing the reference's `W:
   devel-file-in-non-devel-package` for archives), and new `W:
-  private-js-in-nodejs-sitelib` from files under `%{nodejs_sitelib}`
-  that are not the package's own module.
+  private-js-in-nodejs-sitelib` from JavaScript files under
+  `%{nodejs_sitelib}` that are not the package's own module.
 - `LogrotateCheck`: `/usr/etc/logrotate.d/` is now also accepted.
 
 **The extra checks** (see §7.3, §8): the flavour enables **11 openSUSE-only
