@@ -3077,9 +3077,23 @@ pub struct SpecCheck {
     /// manual-strip scan: a strip on a line the depth covers sits in
     /// a conditional arm.
     strip_if_depth: u32,
-    /// #1650: the here-document delimiter the manual-strip scan is
-    /// inside, if any: a heredoc body is content, not a command.
-    strip_heredoc: Option<String>,
+    /// #1650/#1669: the here-document delimiters the manual-strip
+    /// scan is inside, outermost first: a heredoc body is content,
+    /// not a command. A queue, not one delimiter: one line can open
+    /// several heredocs (`cat <<A <<B`), whose bodies follow in
+    /// order.
+    strip_heredocs: Vec<String>,
+    /// #1669: a `%install` line continued with a trailing
+    /// backslash: the partial logical line, scanned once its
+    /// continuation arrives (mirrors `license_install_join`).
+    strip_join: String,
+    /// #1695: the physical line the pending `strip_join`
+    /// started on, and whether any rpm conditional covered
+    /// that line: a flushed join fires at its start line,
+    /// under the conditional context of its first line --
+    /// not the line (or `%if`) that ends it.
+    strip_join_start: Option<u32>,
+    strip_join_cond_empty: bool,
     /// #1657: every plain `%pytest` invocation seen in `%check`
     /// (line number, line text, conditional context at the line),
     /// and every `%pytest_arch` invocation's conditional context.
@@ -3246,7 +3260,10 @@ impl SpecCheck {
             build_testing_on: false,
             install_post_nil: false,
             strip_if_depth: 0,
-            strip_heredoc: None,
+            strip_heredocs: Vec::new(),
+            strip_join: String::new(),
+            strip_join_start: None,
+            strip_join_cond_empty: true,
             pytest_plain: Vec::new(),
             pytest_arch: Vec::new(),
             sc_defines: Vec::new(),
@@ -3442,6 +3459,9 @@ impl Check for SpecCheck {
             self.check_line(pkg, out, line);
         }
         pkg.current_linenum.set(None);
+        // A continuation left open at the end of the file is
+        // scanned rather than dropped (#1695).
+        self.flush_manual_strip(pkg, out);
         self.flush_license_marking(pkg, out);
         self.flush_check_soundness(pkg, out);
         self.flush_python_pytest_arch(pkg, out);
@@ -3581,7 +3601,10 @@ impl Check for SpecCheck {
         self.build_testing_on = false;
         self.install_post_nil = false;
         self.strip_if_depth = 0;
-        self.strip_heredoc = None;
+        self.strip_heredocs.clear();
+        self.strip_join.clear();
+        self.strip_join_start = None;
+        self.strip_join_cond_empty = true;
         self.pytest_plain.clear();
         self.pytest_arch.clear();
         self.sc_defines.clear();
@@ -3928,6 +3951,10 @@ impl SpecCheck {
         self.checkline_break_space(pkg, out, line);
         self.checkline_license_marking(pkg, line);
         if self.checkline_section(pkg, out, line) {
+            // A section header ends a pending manual-strip
+            // continuation: flush it here, at its start line,
+            // rather than on the next body line (#1695).
+            self.flush_manual_strip(pkg, out);
             return;
         }
         self.checkline_copyright_comment(line);
@@ -4192,6 +4219,19 @@ impl SpecCheck {
         }
     }
 
+    /// Scan a pending manual-strip continuation, if any, at its
+    /// first line under that line's conditional context (#1695).
+    fn flush_manual_strip(&mut self, pkg: &SpecPkg, out: &mut Filter) {
+        if self.strip_join.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.strip_join);
+        let start = self.strip_join_start.take().unwrap_or(0);
+        let cond_empty = self.strip_join_cond_empty;
+        self.strip_join_cond_empty = true;
+        self.scan_manual_strip_logical(pkg, out, &pending, start, cond_empty);
+    }
+
     /// #1650: a manual `strip` in `%install` fights the build's own
     /// stripping -- rpm strips the installed binaries and splits the
     /// debug info into `-debuginfo` itself -- and is a reviewer
@@ -4201,43 +4241,136 @@ impl SpecCheck {
     /// tracked across lines in `strip_if_depth`) is a deliberate
     /// scoped choice the checker does not second-guess, a
     /// here-document body is content rather than a command, and an
-    /// invocation that strips nothing in place (`-o`/`--output`,
-    /// `--version`/`--help`/`--info`, `-h`/`-V`) is not a manual
+    /// invocation that strips nothing in place (`-o`/`--output-file`,
+    /// `--version`/`--help`/`--info`, including abbreviations unique
+    /// among those long options) is not a manual
     /// strip of the installed file. A bare `--only-keep-debug` still
     /// strips in place, so it fires. A bare `strip` with no file
     /// argument fires too: it dumps its usage and breaks the build
-    /// (cyrus-sasl). One finding per line, at the first unconditional
+    /// (cyrus-sasl). The strip need not sit at command position:
+    /// `find -exec strip`, `xargs strip`, `llvm-strip`/`eu-strip`,
+    /// `$(strip ...)` and backtick `` `strip ...` ``, `command
+    /// strip`, a `while`/`until` condition and `env -i strip` all
+    /// count. A backslash-continued command is judged as one
+    /// logical line. One finding per line, at the first unconditional
     /// strip on it.
     fn checkline_manual_strip(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
         if self.current_section != "install" {
+            // A continuation left open at the section end: scan
+            // what was collected rather than drop it.
+            self.flush_manual_strip(pkg, out);
             self.strip_if_depth = 0;
-            self.strip_heredoc = None;
-            return;
-        }
-        if !self.cond_stack.is_empty() {
+            self.strip_heredocs.clear();
             return;
         }
         // A here-document body is content, not a command: only its
-        // terminator line ends the body.
-        if let Some(delim) = &self.strip_heredoc {
-            if without_newline(line).trim() == delim {
-                self.strip_heredoc = None;
+        // terminator line ends the body. The terminator is the
+        // front of the queue: one line can open several heredocs
+        // (`cat <<A <<B`), whose bodies follow in order.
+        if !self.strip_heredocs.is_empty() {
+            if without_newline(line).trim() == self.strip_heredocs[0] {
+                self.strip_heredocs.remove(0);
             }
             return;
         }
-        let code = match comment_start_pos(line) {
-            Some(pos) => &line[..pos],
-            None => line,
+        // An rpm conditional line is not shell: it cannot
+        // continue the pending command, so the join ends before
+        // it -- judged under the context of its first line, not
+        // the conditional's (#1695). (Word list mirrors
+        // `checkline_cond_stack`.)
+        if !self.strip_join.is_empty()
+            && matches!(
+                line.split_whitespace().next().unwrap_or(""),
+                "%if"
+                    | "%ifarch"
+                    | "%ifnarch"
+                    | "%ifos"
+                    | "%ifnos"
+                    | "%ifdef"
+                    | "%ifndef"
+                    | "%ifexpr"
+                    | "%elif"
+                    | "%elifarch"
+                    | "%elifnarch"
+                    | "%elifos"
+                    | "%elifnos"
+                    | "%else"
+                    | "%endif"
+            )
+        {
+            self.flush_manual_strip(pkg, out);
+            return;
+        }
+        // A trailing backslash joins the next physical line into
+        // this command; scan the logical line once it is complete
+        // (mirrors the `license_install_join` pattern).
+        let joined = !self.strip_join.is_empty();
+        let mut logical = std::mem::take(&mut self.strip_join);
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        logical.push_str(line);
+        let trailing = logical.bytes().rev().take_while(|b| *b == b'\\').count();
+        if trailing % 2 == 1 {
+            logical.pop();
+            if !joined {
+                // The finding belongs to this first physical
+                // line, under the conditional context of this
+                // line (#1695).
+                self.strip_join_start = Some(pkg.current_linenum.get().unwrap_or(0));
+                self.strip_join_cond_empty = self.cond_stack.is_empty();
+            }
+            self.strip_join = logical;
+            return;
+        }
+        let start = self
+            .strip_join_start
+            .take()
+            .unwrap_or_else(|| pkg.current_linenum.get().unwrap_or(0));
+        let cond_empty = if joined {
+            self.strip_join_cond_empty
+        } else {
+            self.cond_stack.is_empty()
+        };
+        self.strip_join_cond_empty = true;
+        self.scan_manual_strip_logical(pkg, out, &logical, start, cond_empty);
+    }
+
+    /// Judge one complete logical `%install` line for a manual
+    /// strip. The shell-`if` bookkeeping always runs -- even on a
+    /// line an rpm conditional quiets -- so an `if` opened inside
+    /// `%if...%endif` and closed outside it cannot desync
+    /// `strip_if_depth`; only the firing itself is suppressed
+    /// while `cond_stack` is non-empty (#1669). The finding is
+    /// reported at `start_linenum` -- the logical line's first
+    /// physical line -- under `cond_empty`, the conditional
+    /// context of that first line: a join flushed at a section
+    /// end or an rpm conditional still belongs to where the
+    /// command started (#1695).
+    fn scan_manual_strip_logical(
+        &mut self,
+        pkg: &SpecPkg,
+        out: &mut Filter,
+        logical: &str,
+        start_linenum: u32,
+        cond_empty: bool,
+    ) {
+        let code = match comment_start_pos(logical) {
+            Some(pos) => &logical[..pos],
+            None => logical,
         };
         let mut depth = self.strip_if_depth;
         let mut fired = false;
         for stmt in split_statements(code) {
+            // The strip in an `if`/`while`/`until` condition runs
+            // unconditionally, so it is judged here; the arm the
+            // `if` opens starts after `then`.
+            let stmt_fires = !fired
+                && depth == 0
+                && (strip_use_of(&stmt.text) == Some(StripUse::Manual)
+                    || subst_strip_use(&stmt.text) == Some(StripUse::Manual));
             match effective_keyword(&stmt.text).as_deref() {
                 Some("if") => {
-                    // The strip in the condition itself runs
-                    // unconditionally, so it is judged here; the arm
-                    // the `if` opens starts after `then`.
-                    if !fired && depth == 0 && strip_use_of(&stmt.text) == Some(StripUse::Manual) {
+                    if stmt_fires {
                         fired = true;
                     }
                     depth = depth.saturating_add(1);
@@ -4246,7 +4379,7 @@ impl SpecCheck {
                     depth = depth.saturating_sub(1);
                 }
                 _ => {
-                    if !fired && depth == 0 && strip_use_of(&stmt.text) == Some(StripUse::Manual) {
+                    if stmt_fires {
                         fired = true;
                     }
                 }
@@ -4254,17 +4387,20 @@ impl SpecCheck {
         }
         self.strip_if_depth = depth;
         // A here-document opened on this line starts after it.
-        if self.strip_heredoc.is_none() {
-            self.strip_heredoc = heredoc_delimiter(code);
-        }
-        if fired {
+        self.strip_heredocs.extend(heredoc_delimiters(code));
+        if fired && cond_empty {
+            // The finding belongs to the logical line's first
+            // physical line, not the line that completed it.
+            let saved_linenum = pkg.current_linenum.get();
+            pkg.current_linenum.set(Some(start_linenum));
             self.info(
                 out,
                 pkg,
                 Level::Warning,
                 "manual-strip-in-install",
-                &[without_newline(line).trim()],
+                &[logical.trim()],
             );
+            pkg.current_linenum.set(saved_linenum);
         }
     }
 
@@ -7660,10 +7796,9 @@ fn runner_of(stmt: &str) -> Option<Runner> {
 enum StripUse {
     /// An unconditional strip of an installed file.
     Manual,
-    /// The strip sits in a shell conditional arm (`then`/`else`/`elif`).
-    Conditional,
-    /// The strip strips nothing in place (`-o`/`--output`,
-    /// `--version`/`--help`/`--info`).
+    /// The strip strips nothing in place (`-o`/`--output-file`,
+    /// `--version`/`--help`/`--info`, including abbreviations unique
+    /// among those long options).
     NonStripping,
 }
 
@@ -7682,31 +7817,82 @@ fn stmt_words(stmt: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `word` names a strip command: `strip` -- bare or
+/// absolute -- or its `llvm-strip`/`eu-strip` siblings (#1669),
+/// or the `%{__strip}`/`%__strip` macro.
+fn is_strip_word(word: &str) -> bool {
+    let base = word.rsplit('/').next().unwrap_or(word);
+    base == "strip"
+        || base == "llvm-strip"
+        || base == "eu-strip"
+        || word == "%{__strip}"
+        || word == "%__strip"
+}
+
 /// The `strip` invocation a statement carries, if any. The command
-/// word must be `strip` -- bare, absolute (`/usr/bin/strip`), or the
-/// `%{__strip}`/`%__strip` macro -- reached past assignments, `env`,
-/// `!`, a leading `if` (whose condition runs unconditionally) and a
-/// leading `do` (a loop body runs). A strip after `then`/`else`/`elif`
-/// is conditional; one whose options redirect the output or only
-/// report strips nothing in place.
+/// word must be `strip` -- bare, absolute (`/usr/bin/strip`), its
+/// `llvm-strip`/`eu-strip` siblings, or the `%{__strip}`/`%__strip`
+/// macro -- reached past assignments, `env` (with its options),
+/// `!`, a leading `if`/`while`/`until` (whose condition runs
+/// unconditionally), a leading `do` (a loop body runs) and a
+/// leading `command`. `find -exec strip` and `xargs strip` count
+/// too: the strip there is the `-exec`/`-execdir` operand, or the
+/// `xargs` command word. A strip whose options redirect the output
+/// or only report strips nothing in place. Leading `then`/`else`/
+/// `elif` words are skipped -- conditionality is the caller's job
+/// (`strip_if_depth` in `checkline_manual_strip`), not this
+/// function's.
 fn strip_use_of(stmt: &str) -> Option<StripUse> {
     let words = stmt_words(stmt);
     let mut i = 0;
-    let mut after_branch = false;
+    let mut after_env = false;
+    let mut skip_next = false;
     while i < words.len() {
+        if skip_next {
+            skip_next = false;
+            i += 1;
+            continue;
+        }
         let word = words[i];
         if word.is_empty()
             || word == "!"
-            || word == "env"
             || word == "if"
+            || word == "while"
+            || word == "until"
             || word == "do"
+            || word == "command"
+            || matches!(word, "then" | "else" | "elif")
             || is_assignment(word)
         {
             i += 1;
             continue;
         }
-        if matches!(word, "then" | "else" | "elif") {
-            after_branch = true;
+        if word == "env" {
+            // `env` may carry options before the command
+            // (`env -i strip`, `env -u FOO strip`): keep skipping
+            // `-...` words, and the value word after `-u`/`--unset`.
+            after_env = true;
+            i += 1;
+            continue;
+        }
+        if after_env && word.len() > 1 && word.starts_with('-') {
+            if word == "--" {
+                after_env = false;
+            } else if matches!(
+                word,
+                "-u" | "--unset" | "-a" | "--argv0" | "-C" | "--chdir" | "-S" | "--split-string"
+            ) {
+                // Each takes its value as the next word
+                // (`--opt=value` carries it inline, so the bare
+                // form is the only one that consumes; #1695).
+                // The signal options stay out deliberately:
+                // `--block-signal`/`--default-signal`/
+                // `--ignore-signal` take an OPTIONAL value
+                // (`--block-signal[=SIG]`), so the bare form
+                // never consumes the next word (OCR NO-GO on
+                // 1336e5b6).
+                skip_next = true;
+            }
             i += 1;
             continue;
         }
@@ -7714,11 +7900,14 @@ fn strip_use_of(stmt: &str) -> Option<StripUse> {
     }
     let word = words.get(i)?;
     let base = word.rsplit('/').next().unwrap_or(word);
-    if base != "strip" && *word != "%{__strip}" && *word != "%__strip" {
-        return None;
+    if base == "find" {
+        return find_exec_strip_use(&words[i + 1..]);
     }
-    if after_branch {
-        return Some(StripUse::Conditional);
+    if base == "xargs" {
+        return xargs_strip_use(&words[i + 1..]);
+    }
+    if !is_strip_word(word) {
+        return None;
     }
     if strip_redirects_output(&words[i + 1..]) {
         return Some(StripUse::NonStripping);
@@ -7726,14 +7915,217 @@ fn strip_use_of(stmt: &str) -> Option<StripUse> {
     Some(StripUse::Manual)
 }
 
+/// The `strip` a `find -exec`/`-execdir` operand carries, if any:
+/// the command word after `-exec`/`-execdir`, judged the way a
+/// direct strip is (a redirecting `-o` stays quiet). The operand
+/// ends at the `;`/`+` terminator.
+fn find_exec_strip_use(args: &[&str]) -> Option<StripUse> {
+    let mut result = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] != "-exec" && args[i] != "-execdir" {
+            i += 1;
+            continue;
+        }
+        let Some(cmd) = args.get(i + 1) else {
+            return result;
+        };
+        if is_strip_word(cmd) {
+            let end = args[i + 2..]
+                .iter()
+                .position(|w| matches!(*w, ";" | "+" | "\\"))
+                .map(|p| i + 2 + p)
+                .unwrap_or(args.len());
+            if strip_redirects_output(&args[i + 2..end]) {
+                if result.is_none() {
+                    result = Some(StripUse::NonStripping);
+                }
+            } else {
+                return Some(StripUse::Manual);
+            }
+        }
+        i += 2;
+    }
+    result
+}
+
+/// Whether an `xargs` option word takes its value as the next
+/// word: a separate value word only when the option carries no
+/// attached value (`-n 1`, `--max-args 1`) -- `-n1` and
+/// `--max-args=1` carry it inline.
+fn xargs_opt_takes_next(arg: &str) -> bool {
+    if let Some(long) = arg.strip_prefix("--") {
+        if long.contains('=') {
+            return false;
+        }
+        return matches!(
+            long,
+            "max-args"
+                | "delimiter"
+                | "arg-file"
+                | "max-procs"
+                | "max-lines"
+                | "max-chars"
+                | "process-slot-var"
+        );
+    }
+    let Some(short) = arg.strip_prefix('-') else {
+        return false;
+    };
+    let first = short.chars().next().unwrap_or('\0');
+    short.len() == 1 && matches!(first, 'n' | 'I' | 'd' | 'L' | 'P' | 'a' | 'E' | 's')
+}
+
+/// The `strip` an `xargs` invocation carries, if any: the command
+/// word after the `xargs` options, judged the way a direct strip
+/// is. A bare `xargs` (no command word) feeds `echo`.
+fn xargs_strip_use(args: &[&str]) -> Option<StripUse> {
+    let mut j = 0;
+    while j < args.len() {
+        let arg = args[j];
+        if arg == "--" {
+            j += 1;
+            break;
+        }
+        if arg.len() > 1 && arg.starts_with('-') {
+            j += 1;
+            if xargs_opt_takes_next(arg) {
+                j += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let cmd = args.get(j)?;
+    if !is_strip_word(cmd) {
+        return None;
+    }
+    if strip_redirects_output(&args[j + 1..]) {
+        return Some(StripUse::NonStripping);
+    }
+    Some(StripUse::Manual)
+}
+
+/// The `strip` a command-substitution span inside a statement
+/// carries, if any: the content of each `$(...)` / backtick span is
+/// judged the way a statement is, so `$(strip ...)` and
+/// `` `strip ...` `` count while `$(strip -o ...)` stays quiet.
+/// Spans inside single quotes are literal text, not substitutions;
+/// nesting recurses (`$(echo $(strip ...))`).
+fn subst_strip_use(stmt: &str) -> Option<StripUse> {
+    let b = stmt.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut i = 0;
+    let mut result = None;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if !sq => {
+                i += 2;
+                continue;
+            }
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'$' if !sq && b.get(i + 1) == Some(&b'(') => {
+                let Some(end) = subst_close(stmt, i + 2) else {
+                    return result;
+                };
+                let inner = &stmt[i + 2..end];
+                result = subst_best(result, span_strip_use(inner));
+                i = end + 1;
+                continue;
+            }
+            b'`' if !sq => {
+                let mut j = i + 1;
+                let mut end = None;
+                while j < b.len() {
+                    if b[j] == b'\\' && j + 1 < b.len() {
+                        j += 2;
+                        continue;
+                    }
+                    if b[j] == b'`' {
+                        end = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                let Some(end) = end else {
+                    return result;
+                };
+                let inner = &stmt[i + 1..end];
+                result = subst_best(result, span_strip_use(inner));
+                i = end + 1;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    result
+}
+
+/// The index of the `)` closing the `$(` whose content starts at
+/// `start`, or `None` when the substitution never closes.
+fn subst_close(text: &str, start: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut depth = 1i32;
+    let mut i = start;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if !sq => {
+                i += 2;
+                continue;
+            }
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'(' if !sq && !dq => depth += 1,
+            b')' if !sq && !dq => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Judge a substitution span's content: each top-level statement
+/// through `strip_use_of`, each nested span through
+/// `subst_strip_use`.
+fn span_strip_use(inner: &str) -> Option<StripUse> {
+    let mut result = None;
+    for stmt in split_statements(inner) {
+        result = subst_best(result, strip_use_of(&stmt.text));
+        result = subst_best(result, subst_strip_use(&stmt.text));
+    }
+    result
+}
+
+/// The stronger of two `StripUse` readings: `Manual` beats
+/// `NonStripping`, which beats nothing.
+fn subst_best(a: Option<StripUse>, b: Option<StripUse>) -> Option<StripUse> {
+    match (a, b) {
+        (Some(StripUse::Manual), _) | (_, Some(StripUse::Manual)) => Some(StripUse::Manual),
+        (Some(_), _) | (_, Some(_)) => Some(StripUse::NonStripping),
+        _ => None,
+    }
+}
+
 /// Whether `strip`'s options keep it from stripping an installed
-/// file in place: `-o`/`--output` writes the stripped copy elsewhere,
-/// and `--version`/`--help`/`--info` only report. Every other option
+/// file in place: `-o`/`--output-file` writes the stripped copy elsewhere,
+/// and `--version`/`--help`/`--info` only report -- an abbreviation of
+/// one of those long options counts too (#1669). The prefix is unique
+/// among the quiet options only: `--o`/`--out` are ambiguous against
+/// real `strip` and fail the build, so no warning is lost.
+/// Every other option
 /// (`-s`, `-g`, `--strip-unneeded`, `-R`, `-N`, `-K`, `-p`, ...) still
 /// strips the file in place -- including bare `--only-keep-debug`,
 /// which strips everything but the debug info from the file itself
 /// (binutils: "Strip everything but the debug information"; only
-/// `-o`/`--output` writes elsewhere). Option parsing stops at `--`; a
+/// `-o`/`--output-file` writes elsewhere). Option parsing stops at `--`; a
 /// short option that takes a value (`-F`, `-R`, `-N`, `-K`, `-o`)
 /// consumes the rest of its token, or the next word when the token
 /// ends there.
@@ -7746,7 +8138,17 @@ fn strip_redirects_output(args: &[&str]) -> bool {
         }
         if let Some(long) = arg.strip_prefix("--") {
             let name = long.split('=').next().unwrap_or(long);
-            if matches!(name, "output" | "version" | "help" | "info") {
+            // A prefix unique among the quiet long options counts
+            // (`--out`/`--vers` like `--output-file`/`--version`, #1669).
+            // `--o`/`--out` are ambiguous against real `strip`
+            // (`--output-file`, `--output-format`, `--output-target`,
+            // and `--only-keep-debug` for `--o` only),
+            // so such an invocation fails the build instead.
+            let matches = ["output-file", "version", "help", "info"]
+                .iter()
+                .filter(|quiet| quiet.starts_with(name))
+                .count();
+            if !name.is_empty() && matches == 1 {
                 return true;
             }
             i += 1;
@@ -7967,6 +8369,15 @@ fn heredoc_delimiter(text: &str) -> Option<String> {
             }
             b'\'' if !dq => sq = !sq,
             b'"' if !sq => dq = !dq,
+            b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) == Some(&b'<') => {
+                // A herestring (`<<<`) is not a heredoc: skip
+                // the whole run of `<`, so the second `<` is not
+                // re-read as a fresh `<<` (#1695).
+                while b.get(i) == Some(&b'<') {
+                    i += 1;
+                }
+                continue;
+            }
             b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) != Some(&b'<') => {
                 let mut j = i + 2;
                 if b.get(j) == Some(&b'-') {
@@ -8000,6 +8411,64 @@ fn heredoc_delimiter(text: &str) -> Option<String> {
         i += 1;
     }
     None
+}
+
+/// Every here-document delimiter opened on `text`, in order:
+/// one line can open several (`cat <<A <<B`), and the bodies
+/// follow in that order (#1669). A `<<` without a delimiter word
+/// is skipped and the scan continues.
+fn heredoc_delimiters(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i + 1 < b.len() {
+        match b[i] {
+            b'\\' if !sq => {
+                i += 2;
+                continue;
+            }
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) == Some(&b'<') => {
+                // A herestring (`<<<`) is not a heredoc: skip
+                // the whole run of `<`, so the second `<` is not
+                // re-read as a fresh `<<` (#1695).
+                while b.get(i) == Some(&b'<') {
+                    i += 1;
+                }
+                continue;
+            }
+            b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) != Some(&b'<') => {
+                let mut j = i + 2;
+                if b.get(j) == Some(&b'-') {
+                    j += 1;
+                }
+                while b.get(j).map(|c| *c == b' ' || *c == b'\t').unwrap_or(false) {
+                    j += 1;
+                }
+                if matches!(b.get(j), Some(b'\'') | Some(b'"') | Some(b'\\')) {
+                    j += 1;
+                }
+                let start = j;
+                while b
+                    .get(j)
+                    .map(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.' | b'-'))
+                    .unwrap_or(false)
+                {
+                    j += 1;
+                }
+                if j > start {
+                    out.push(text[start..j].to_string());
+                }
+                i = j;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Whether the `||` fallback (the statements after the runner)
@@ -15299,6 +15768,9 @@ Patch0: foo.patch
             "/usr/bin/strip %{buildroot}%{_bindir}/foo",
             "%{__strip} %{buildroot}%{_bindir}/foo",
             "/usr/bin/strip",
+            "llvm-strip %{buildroot}%{_bindir}/foo",
+            "eu-strip %{buildroot}%{_bindir}/foo",
+            "/usr/bin/llvm-strip %{buildroot}%{_bindir}/foo",
         ] {
             let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
             assert!(
@@ -15418,13 +15890,13 @@ Patch0: foo.patch
             "results: {shell_multi:?}"
         );
         // Quiet: invocations that strip nothing in place --
-        // -o/--output writes the stripped copy elsewhere, and
+        // -o/--output-file writes the stripped copy elsewhere, and
         // --version only reports. `--only-keep-debug` on its own
         // still strips in place; it only stays quiet combined
         // with -o, which writes elsewhere.
         for cmd in [
             "strip -o /tmp/foo.stripped %{buildroot}%{_bindir}/foo",
-            "strip --output=/tmp/foo.stripped %{buildroot}%{_bindir}/foo",
+            "strip --output-file=/tmp/foo.stripped %{buildroot}%{_bindir}/foo",
             "strip --only-keep-debug -o /tmp/foo.dbg %{buildroot}%{_bindir}/foo",
             "strip --version",
         ] {
@@ -15435,11 +15907,11 @@ Patch0: foo.patch
             );
         }
         // Quiet: a comment, prose mentioning strip, and other
-        // commands (only the `strip` command itself is covered).
+        // commands (`strip-nondeterminism` is a different command;
+        // `llvm-strip` fires now -- see the fires list above).
         for text in [
             "Name: foo\n%install\n# strip %{buildroot}%{_bindir}/foo\n",
             "Name: foo\n%install\necho strip the binaries\n",
-            "Name: foo\n%install\nllvm-strip %{buildroot}%{_bindir}/foo\n",
             "Name: foo\n%install\nstrip-nondeterminism %{buildroot}%{_bindir}/foo\n",
         ] {
             let results = run_mini(text);
@@ -15458,6 +15930,265 @@ Patch0: foo.patch
             1,
             "results: {heredoc:?}"
         );
+    }
+    #[test]
+    fn manual_strip_in_install_1669() {
+        // #1669 item 1: strips away from command position fire.
+        for cmd in [
+            "find %{buildroot}%{_bindir} -type f -exec strip {} \\;",
+            "find %{buildroot}%{_bindir} -type f -execdir strip {} \\;",
+            "find . -type f -exec strip {} +",
+            "echo %{buildroot}%{_bindir}/foo | xargs strip",
+            "echo %{buildroot}%{_bindir}/foo | xargs -0 strip",
+            "echo %{buildroot}%{_bindir}/foo | xargs -I {} strip {}",
+            "echo %{buildroot}%{_bindir}/foo | xargs -n 1 strip",
+            "llvm-strip %{buildroot}%{_bindir}/foo",
+            "eu-strip %{buildroot}%{_bindir}/foo",
+            "x=$(strip %{buildroot}%{_bindir}/foo)",
+            "x=`strip %{buildroot}%{_bindir}/foo`",
+            "command strip %{buildroot}%{_bindir}/foo",
+            "while strip %{buildroot}%{_bindir}/foo; do echo; done",
+            "until strip %{buildroot}%{_bindir}/foo; do echo; done",
+            "env -i strip %{buildroot}%{_bindir}/foo",
+            "env -u FOO strip %{buildroot}%{_bindir}/foo",
+            "env --ignore-environment strip %{buildroot}%{_bindir}/foo",
+            "env FOO=bar strip %{buildroot}%{_bindir}/foo",
+            "if $(strip %{buildroot}%{_bindir}/foo); then echo; fi",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // ... and their redirecting / non-strip counterparts stay quiet.
+        for cmd in [
+            "find . -type f -exec strip -o /tmp/x {} \\;",
+            "find . -type f -exec echo strip {} \\;",
+            "echo foo | xargs echo strip",
+            "echo foo | xargs strip -o /tmp/x",
+            "x=$(strip -o /tmp/x %{buildroot}%{_bindir}/foo)",
+            "command -v strip",
+            "strip-nondeterminism %{buildroot}%{_bindir}/foo",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // #1669 item 2: a `strip \` whose redirect option is on the
+        // next line is one logical line, and stays quiet.
+        let continued_quiet =
+            run_mini("Name: foo\n%install\nstrip \\\n-o /tmp/x %{buildroot}%{_bindir}/foo\n");
+        assert!(
+            !has(&continued_quiet, "manual-strip-in-install"),
+            "results: {continued_quiet:?}"
+        );
+        // ... while a continued strip with no redirect still fires,
+        // once for the logical line.
+        let continued_fires =
+            run_mini("Name: foo\n%install\nstrip \\\n%{buildroot}%{_bindir}/foo\n");
+        assert_eq!(
+            lines_for(&continued_fires, "manual-strip-in-install").len(),
+            1,
+            "results: {continued_fires:?}"
+        );
+        // Two trailing backslashes are an escaped backslash, not a
+        // continuation: the line is complete and fires.
+        let escaped = run_mini("Name: foo\n%install\nstrip %{buildroot}%{_bindir}/foo \\\\\n");
+        assert!(
+            has(&escaped, "manual-strip-in-install"),
+            "results: {escaped:?}"
+        );
+        // A continuation left open at a section end is scanned
+        // rather than dropped.
+        let section_end = run_mini(
+            "Name: foo\n%install\nstrip %{buildroot}%{_bindir}/foo \\\n%files\n%{_bindir}/foo\n",
+        );
+        assert_eq!(
+            lines_for(&section_end, "manual-strip-in-install").len(),
+            1,
+            "results: {section_end:?}"
+        );
+        // #1669 item 3: abbreviations unique among the quiet
+        // long options stay quiet; other prefixes still fire.
+        for cmd in [
+            "strip --out /tmp/x %{buildroot}%{_bindir}/foo",
+            "strip --o /tmp/x %{buildroot}%{_bindir}/foo",
+            "strip --vers",
+            "strip --h",
+            "strip --inf",
+            "strip --output-file /tmp/x %{buildroot}%{_bindir}/foo",
+            "strip --output-fi /tmp/x %{buildroot}%{_bindir}/foo",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        for cmd in [
+            "strip --s %{buildroot}%{_bindir}/foo",
+            "strip --str %{buildroot}%{_bindir}/foo",
+            "strip --output-format=elf64-x86-64 %{buildroot}%{_bindir}/foo",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // #1669 item 4: the dead `Conditional` variant is gone --
+        // a `then`-led strip is a manual strip as far as the
+        // helper is concerned; conditional arms stay quiet via
+        // the caller's depth, pinned by the `then` cases in
+        // `manual_strip_in_install_1650`.
+        assert_eq!(
+            strip_use_of("then strip %{buildroot}%{_bindir}/foo"),
+            Some(StripUse::Manual)
+        );
+        assert_eq!(
+            strip_use_of("else strip %{buildroot}%{_bindir}/foo"),
+            Some(StripUse::Manual)
+        );
+        // #1669 item 5: one line can open several heredocs; a
+        // strip in the second body is content too.
+        let two_heredocs = run_mini(
+            "Name: foo\n%install\ncat <<A <<B\nstrip a\nA\nstrip b\nB\nstrip %{buildroot}%{_bindir}/foo\n",
+        );
+        assert_eq!(
+            lines_for(&two_heredocs, "manual-strip-in-install").len(),
+            1,
+            "results: {two_heredocs:?}"
+        );
+        // #1669 item 6: a shell `if` opened inside an rpm
+        // conditional and closed outside it still covers the
+        // strip between the `%endif` and the `fi`.
+        let if_across_cond = run_mini(
+            "Name: foo\n%install\n%ifarch x86_64\nif [ -f x ]; then\n%endif\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
+        );
+        assert!(
+            !has(&if_across_cond, "manual-strip-in-install"),
+            "results: {if_across_cond:?}"
+        );
+        // ... and the strip after the `fi` still fires.
+        let after_fi_across_cond = run_mini(
+            "Name: foo\n%install\n%ifarch x86_64\nif [ -f x ]; then\n%endif\nfi\nstrip %{buildroot}%{_bindir}/foo\n",
+        );
+        assert!(
+            has(&after_fi_across_cond, "manual-strip-in-install"),
+            "results: {after_fi_across_cond:?}"
+        );
+        // #1669 item 7 is pinned by the `env -i` / `env -u`
+        // cases above.
+    }
+
+    /// Plusky's changes-requested on #1695 (2026-12-03): five
+    /// defects in the new manual-strip code, each pinned here
+    /// against the pre-fix behaviour first (RED), then the fix.
+    #[test]
+    fn manual_strip_in_install_1695_fixround() {
+        // Finding 1: `xargs` value-taking options -- a required
+        // value (`--process-slot-var`) must be consumed, while
+        // optional-value longs (`--replace`, `--eof`) never take
+        // a separate word (GNU xargs: short `-I`/`-E` consume
+        // one, the long optional forms do not).
+        for cmd in [
+            "echo x | xargs --process-slot-var VAR strip f",
+            "echo x | xargs --process-slot-var=VAR strip f",
+            "echo x | xargs --replace strip f",
+            "echo x | xargs --replace={} strip f",
+            "echo x | xargs --eof strip f",
+            "echo x | xargs --eof=_ strip f",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // Finding 2: a continuation left open at a section end
+        // fires at the strip line, not the next section's body
+        // line -- and is not dropped when the header is the last
+        // line, or when an rpm conditional opens the next section.
+        let section_end = run_mini("Name: foo\n%install\nstrip f \\\n%files\n%{_bindir}/foo\n");
+        let lines = lines_for(&section_end, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {section_end:?}");
+        assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
+        // ... and a join left open at the end of the file (no
+        // header at all) is scanned at EOF, not dropped.
+        let eof_open = run_mini("Name: foo\n%install\nstrip f \\\n");
+        let lines = lines_for(&eof_open, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {eof_open:?}");
+        assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
+        let header_last = run_mini("Name: foo\n%install\nstrip f \\\n%files\n");
+        let lines = lines_for(&header_last, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {header_last:?}");
+        assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
+        let cond_opens =
+            run_mini("Name: foo\n%install\nstrip f \\\n%if 0\n%files\n%{_bindir}/foo\n%endif\n");
+        let lines = lines_for(&cond_opens, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {cond_opens:?}");
+        assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
+        // Finding 3: a `<<<` herestring opens no heredoc, so
+        // the strips after it still fire.
+        let herestring = run_mini(
+            "Name: foo\n%install\ncat <<< word\nstrip %{buildroot}%{_bindir}/a\nstrip %{buildroot}%{_bindir}/b\n",
+        );
+        assert_eq!(
+            lines_for(&herestring, "manual-strip-in-install").len(),
+            2,
+            "results: {herestring:?}"
+        );
+        assert_eq!(heredoc_delimiter("cat <<< word"), None);
+        assert!(heredoc_delimiters("cat <<< word").is_empty());
+        // Finding 4: a continued strip fires at its first line.
+        let continued = run_mini("Name: foo\n%install\nstrip \\\nfoo\n");
+        let lines = lines_for(&continued, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {continued:?}");
+        assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
+        // Finding 5: `env` value-taking options -- the argv0
+        // value is consumed, so `strip` is the command. The
+        // signal options take an OPTIONAL value
+        // (`--block-signal[=SIG]`), so the bare form never
+        // consumes the next word: `env --block-signal strip f`
+        // runs strip, while `env --block-signal PIPE strip f`
+        // runs PIPE (OCR NO-GO on 1336e5b6).
+        for cmd in [
+            "env --block-signal strip f",
+            "env --default-signal strip f",
+            "env --block-signal=PIPE strip f",
+            "env --default-signal=PIPE strip f",
+            "env -a foo strip f",
+            "env --argv0 foo strip f",
+            "env --argv0=foo strip f",
+            // OCR NO-GO low: `-C`/`--chdir` and `-S`/
+            // `--split-string` take required values, so their
+            // value word is consumed too.
+            "env -C /tmp strip f",
+            "env --chdir=/tmp strip f",
+            "env -S 'VAR=x' strip f",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
+        // ... while a signal value written as a separate word
+        // is the command, not the option's value: `env` runs
+        // it, so no strip fires.
+        for cmd in [
+            "env --block-signal PIPE strip f",
+            "env --default-signal PIPE strip f",
+        ] {
+            let results = run_mini(&format!("Name: foo\n%install\n{cmd}\n"));
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{cmd}: {results:?}"
+            );
+        }
     }
 
     /// Negative pin for the removed `use-of-RPM_SOURCE_DIR` finding:
