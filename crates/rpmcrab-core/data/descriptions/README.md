@@ -148,7 +148,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`. The `.a` case moved: a static archive in a
   non-devel package now draws `static-library-in-main-or-devel-package`
-  instead of the reference's `devel-file-in-non-devel-package` (issue #1651).
+  instead of the reference's `devel-file-in-non-devel-package` (issue #1651);
+  a `.a` listed as documentation stays quiet in both (issue #1683).
 - `SourceCheck.toml` — the reference file, minus the
   `multiple-specfiles` entry dropped with the deliberately-removed
   finding (issue #883), plus the port-only

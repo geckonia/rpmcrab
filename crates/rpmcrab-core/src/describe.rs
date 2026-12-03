@@ -375,7 +375,7 @@ mod tests {
             ),
             (
                 "FilesCheck.toml",
-                "92360bb43cafb9ba71c4525ed68b9707a648826213447e4c969e72665d6c5fec",
+                "329e6e4f3690083a5e70c2dc575da7bee344bcfacfc53d8012b4f1298e762be0",
             ),
             (
                 "I18NCheck.toml",
