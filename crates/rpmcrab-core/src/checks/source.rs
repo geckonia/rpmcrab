@@ -1917,6 +1917,9 @@ pub(crate) mod prebuilt {
     /// Padding to the 512 boundary is skipped before the next header.
     /// The walk stops at the first corrupt header, at the end-of-
     /// archive zero blocks, or when the stream ends early.
+    /// Every byte read from the underlying stream is counted, so a
+    /// caller budgeting the walk can charge the headers and padding
+    /// as well as the member data (#1690).
     pub struct TarStream<R: Read> {
         r: R,
         pending_long_name: Option<String>,
@@ -1924,6 +1927,7 @@ pub(crate) mod prebuilt {
         pending_pax_size: Option<u64>,
         pending_padding: u64,
         ended: bool,
+        consumed: u64,
     }
 
     impl<R: Read> TarStream<R> {
@@ -1935,30 +1939,53 @@ pub(crate) mod prebuilt {
                 pending_pax_size: None,
                 pending_padding: 0,
                 ended: false,
+                consumed: 0,
             }
         }
 
+        /// Bytes read from the underlying stream so far: headers,
+        /// member data, skipped data, and padding alike.
+        pub(crate) fn bytes_consumed(&self) -> u64 {
+            self.consumed
+        }
+
         fn read_exact_or_end(&mut self, mut buf: &mut [u8]) -> bool {
+            let total = buf.len();
             while !buf.is_empty() {
                 match self.r.read(buf) {
-                    Ok(0) => return false,
+                    Ok(0) => {
+                        self.consumed += (total - buf.len()) as u64;
+                        return false;
+                    }
                     Ok(n) => buf = &mut buf[n..],
-                    Err(_) => return false,
+                    Err(_) => {
+                        self.consumed += (total - buf.len()) as u64;
+                        return false;
+                    }
                 }
             }
+            self.consumed += total as u64;
             true
         }
 
         fn skip_bytes(&mut self, mut n: u64) -> bool {
+            let total = n;
             let mut chunk = [0u8; 65536];
             while n > 0 {
                 let want = chunk.len().min(usize::try_from(n).unwrap_or(usize::MAX));
                 match self.r.read(&mut chunk[..want]) {
-                    Ok(0) => return false,
+                    Ok(0) => {
+                        self.consumed += total - n;
+                        return false;
+                    }
                     Ok(k) => n -= k as u64,
-                    Err(_) => return false,
+                    Err(_) => {
+                        self.consumed += total - n;
+                        return false;
+                    }
                 }
             }
+            self.consumed += total;
             true
         }
 
@@ -2090,6 +2117,7 @@ pub(crate) mod prebuilt {
                 match self.r.read(&mut chunk[..want]) {
                     Ok(0) => return None,
                     Ok(n) => {
+                        self.consumed += n as u64;
                         buf.extend_from_slice(&chunk[..n]);
                         left -= n as u64;
                     }
@@ -2111,6 +2139,7 @@ pub(crate) mod prebuilt {
                 match self.r.read(&mut chunk[..want]) {
                     Ok(0) => return (head, false),
                     Ok(n) => {
+                        self.consumed += n as u64;
                         if head.len() < HEAD_BYTES {
                             let take = (HEAD_BYTES - head.len()).min(n);
                             head.extend_from_slice(&chunk[..take]);
@@ -4166,6 +4195,49 @@ mod prebuilt_tests {
             .collect();
         lines.sort();
         lines
+    }
+
+    #[test]
+    fn tar_stream_bytes_consumed_counts_headers_and_padding() {
+        // The consumed count covers every byte read from the stream
+        // (#1690): member headers, member data, and padding — not
+        // just member data.
+        let tar = tarball(&[("a.txt", b"hello"), ("b.txt", b"world!")]);
+        let mut stream = prebuilt::TarStream::new(std::io::Cursor::new(tar));
+        assert_eq!(stream.bytes_consumed(), 0);
+        let entry = stream.next_regular().unwrap();
+        assert_eq!(entry.name, "a.txt");
+        assert_eq!(stream.bytes_consumed(), 512);
+        let bytes = stream.read_member(entry.size).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(stream.bytes_consumed(), 517);
+        let entry = stream.next_regular().unwrap();
+        assert_eq!(entry.name, "b.txt");
+        // 507 padding after "hello" plus the 512-byte header.
+        assert_eq!(stream.bytes_consumed(), 1536);
+        let bytes = stream.read_member(entry.size).unwrap();
+        assert_eq!(bytes, b"world!");
+        assert_eq!(stream.bytes_consumed(), 1542);
+        assert!(stream.next_regular().is_none());
+    }
+
+    #[test]
+    fn tar_stream_bytes_consumed_counts_long_name_header() {
+        // A GNU long-name header ahead of a member is consumed
+        // reaching it (#1690): 512 header + 512 name block + 512
+        // member header, then the member data.
+        let long = "a".repeat(120);
+        let tar = tarball_pax(&[PaxMember {
+            long: Some(&long),
+            ..PaxMember::regular("cut", b"hi")
+        }]);
+        let mut stream = prebuilt::TarStream::new(std::io::Cursor::new(tar));
+        let entry = stream.next_regular().unwrap();
+        assert_eq!(entry.name, long);
+        assert_eq!(stream.bytes_consumed(), 1536);
+        let bytes = stream.read_member(entry.size).unwrap();
+        assert_eq!(bytes, b"hi");
+        assert_eq!(stream.bytes_consumed(), 1538);
     }
 
     #[test]

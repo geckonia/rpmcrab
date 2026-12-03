@@ -461,12 +461,13 @@ static QTSQL_ADDRATABASE_RE: OnceLock<Regex> = OnceLock::new();
 /// plain `"QSQLITE"` form and the `QStringLiteral` / `QLatin1String`
 /// / `QString` wrapper forms. The match does not require the
 /// `QSqlDatabase::` qualifier; no non-Qt `addDatabase` is known in
-/// practice. A variable driver stays quiet: it cannot be resolved
-/// to a package.
+/// practice. The call must start at a word boundary (#1690), so a
+/// `myaddDatabase` / `foo_addDatabase` substring does not match.
+/// A variable driver stays quiet: it cannot be resolved to a package.
 fn qtsql_adddatabase_re() -> &'static Regex {
     QTSQL_ADDRATABASE_RE.get_or_init(|| {
         Regex::new(
-            r#"addDatabase\s*\(\s*(?:(?:QStringLiteral|QLatin1String|QLatin1StringView|QString|QStringView)\s*\(\s*)?"([A-Za-z][A-Za-z0-9_]*)""#,
+            r#"\baddDatabase\s*\(\s*(?:(?:QStringLiteral|QLatin1String|QLatin1StringView|QString|QStringView)\s*\(\s*)?"([A-Za-z][A-Za-z0-9_]*)""#,
         )
         .expect("static regex")
     })
@@ -510,15 +511,19 @@ fn qt_files_section_re() -> &'static Regex {
 }
 
 static QT6_QMLDIR_FILES_RE: OnceLock<Regex> = OnceLock::new();
-/// A `%files` entry under `%{_qt6_qmldir}` (or the literal
-/// `/usr/lib/qt6/qml` / `/usr/lib64/qt6/qml` paths) (#1660): the
-/// trailing `/` anchors the capture at a directory boundary, so a
-/// file entry contributes its parent directory — the module is the
-/// directory holding the `qmldir` file.
+/// A `%files` entry under `%{_qt6_qmldir}` (or the `%_qt6_qmldir`,
+/// `%{_libdir}/qt6/qml`, literal `/usr/lib/qt6/qml` /
+/// `/usr/lib64/qt6/qml` spellings) (#1660, #1690): the capture runs
+/// to the end of the path token. Whether it names a directory or a
+/// file's parent directory is decided in
+/// `qmldir_files_path_to_uri`: the module is the directory holding
+/// the `qmldir` file.
 fn qt6_qmldir_files_re() -> &'static Regex {
     QT6_QMLDIR_FILES_RE.get_or_init(|| {
-        Regex::new(r"(?:%{_qt6_qmldir}|/usr/lib(?:64)?/qt6/qml)/([A-Za-z0-9_./-]+)/")
-            .expect("static regex")
+        Regex::new(
+            r"(?:%{_qt6_qmldir}|%_qt6_qmldir|%{_libdir}/qt6/qml|/usr/lib(?:64)?/qt6/qml)/([A-Za-z0-9_./-]+)",
+        )
+        .expect("static regex")
     })
 }
 
@@ -537,6 +542,24 @@ const QTSQL_DRIVER_REQUIRES: &[(&str, &str)] = &[
 /// walk stops when the cap is reached. Content past the cap stays
 /// unexamined, so the findings stay quiet rather than half-covering.
 const QT_SOURCE_WALK_BUDGET_BYTES: u64 = 1 << 30;
+
+/// Cap on the bytes a C++ raw string's closing delimiter is searched
+/// for (#1690): an unterminated raw string otherwise scans to the end
+/// of the member for every `R"(` in it (quadratic in the member). A
+/// raw string longer than the cap is treated as an ordinary string,
+/// so its contents are scanned as code.
+const QT_RAW_STRING_MAX_BYTES: usize = 1 << 20;
+
+/// Total failed raw-string scan bytes allowed per member (#1690):
+/// the per-scan cap bounds each search, but a member densely packed
+/// with unterminated `R"(` still costs O(occurrences x cap) — after
+/// a failed search the stripper only advances to the next quote and
+/// scans again. Failed searches in one member therefore share this
+/// total; once it is spent, later quotes are treated as ordinary
+/// strings. Four failed scans is generous for real code (an
+/// unterminated raw string is malformed input) and bounds the total
+/// per member to O(member + budget).
+const QT_RAW_STRING_TOTAL_BUDGET: usize = 4 * QT_RAW_STRING_MAX_BYTES;
 
 /// Archive nesting the Qt source walk opens: a top-level archive, plus
 /// one archive inside it. Deeper nesting stays unexamined.
@@ -6627,7 +6650,8 @@ fn qt_source_kind(name: &str) -> Option<QtSourceKind> {
     }
     let ext = base.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext.to_ascii_lowercase().as_str() {
-        "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "hh" | "hxx" => Some(QtSourceKind::Cpp),
+        "cpp" | "cc" | "cxx" | "c" | "c++" | "cppm" | "h" | "hpp" | "hh" | "hxx" | "h++"
+        | "ixx" | "mpp" => Some(QtSourceKind::Cpp),
         "qml" => Some(QtSourceKind::Qml),
         _ => None,
     }
@@ -6652,10 +6676,13 @@ fn qt_path_is_test(path: &str) -> bool {
 /// with the `R`, `u8R`, `uR`, `UR`, or `LR` prefix) keeps its delimiters
 /// but has its contents blanked (spaces, newlines kept), so a quote
 /// inside it never opens a string literal and literal code inside it
-/// cannot match.
+/// cannot match. Failed closing searches share one per-member budget
+/// (`QT_RAW_STRING_TOTAL_BUDGET`): once it is spent, a later raw
+/// string is treated as an ordinary string instead.
 fn strip_qt_comments(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut raw_failed_spend = 0usize;
     let mut in_single = false;
     let mut in_double = false;
     let mut in_line = false;
@@ -6710,7 +6737,7 @@ fn strip_qt_comments(text: &str) -> String {
         }
         match b {
             b'\'' => in_single = true,
-            b'"' => match raw_string_end(bytes, i) {
+            b'"' => match raw_string_end(bytes, i, &mut raw_failed_spend) {
                 Some(end) => {
                     // Blank the raw string's contents: literal code
                     // inside it (a snippet held as data) is not a live
@@ -6765,8 +6792,14 @@ fn strip_qt_comments(text: &str) -> String {
 /// `uR`, `UR`, or `LR` prefix. `None` when the quote does not open a
 /// raw string — the prefix is the tail of a longer identifier, the
 /// delimiter is missing or too long, or the closing `)delim"` never
-/// arrives.
-fn raw_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
+/// arrives within `QT_RAW_STRING_MAX_BYTES` (#1690). `failed_spend`
+/// accumulates the bytes of failed closing searches in this member;
+/// once it reaches `QT_RAW_STRING_TOTAL_BUDGET` the search stops at
+/// once, so a member densely packed with unterminated `R"(` costs
+/// O(member + budget) instead of O(occurrences x cap). A successful
+/// search spends nothing: the caller skips past the raw string, so
+/// its scan is never repeated.
+fn raw_string_end(bytes: &[u8], quote: usize, failed_spend: &mut usize) -> Option<usize> {
     if quote == 0 || bytes[quote - 1] != b'R' {
         return None;
     }
@@ -6799,9 +6832,16 @@ fn raw_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
         return None;
     }
     let delim = &bytes[quote + 1..j];
-    // The raw string ends at `)delim"`.
+    // The raw string ends at `)delim"`. The search is bounded
+    // (#1690): an unterminated raw string must not scan to the end
+    // of the member for every `R"(` in it. The per-member budget
+    // bounds the total across the failed searches in one member.
     let mut k = j + 1;
-    while k < bytes.len() {
+    let mut scanned = 0usize;
+    while k < bytes.len()
+        && k - (j + 1) <= QT_RAW_STRING_MAX_BYTES
+        && *failed_spend + scanned < QT_RAW_STRING_TOTAL_BUDGET
+    {
         if bytes[k] == b')'
             && k + 1 + delim.len() < bytes.len()
             && &bytes[k + 1..k + 1 + delim.len()] == delim
@@ -6810,7 +6850,9 @@ fn raw_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
             return Some(k + 1 + delim.len());
         }
         k += 1;
+        scanned += 1;
     }
+    *failed_spend += scanned;
     None
 }
 
@@ -6898,12 +6940,20 @@ fn qt_walk_archive_bytes(bytes: &[u8], depth: u8, state: &mut QtWalkState) {
 /// Walk one tar stream's members (#1659, #1660), grepping the text
 /// members and recursing into nested archives. Members over the entry
 /// cap are read through (not buffered); a short read ends the walk.
+/// The budget charges the bytes actually consumed from the stream
+/// (#1690): each member's header and padding as well as its data,
+/// including the long-name / pax headers ahead of a member.
 fn qt_walk_tar<R: Read>(stream: &mut prebuilt::TarStream<R>, depth: u8, state: &mut QtWalkState) {
     while state.budget_left > 0 {
+        // Charge the stream bytes consumed reaching this member — its
+        // 512-byte header, any long-name / pax headers ahead of it,
+        // and the previous member's padding — plus the member data
+        // itself, which a complete read takes exactly as declared.
+        let before = stream.bytes_consumed();
         let Some(entry) = stream.next_regular() else {
             break;
         };
-        if !state.charge(entry.size) {
+        if !state.charge((stream.bytes_consumed() - before).saturating_add(entry.size)) {
             break;
         }
         if entry.size > prebuilt::MAX_ENTRY_BYTES as u64 {
@@ -7064,7 +7114,14 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
             if anchor.is_none() {
                 anchor = Some(first);
             }
-            values.push(caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string());
+            // A `#` comment can name the required package (#1690):
+            // only the dependency list before it counts.
+            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let value = match value.split_once('#') {
+                Some((head, _)) => head,
+                None => value,
+            };
+            values.push(value.to_string());
         }
         i += 1;
     }
@@ -7094,11 +7151,12 @@ fn requires_has_qmlimport(requires_raw: &[String], module: &str) -> bool {
 }
 
 /// The package's own QML module URIs from `%files` entries under
-/// `%{_qt6_qmldir}` (or the literal `/usr/lib/qt6/qml` /
-/// `/usr/lib64/qt6/qml` paths) (#1660). A directory entry names the
-/// module directly; a file entry names it through its parent
-/// directory — the module is the directory holding the `qmldir` file.
-/// `%exclude`d directories do not count either.
+/// `%{_qt6_qmldir}` (or the `%_qt6_qmldir`, `%{_libdir}/qt6/qml`,
+/// literal `/usr/lib/qt6/qml` / `/usr/lib64/qt6/qml` spellings)
+/// (#1660, #1690). A directory entry names the module directly; a
+/// file entry names it through its parent directory — the module is
+/// the directory holding the `qmldir` file. `%exclude`d directories
+/// do not count either.
 fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
     let mut uris = BTreeSet::new();
     let mut in_files = false;
@@ -7113,17 +7171,37 @@ fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
         if !in_files {
             continue;
         }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
         if line.trim_start().starts_with("%exclude") {
             continue;
         }
-        if let Ok(Some(caps)) = qt6_qmldir_files_re().captures(line) {
-            let path = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if let Some(uri) = qmldir_path_to_uri(path) {
+        if let Ok(Some(caps)) = qt6_qmldir_files_re().captures(line)
+            && let Some(path) = caps.get(1)
+        {
+            // A glob or macro truncated the path (#1690): the capture
+            // stops at the first character outside the path class, so
+            // a `%`, `*` or `?` right after it means the path names
+            // no module.
+            if matches!(line[path.end()..].chars().next(), Some('%' | '*' | '?')) {
+                continue;
+            }
+            if let Some(uri) = qmldir_files_path_to_uri(path.as_str()) {
                 uris.insert(uri);
             }
         }
     }
     uris
+}
+
+/// Whether `s` is one QML module URI segment (#1660): a leading
+/// letter or underscore, then letters, digits, or underscores.
+fn qml_segment_valid(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A `%files` qmldir path as a QML module URI (#1660): path segments
@@ -7134,16 +7212,35 @@ fn qmldir_path_to_uri(path: &str) -> Option<String> {
     if segments.is_empty() {
         return None;
     }
-    let valid = segments.iter().all(|s| {
-        s.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    });
-    if !valid {
+    if !segments.iter().all(|s| qml_segment_valid(s)) {
         return None;
     }
     Some(segments.join("."))
+}
+
+/// A `%files` qmldir path as a QML module URI (#1660, #1690): a file
+/// entry names the module through its parent directory, while a bare
+/// directory entry names the module itself — the old trailing-slash
+/// capture recorded the parent of a slash-less directory entry
+/// instead. A trailing segment that cannot be a module segment is a
+/// file name; a trailing slash marks a directory entry outright
+/// (except for the `qmldir` file itself). A lone file at the qml
+/// root names no module.
+fn qmldir_files_path_to_uri(path: &str) -> Option<String> {
+    let had_slash = path.ends_with('/');
+    let path = path.trim_end_matches('/');
+    if path.is_empty() || path == "qmldir" {
+        return None;
+    }
+    let dir = match path.rsplit_once('/') {
+        Some((parent, "qmldir")) => parent,
+        Some((parent, last)) if !had_slash && !qml_segment_valid(last) => parent,
+        _ => path,
+    };
+    if dir.is_empty() {
+        return None;
+    }
+    qmldir_path_to_uri(dir)
 }
 
 /// A CMake truthy value for `-DBUILD_TESTING`: `1`, `ON`, `YES`,
@@ -11487,26 +11584,36 @@ exit 1"#,
     /// tests: a 512-byte header (name, octal size, `ustar` magic), the
     /// data padded to 512, and the end-of-archive zero blocks.
     fn ustar_single(name: &str, data: &[u8]) -> Vec<u8> {
-        let mut header = [0u8; 512];
-        let name_bytes = name.as_bytes();
-        header[..name_bytes.len()].copy_from_slice(name_bytes);
-        let size = format!("{:011o}\0", data.len());
-        header[124..136].copy_from_slice(size.as_bytes());
-        header[156] = b'0';
-        header[257..262].copy_from_slice(b"ustar");
-        let mut checksum = 0u32;
-        for (i, b) in header.iter().enumerate() {
-            checksum += if (148..156).contains(&i) {
-                b' ' as u32
-            } else {
-                *b as u32
-            };
+        ustar_members(&[(name, data)])
+    }
+
+    /// A minimal ustar archive holding several regular files, for Qt
+    /// archive tests: each member is a 512-byte header plus its data
+    /// padded to 512, then the end-of-archive zero blocks.
+    fn ustar_members(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, data) in members {
+            let mut header = [0u8; 512];
+            let name_bytes = name.as_bytes();
+            header[..name_bytes.len()].copy_from_slice(name_bytes);
+            let size = format!("{:011o}\0", data.len());
+            header[124..136].copy_from_slice(size.as_bytes());
+            header[156] = b'0';
+            header[257..262].copy_from_slice(b"ustar");
+            let mut checksum = 0u32;
+            for (i, b) in header.iter().enumerate() {
+                checksum += if (148..156).contains(&i) {
+                    b' ' as u32
+                } else {
+                    *b as u32
+                };
+            }
+            let checksum_field = format!("{:06o}\0 ", checksum);
+            header[148..156].copy_from_slice(checksum_field.as_bytes());
+            out.extend_from_slice(&header);
+            out.extend_from_slice(data);
+            out.resize(out.len() + (512 - data.len() % 512) % 512, 0);
         }
-        let checksum_field = format!("{:06o}\0 ", checksum);
-        header[148..156].copy_from_slice(checksum_field.as_bytes());
-        let mut out = header.to_vec();
-        out.extend_from_slice(data);
-        out.resize(out.len() + (512 - data.len() % 512) % 512, 0);
         out.extend_from_slice(&[0u8; 1024]);
         out
     }
@@ -11881,6 +11988,336 @@ exit 1"#,
         qt_walk_zip(&mut archive, 0, &mut state);
         assert!(
             state.evidence.drivers.contains("QPSQL"),
+            "drivers: {:?}",
+            state.evidence.drivers
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_bare_dir_is_quiet_1690() {
+        // A `%files` directory entry without a trailing slash names
+        // the module itself (#1690): the old capture recorded its
+        // parent instead.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qml-import-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_bare_dir_parent_fires_1690() {
+        // The parent of a bare directory entry is not the package's
+        // own module (#1690): an import of it still fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde 1.0\n");
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(org.kde)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_bare_spellings_are_quiet_1690() {
+        // The `%_qt6_qmldir`-bare and `%{_libdir}/qt6/qml`
+        // spellings name the module too (#1690).
+        for spelling in [
+            "%_qt6_qmldir/org/kde/foo/",
+            "%{_libdir}/qt6/qml/org/kde/foo/",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = source_spec(
+                &dir,
+                "qmlfoo.spec",
+                &format!("Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n{spelling}\n"),
+            );
+            let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+            let results = run_source(vec![spec, src]);
+            assert!(
+                !has(&results, "qml-import-without-requires"),
+                "spelling {spelling}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_comment_fires_1690() {
+        // A commented `%files` line names no module (#1690).
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n# %{_qt6_qmldir}/org/kde/foo/\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(org.kde.foo)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_glob_fires_1690() {
+        // A glob-truncated `%files` path names no module (#1690):
+        // the old capture recorded its parent instead.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/*\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde 1.0\n");
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(org.kde)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_macro_truncated_fires_1690() {
+        // A macro-truncated `%files` path names no module (#1690):
+        // the old capture recorded its parent instead.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo%{?_isa}\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde 1.0\n");
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(org.kde)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qml_own_uri_via_files_macro_truncated_module_fires_1690() {
+        // A macro-truncated `%files` path names no module (#1690):
+        // the `%` arm of the glob/macro rejection is what keeps the
+        // truncated module itself out — importing the truncated
+        // module must still fire, not just its parent.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qmlfoo.spec",
+            "Name: qmlfoo\nVersion: 1\n%description\nFoo\n%files\n%{_qt6_qmldir}/org/kde/foo%{?_isa}\n",
+        );
+        let src = source_spec(&dir, "main.qml", "import org.kde.foo 1.0\n");
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qml-import-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(
+            lines[0].contains("qt6qmlimport(org.kde.foo)"),
+            "line: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn qtsql_adddatabase_substring_is_quiet_1690() {
+        // No left word boundary: `myaddDatabase` / `foo_addDatabase`
+        // substring-match the old pattern (#1690).
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "myaddDatabase(\"QSQLITE\");\nfoo_addDatabase(\"QPSQL\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_driver_in_module_sources_fires_1690() {
+        // The extension allowlist missed `.c++` / `.h++` / `.cppm` /
+        // `.ixx` / `.mpp` (#1690): a driver call in one of those
+        // files stayed quiet.
+        for name in ["db.c++", "db.h++", "db.cppm", "db.ixx", "db.mpp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+            let src = source_spec(
+                &dir,
+                name,
+                "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+            );
+            let results = run_source(vec![spec, src]);
+            let lines = lines_for(&results, "qtsql-driver-without-requires");
+            assert_eq!(lines.len(), 1, "file {name}: {results:?}");
+            assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+        }
+    }
+
+    #[test]
+    fn raw_string_end_bounded_scan_1690() {
+        // An unterminated raw string longer than the cap is not a
+        // raw string (#1690): the closing search stops at the cap
+        // instead of scanning to the end of the member. The failed
+        // search spends the cap (plus the one byte past it) from
+        // the per-member budget; a successful search spends
+        // nothing.
+        let mut spent = 0usize;
+        let mut over = b"R\"(x".to_vec();
+        over.extend(std::iter::repeat_n(b'a', QT_RAW_STRING_MAX_BYTES + 1));
+        over.extend_from_slice(b")\"");
+        assert_eq!(raw_string_end(&over, 1, &mut spent), None);
+        assert_eq!(spent, QT_RAW_STRING_MAX_BYTES + 1);
+        let mut under = b"R\"(x".to_vec();
+        under.extend(std::iter::repeat_n(b'a', QT_RAW_STRING_MAX_BYTES - 1));
+        under.extend_from_slice(b")\"");
+        assert_eq!(raw_string_end(&under, 1, &mut spent), Some(under.len() - 1));
+        assert_eq!(spent, QT_RAW_STRING_MAX_BYTES + 1);
+        // An exhausted budget refuses even a well-formed raw string
+        // (#1690): the search stops at once instead of scanning.
+        let mut exhausted = QT_RAW_STRING_TOTAL_BUDGET;
+        assert_eq!(raw_string_end(&under, 1, &mut exhausted), None);
+    }
+
+    #[test]
+    fn qtsql_packed_unterminated_raw_strings_terminate_1690() {
+        // A member densely packed with unterminated `R"X(` must
+        // terminate within the per-member scan budget (#1690):
+        // once the budget is spent the stripper stops attempting
+        // raw-string detection, so a later genuine raw string is
+        // treated as an ordinary string and the driver call inside
+        // it fires alongside the real call. Without the budget the
+        // packed scans alone cost O(occurrences x cap) — and the
+        // genuine raw string would be blanked, leaving one finding.
+        // The packed openings use delimiter `X` so their closing
+        // search cannot succeed on the genuine string's `)"`.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let mut text = String::new();
+        for _ in 0..1000 {
+            text.push_str("R\"X(");
+            text.push_str(&"a".repeat(100));
+            text.push_str("\" ");
+        }
+        text.push_str("auto s = R\"(QSqlDatabase::addDatabase(\"QSQLITE\");)\";\n");
+        text.push_str("QSqlDatabase::addDatabase(\"QPSQL\");\n");
+        let src = source_spec(&dir, "db.cpp", &text);
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 2, "results: {results:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("QSQLITE")),
+            "lines: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("QPSQL")),
+            "lines: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn qtsql_call_after_overlong_raw_string_fires_1690() {
+        // An unterminated raw string past the cap is treated as an
+        // ordinary string (#1690): it must not swallow the rest of
+        // the member, so a driver call on the next line still fires.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
+        let mut text = String::from("auto s = R\"(x");
+        text.push_str(&"a".repeat(QT_RAW_STRING_MAX_BYTES + 1));
+        text.push_str("\nQSqlDatabase::addDatabase(\"QSQLITE\");\n");
+        let src = source_spec(&dir, "db.cpp", &text);
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_with_requires_only_in_comment_fires_1690() {
+        // A `Requires:`-side comment can name the required package
+        // (#1690): only the dependency list before the `#` counts.
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\nRequires: other # qt6-sql-sqlite\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        let lines = lines_for(&results, "qtsql-driver-without-requires");
+        assert_eq!(lines.len(), 1, "results: {results:?}");
+        assert!(lines[0].contains("QSQLITE"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn qtsql_driver_with_requires_and_comment_is_quiet_1690() {
+        // The package before the `#` still counts (#1690).
+        let dir = tempfile::tempdir().unwrap();
+        let spec = source_spec(
+            &dir,
+            "qtsql.spec",
+            "Name: qtsql\nVersion: 1\nRequires: qt6-sql-sqlite # comment\n",
+        );
+        let src = source_spec(
+            &dir,
+            "db.cpp",
+            "auto db = QSqlDatabase::addDatabase(\"QSQLITE\");\n",
+        );
+        let results = run_source(vec![spec, src]);
+        assert!(
+            !has(&results, "qtsql-driver-without-requires"),
+            "results: {results:?}"
+        );
+    }
+
+    #[test]
+    fn qt_walk_tar_charges_headers_and_padding_1690() {
+        // A tar member costs its 512-byte header and its padding as
+        // well as its data under the budget (#1690): with a 600-byte
+        // budget, one 37-byte filler member (512 header + 37 data,
+        // then 475 padding to the next header) already exhausts it,
+        // so the driver in the second member is never reached.
+        // Charging the declared size alone (37 bytes) would find it.
+        let filler = [b'A'; 37];
+        let driver = b"QSqlDatabase::addDatabase(\"QPSQL\");\n";
+        let tar = ustar_members(&[("filler.cpp", &filler), ("db.cpp", driver)]);
+        let mut stream = prebuilt::TarStream::new(std::io::Cursor::new(tar));
+        let mut state = QtWalkState {
+            evidence: QtSourceEvidence::default(),
+            budget_left: 600,
+        };
+        qt_walk_tar(&mut stream, 0, &mut state);
+        assert!(
+            !state.evidence.drivers.contains("QPSQL"),
             "drivers: {:?}",
             state.evidence.drivers
         );
