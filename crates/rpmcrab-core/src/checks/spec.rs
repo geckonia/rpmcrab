@@ -3117,6 +3117,45 @@ pub struct SpecCheck {
     /// not the line (or `%if`) that ends it.
     strip_join_start: Option<u32>,
     strip_join_cond_empty: bool,
+    /// #1675: open-subshell depth inside `%install` for the
+    /// manual-strip scan, carried across lines alongside
+    /// `strip_if_depth`: only the `if`/`fi` scoping depends on
+    /// it -- an `if`/`fi` at paren depth 0 moves the top-level
+    /// depth, one inside open parens moves
+    /// `strip_subshell_if_depth` instead, so a subshell `if`
+    /// split across lines neither leaks its arm nor lets its
+    /// `fi` close an outer `if`. A strip fires unless an `if`
+    /// arm covers it at either level, so a strip in a subshell
+    /// with no `if` still fires.
+    strip_paren_depth: i32,
+    /// #1675 (fix round): `if` depth opened inside an open
+    /// subshell inside `%install`, for the manual-strip scan: a
+    /// strip stays quiet only while this or `strip_if_depth`
+    /// covers it. An `if` inside parens opens this depth, its
+    /// `fi` closes it; it resets when the parens close, so an
+    /// unclosed subshell `if` cannot quiet later lines.
+    strip_subshell_if_depth: u32,
+    /// #1675 (follow-up): how deep the manual-strip scan sits in
+    /// `case ... in` ... `esac` regions inside `%install`, for the
+    /// case-pattern paren accounting below.
+    strip_case_depth: u32,
+    /// #1675 (follow-up): whether the manual-strip scan is at a
+    /// `case` pattern position inside `%install`: the next `)` ends
+    /// a pattern instead of closing a subshell, so it must not drain
+    /// `strip_paren_depth`.
+    strip_case_pat: bool,
+    /// #1675 (fix round): whether the manual-strip scan sits
+    /// inside a `case` arm body inside `%install`: a pattern `)`
+    /// opens it, `;;`/`;&` or `esac` closes it. A strip in an arm
+    /// body runs only when the pattern matches, so it stays
+    /// quiet like a strip in an `if` arm.
+    strip_case_arm: bool,
+    /// #1675 (fix round): the (pattern, arm) state of enclosing
+    /// `case` levels inside `%install`, outermost first: a nested
+    /// `case` pushes the outer level's state here and its `esac`
+    /// pops it back, so an inner `esac` cannot clear the outer
+    /// arm.
+    strip_case_saved: Vec<(bool, bool)>,
     /// #1657: every plain `%pytest` invocation seen in `%check`
     /// (line number, line text, conditional context at the line),
     /// and every `%pytest_arch` invocation's conditional context.
@@ -3287,6 +3326,12 @@ impl SpecCheck {
             strip_join: String::new(),
             strip_join_start: None,
             strip_join_cond_empty: true,
+            strip_paren_depth: 0,
+            strip_subshell_if_depth: 0,
+            strip_case_depth: 0,
+            strip_case_pat: false,
+            strip_case_arm: false,
+            strip_case_saved: Vec::new(),
             pytest_plain: Vec::new(),
             pytest_arch: Vec::new(),
             sc_defines: Vec::new(),
@@ -3628,6 +3673,12 @@ impl Check for SpecCheck {
         self.strip_join.clear();
         self.strip_join_start = None;
         self.strip_join_cond_empty = true;
+        self.strip_paren_depth = 0;
+        self.strip_subshell_if_depth = 0;
+        self.strip_case_depth = 0;
+        self.strip_case_pat = false;
+        self.strip_case_arm = false;
+        self.strip_case_saved.clear();
         self.pytest_plain.clear();
         self.pytest_arch.clear();
         self.sc_defines.clear();
@@ -4255,14 +4306,199 @@ impl SpecCheck {
         self.scan_manual_strip_logical(pkg, out, &pending, start, cond_empty);
     }
 
+    /// The net parenthesis change across `text`, skipping a `)`
+    /// that ends a `case` pattern (#1675 follow-up): a pattern `)`
+    /// closes no subshell, so it must not drain the carried paren
+    /// depth -- otherwise a subshell holding a `case` loses the
+    /// depth and its `fi` can close an outer `if`. `record_at`
+    /// lists byte offsets (ascending) to report the net change
+    /// before, so the caller can tell the paren depth at an
+    /// `if`/`fi` word; the return is those values plus the total
+    /// change. `in_off` is the
+    /// byte offset of the `in` opening the pattern list in this
+    /// statement, if any: a `)` before it still closes a group
+    /// (`case $(foo) in`), one at or after it ends a pattern. The
+    /// pattern `)` is the first `)` at pattern position with no
+    /// unmatched `(` since the pattern list opened, so `(foo)` and
+    /// `$(foo))` still balance. A `)` glued to its pattern word
+    /// counts too, so a second pattern still counts when the `;;`
+    /// re-arming it was cut away by the statement split. A `;;` or
+    /// `;&` outside quotes ends
+    /// an arm, so the next pattern re-arms the pattern position;
+    /// an `esac` word in command position ends the `case`. A `case`
+    /// inside `$(...)` or an assignment value is not tracked -- its
+    /// pattern `)` is counted as a close. Backslash escapes and
+    /// quotes hide their parens the way `split_statements` hides
+    /// them; braces are not parens -- an `if` inside a `{ ...; }`
+    /// group still pairs with a top-level `fi`.
+    fn case_paren_delta(
+        &mut self,
+        text: &str,
+        in_off: Option<usize>,
+        record_at: &[usize],
+    ) -> (Vec<i32>, i32) {
+        let b = text.as_bytes();
+        let (mut sq, mut dq) = (false, false);
+        let mut escaped = false;
+        let mut delta: i32 = 0;
+        // The net change before each offset in `record_at`, in
+        // order; `rec` advances past offsets the `esac` skip jumps
+        // over, which is sound because `esac` never moves `delta`.
+        let mut recorded: Vec<i32> = Vec::new();
+        let mut rec = 0usize;
+        // Net counted parens since the pattern list opened (or the
+        // statement started): a `)` is a pattern terminator only
+        // with nothing unmatched since then.
+        let mut local: i32 = 0;
+        // Whether a `(` has opened a parenthesised case pattern
+        // (`(foo)`) in this statement; its `)` consumes the pattern
+        // and opens the arm body.
+        let mut pat_open = false;
+        // The last non-whitespace byte, for the `esac` command
+        // position check below.
+        let mut prev_nb: Option<u8> = None;
+        let mut in_off = in_off;
+        let mut i = 0;
+        while i < b.len() {
+            if let Some(off) = in_off
+                && i >= off
+            {
+                // Passed the `in` opening the pattern list: the
+                // parens before it belong to the enclosing subshell,
+                // not the pattern.
+                self.strip_case_pat = true;
+                local = 0;
+                in_off = None;
+            }
+            while rec < record_at.len() && i >= record_at[rec] {
+                recorded.push(delta);
+                rec += 1;
+            }
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            match b[i] {
+                b'\\' if !sq => escaped = true,
+                b'\'' if !dq => sq = !sq,
+                b'"' if !sq => dq = !dq,
+                b'(' if !sq && !dq => {
+                    // A `(` opening a parenthesised case pattern
+                    // (`(foo)`) is the pattern's own opener, not a
+                    // subshell: it counts toward neither the carried
+                    // paren depth nor the local count, so its `)`
+                    // consumes the pattern and opens the arm. A
+                    // `$(` (or `$((`) is a command substitution,
+                    // not a pattern opener: its `(` counts as a
+                    // normal paren so its `)` balances it.
+                    let subst = i > 0 && b[i - 1] == b'$';
+                    if self.strip_case_pat && local == 0 && !pat_open && !subst {
+                        pat_open = true;
+                    } else {
+                        delta += 1;
+                        local += 1;
+                    }
+                }
+                b')' if !sq && !dq => {
+                    // A `)` ending a case pattern closes no
+                    // subshell: one at pattern position, or one
+                    // glued to its pattern word (`*)`, `a|b)`).
+                    // The glued form still counts when the `;;`
+                    // that re-armed the pattern position was cut
+                    // away by `split_statements`, since a `)` glued
+                    // to a word with nothing unmatched since the
+                    // pattern list opened cannot be a subshell
+                    // close in valid shell. Consuming the pattern
+                    // opens the arm body.
+                    let glued = i > 0
+                        && !b[i - 1].is_ascii_whitespace()
+                        && !matches!(b[i - 1], b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}');
+                    if local == 0
+                        && (pat_open || self.strip_case_pat || (glued && self.strip_case_depth > 0))
+                    {
+                        self.strip_case_pat = false;
+                        self.strip_case_arm = true;
+                        pat_open = false;
+                    } else {
+                        delta -= 1;
+                        local = (local - 1).max(0);
+                    }
+                }
+                b';' if !sq && !dq => {
+                    // `;;` or `;&` ends a case arm, so the next
+                    // pattern re-arms the pattern position.
+                    if self.strip_case_depth > 0
+                        && (b.get(i + 1) == Some(&b';') || b.get(i + 1) == Some(&b'&'))
+                    {
+                        self.strip_case_pat = true;
+                        self.strip_case_arm = false;
+                    }
+                }
+                b'e' if !sq
+                    && !dq
+                    && b[i..].starts_with(b"esac")
+                    && matches!(
+                        b.get(i + 4),
+                        None | Some(b' ')
+                            | Some(b'\t')
+                            | Some(b';')
+                            | Some(b'|')
+                            | Some(b'&')
+                            | Some(b'(')
+                            | Some(b')')
+                            | Some(b'{')
+                            | Some(b'}')
+                    )
+                    && matches!(
+                        prev_nb,
+                        None | Some(b';')
+                            | Some(b'|')
+                            | Some(b'&')
+                            | Some(b'(')
+                            | Some(b')')
+                            | Some(b'{')
+                            | Some(b'}')
+                    ) =>
+                {
+                    // An `esac` word in command position ends the
+                    // `case` (`echo esac` is an argument, not the end
+                    // of a `case`).
+                    self.strip_case_depth = self.strip_case_depth.saturating_sub(1);
+                    // Restore the enclosing `case` level's state
+                    // (a nested `case` saved it on open); with no
+                    // enclosing level the pattern/arm state ends.
+                    if let Some((pat, arm)) = self.strip_case_saved.pop() {
+                        self.strip_case_pat = pat;
+                        self.strip_case_arm = arm;
+                    } else {
+                        self.strip_case_pat = false;
+                        self.strip_case_arm = false;
+                    }
+                    prev_nb = Some(b'c');
+                    i += 4;
+                    continue;
+                }
+                _ => {}
+            }
+            if !b[i].is_ascii_whitespace() {
+                prev_nb = Some(b[i]);
+            }
+            i += 1;
+        }
+        (recorded, delta)
+    }
+
     /// #1650: a manual `strip` in `%install` fights the build's own
     /// stripping -- rpm strips the installed binaries and splits the
     /// debug info into `-debuginfo` itself -- and is a reviewer
     /// finding. Only an unconditional strip of an installed file
     /// fires: a strip inside an rpm conditional (`%if`-family, via
-    /// `cond_stack`) or a shell conditional arm (`if`/`then`/`fi`,
-    /// tracked across lines in `strip_if_depth`) is a deliberate
-    /// scoped choice the checker does not second-guess, a
+    /// shell conditional arm (`if`/`then`/`fi`,
+    /// tracked across lines in `strip_if_depth`, with the
+    /// open-subshell depth carried alongside in
+    /// `strip_paren_depth`) is a deliberate scoped choice the
+    /// checker does not second-guess, a
     /// here-document body is content rather than a command, and an
     /// invocation that strips nothing in place (`-o`/`--output-file`,
     /// `--version`/`--help`/`--info`, including abbreviations unique
@@ -4277,6 +4513,15 @@ impl SpecCheck {
     /// count. A backslash-continued command is judged as one
     /// logical line. One finding per line, at the first unconditional
     /// strip on it.
+    /// paren depth: an `if`/`fi` at paren depth 0 moves the
+    /// top-level depth, one inside open parens moves a separate
+    /// subshell-`if` depth instead, so a subshell `if` split
+    /// across lines neither leaks its arm nor lets its `fi` close
+    /// an outer `if` -- while a strip with no `if` covering it
+    /// still fires even inside the parens. A strip in a `case`
+    /// arm body stays quiet like one in an `if` arm. A `)` ending
+    /// a `case` pattern closes no subshell, so it must not drain
+    /// the carried paren depth.
     fn checkline_manual_strip(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
         if self.current_section != "install" {
             // A continuation left open at the section end: scan
@@ -4284,6 +4529,12 @@ impl SpecCheck {
             self.flush_manual_strip(pkg, out);
             self.strip_if_depth = 0;
             self.strip_heredocs.clear();
+            self.strip_paren_depth = 0;
+            self.strip_subshell_if_depth = 0;
+            self.strip_case_depth = 0;
+            self.strip_case_pat = false;
+            self.strip_case_arm = false;
+            self.strip_case_saved.clear();
             return;
         }
         // A here-document body is content, not a command: only its
@@ -4382,33 +4633,101 @@ impl SpecCheck {
             None => logical,
         };
         let mut depth = self.strip_if_depth;
+        let mut paren = self.strip_paren_depth;
+        let mut sub_if = self.strip_subshell_if_depth;
         let mut fired = false;
-        for stmt in split_statements(code) {
-            // The strip in an `if`/`while`/`until` condition runs
-            // unconditionally, so it is judged here; the arm the
-            // `if` opens starts after `then`.
-            let stmt_fires = !fired
+        for stmt in split_statements(code, paren) {
+            // #1675 (fix round): the paren depth that matters is
+            // the depth at each `if`/`fi` word, not at the
+            // statement's start -- a `)` closing a prior-line
+            // subshell frees a top-level `if` on the same line,
+            // and an `if` after a leading `(` opens the
+            // subshell-`if` depth instead. Only the `if`/`fi`
+            // scoping depends on the paren depth: a strip fires
+            // unless an `if` arm covers it at either level or a
+            // `case` arm covers it.
+            //
+            // #1675 (follow-up): a `case` opens a pattern list at
+            // its `in`, and a `)` ending a pattern closes no
+            // subshell -- track the `case` so the pattern `)` does
+            // not drain the carried paren depth. A `case` sharing
+            // its statement with the outer pattern (`*) case ...`)
+            // still opens tracking: the pattern word is skipped
+            // when looking for the command word.
+            let mut in_off = None;
+            // A `case` in command position anywhere in the
+            // statement opens a pattern list -- the first command
+            // word alone misses one buried after a `;` (which
+            // `split_statements` does not cut while parens are
+            // open), and its pattern `)` then drains the paren
+            // depth.
+            if let Some(case_off) = manual_strip_case(&stmt.text, self.strip_case_pat) {
+                // A nested `case` saves the enclosing level's
+                // (pattern, arm) state; its `esac` restores it.
+                if self.strip_case_depth > 0 {
+                    self.strip_case_saved
+                        .push((self.strip_case_pat, self.strip_case_arm));
+                }
+                self.strip_case_depth = self.strip_case_depth.saturating_add(1);
+                self.strip_case_pat = false;
+                self.strip_case_arm = false;
+                in_off =
+                    word_offset(&stmt.text, "case", case_off, None).and_then(|(off, depth)| {
+                        word_offset(&stmt.text, "in", off + 4, Some(depth)).map(|(off, _)| off)
+                    });
+            } else if let Some("in") = strip_command_word(&stmt.text, self.strip_case_pat)
+                && self.strip_case_depth > 0
+                && !self.strip_case_pat
+            {
+                self.strip_case_pat = true;
+            }
+            let if_fi = manual_strip_keywords(&stmt.text, self.strip_case_pat);
+            let ats: Vec<usize> = if_fi.iter().map(|(off, _)| *off).collect();
+            // The arm state the strip in this statement is judged
+            // under is the state on entry: a `;;` sharing the
+            // statement ends the arm only after the strip.
+            let case_arm = self.strip_case_arm;
+            let (at_deltas, total) = self.case_paren_delta(&stmt.text, in_off, &ats);
+            // The strip in an `if` condition itself runs
+            // unconditionally, so it is judged here, before any
+            // `if` in the statement opens a depth; the arm the
+            // `if` opens starts after `then`. A `fi` statement
+            // never carries a strip of its own.
+            if effective_keyword(&stmt.text).as_deref() != Some("fi")
+                && !fired
                 && depth == 0
+                && sub_if == 0
+                && !case_arm
                 && (strip_use_of(&stmt.text) == Some(StripUse::Manual)
-                    || subst_strip_use(&stmt.text) == Some(StripUse::Manual));
-            match effective_keyword(&stmt.text).as_deref() {
-                Some("if") => {
-                    if stmt_fires {
-                        fired = true;
+                    || subst_strip_use(&stmt.text) == Some(StripUse::Manual))
+            {
+                fired = true;
+            }
+            for ((_, is_if), at_delta) in if_fi.iter().zip(at_deltas.iter()) {
+                let at_kw = (paren + *at_delta).max(0);
+                if *is_if {
+                    if at_kw == 0 {
+                        depth = depth.saturating_add(1);
+                    } else {
+                        sub_if = sub_if.saturating_add(1);
                     }
-                    depth = depth.saturating_add(1);
-                }
-                Some("fi") => {
+                } else if at_kw == 0 {
                     depth = depth.saturating_sub(1);
+                } else {
+                    sub_if = sub_if.saturating_sub(1);
                 }
-                _ => {
-                    if stmt_fires {
-                        fired = true;
-                    }
-                }
+            }
+            paren = (paren + total).max(0);
+            if paren == 0 {
+                // An `if` opened inside parens must close before
+                // the parens do; anything left over is malformed
+                // shell and must not quiet later lines.
+                sub_if = 0;
             }
         }
         self.strip_if_depth = depth;
+        self.strip_paren_depth = paren;
+        self.strip_subshell_if_depth = sub_if;
         // A here-document opened on this line starts after it.
         self.strip_heredocs.extend(heredoc_delimiters(code));
         if fired && cond_empty {
@@ -7787,10 +8106,10 @@ fn command_word(stmt: &str) -> Option<String> {
 /// its arm is judged at the outer depth. A statement opening with `(`
 /// is a subshell (or arithmetic): any `if`/`fi` after it on that
 /// line lives inside the parens, and `split_statements` never splits
-/// there, so looking inside would leak the depth for the rest of
-/// %install. (A subshell `if` split across lines is not tracked; see
-/// the multi-line subshell limitation noted in the review.) Returns the
-/// basename, the way `command_word` does.
+/// there, so this function does not look inside -- the multi-line
+/// subshell case is tracked instead by the paren depth
+/// `checkline_manual_strip` carries alongside the `if` depth.
+/// Returns the basename, the way `command_word` does.
 fn effective_keyword(stmt: &str) -> Option<String> {
     for raw in stmt.split_whitespace() {
         // Scan the raw words for the subshell opener: `stmt_words`
@@ -8194,7 +8513,7 @@ fn subst_close(text: &str, start: usize) -> Option<usize> {
 /// `subst_strip_use`.
 fn span_strip_use(inner: &str) -> Option<StripUse> {
     let mut result = None;
-    for stmt in split_statements(inner) {
+    for stmt in split_statements(inner, 0) {
         result = subst_best(result, strip_use_of(&stmt.text));
         result = subst_best(result, subst_strip_use(&stmt.text));
     }
@@ -8293,9 +8612,12 @@ struct Stmt {
 /// `;`, `|` and background `&`, honouring quotes, backslash escapes
 /// and parenthesis depth (operators inside `$(...)` or a subshell do
 /// not split). The recorded operator is the one *preceding* each
-/// statement.
+/// statement. `initial` is the open-subshell depth the line
+/// continues with (#1675 fix round): a `;` splits once a `)` has
+/// closed that depth back to 0, so `fi ); strip ...` is two
+/// statements instead of one.
 #[allow(unused_assignments)] // the final cut! assigns an operator nothing reads
-fn split_statements(text: &str) -> Vec<Stmt> {
+fn split_statements(text: &str, initial: i32) -> Vec<Stmt> {
     let bytes = text.as_bytes();
     let mut stmts = Vec::new();
     let mut op = Op::Start;
@@ -8303,7 +8625,7 @@ fn split_statements(text: &str) -> Vec<Stmt> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
-    let mut depth: i32 = 0;
+    let mut depth: i32 = initial;
     let mut i = 0usize;
     macro_rules! cut {
         ($end:expr, $next_op:expr) => {
@@ -8342,7 +8664,11 @@ fn split_statements(text: &str) -> Vec<Stmt> {
         if !in_single && !in_double {
             match c {
                 b'(' => depth += 1,
-                b')' => depth -= 1,
+                // A `)` that is a case-pattern terminator (or an
+                // unmatched close) must not drive the depth below
+                // zero, or the `;` after it never splits and a
+                // trailing unconditional strip is missed.
+                b')' => depth = (depth - 1).max(0),
                 _ => {}
             }
             if depth == 0 {
@@ -8429,6 +8755,325 @@ fn group_depth(text: &str, depth: &mut i32) {
         }
         i += 1;
     }
+}
+
+/// The first command word of a statement, past `!`/`env`/a leading
+/// `if`/`do`, assignments and `then`/`else`/`elif` -- the word that
+/// decides whether the statement opens a `case` (#1675 follow-up).
+/// Named apart from `command_word`: no basename reduction, and it
+/// looks past a leading `if`/`do`/`then`/`else`/`elif` and inside a
+/// leading `(` (a `case` there still opens a pattern list). When
+/// `pattern_pos` holds, a leading word ending in `)` is a `case`
+/// pattern, not a command, so `*) case ...` still yields `case`.
+fn strip_command_word(stmt: &str, pattern_pos: bool) -> Option<&str> {
+    let words = stmt_words(stmt);
+    let raw: Vec<&str> = stmt.split_whitespace().collect();
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i];
+        if word.is_empty()
+            || word == "!"
+            || word == "env"
+            || word == "if"
+            || word == "do"
+            || matches!(word, "then" | "else" | "elif")
+            || is_assignment(word)
+            || (pattern_pos && raw.get(i).is_some_and(|r| r.ends_with(')')))
+        {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    words.get(i).copied()
+}
+
+/// Raw words of a statement with byte offsets and whether each
+/// starts inside single or double quotes (#1675 fix round).
+/// Words are whitespace-delimited; a word starting inside quotes
+/// is prose, not a command.
+fn strip_words(stmt: &str) -> Vec<(usize, usize, bool)> {
+    let b = stmt.as_bytes();
+    let mut words: Vec<(usize, usize, bool)> = Vec::new();
+    let (mut sq, mut dq) = (false, false);
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        let in_quotes = sq || dq;
+        let mut escaped = false;
+        while i < b.len() {
+            if b[i].is_ascii_whitespace() && !escaped {
+                break;
+            }
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            match b[i] {
+                b'\\' if !sq => escaped = true,
+                b'\'' if !dq => sq = !sq,
+                b'"' if !sq => dq = !dq,
+                _ => {}
+            }
+            i += 1;
+        }
+        words.push((start, i, in_quotes));
+    }
+    words
+}
+
+/// A word with brace-group decoration and statement separators
+/// stripped, for keyword matching (#1675 fix round). A `%` word
+/// is a macro, not shell, so it is left alone.
+fn strip_trim(w: &str) -> &str {
+    if w.starts_with('%') {
+        w
+    } else {
+        w.trim_matches(|c| matches!(c, '(' | ')' | '{' | '}' | ';'))
+    }
+}
+
+/// The index just after the last `;`/`&`/`|` outside quotes in
+/// `w`, or 0 if there is none (#1675 fix round): the word after
+/// that separator starts a new command, so `hi;if` carries an
+/// `if` in command position.
+fn after_last_separator(w: &str) -> usize {
+    let b = w.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut escaped = false;
+    let mut last = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'\\' if !sq => escaped = true,
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b';' | b'&' | b'|' if !sq && !dq => last = i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    last
+}
+
+/// Whether the word at `idx` in `words` is in command position
+/// (#1675 fix round): the first command word, or one after a
+/// separator (`;`, `&&`, `||`, `|`, `&`), after `then`/`else`/
+/// `elif`/`do`, after a `(` or a word ending in `)` (a case
+/// pattern or a subshell close). `first_idx` is the index of the
+/// first command word, or `None`.
+fn strip_in_command_position(
+    words: &[(usize, usize, bool)],
+    stmt: &str,
+    idx: usize,
+    first_idx: Option<usize>,
+) -> bool {
+    if Some(idx) == first_idx {
+        return true;
+    }
+    if idx == 0 {
+        return false;
+    }
+    let (pstart, pend, _) = words[idx - 1];
+    let (start, _, _) = words[idx];
+    let prev_raw = &stmt[pstart..pend];
+    let prev_trim = strip_trim(prev_raw);
+    stmt[pend..start].contains([';', '&', '|'])
+        || prev_raw.ends_with([';', '&', '|'])
+        || (prev_raw.ends_with(')') && !prev_raw.starts_with('$'))
+        || matches!(prev_trim, "then" | "else" | "elif" | "do")
+        || prev_raw == "("
+}
+
+/// The byte offset of a `case` word in command position in a
+/// statement, or `None` (#1675 fix round). The first command word
+/// follows `strip_command_word`'s skips (`!`, `env`, `if`, `do`,
+/// `then`/`else`/`elif`, assignments, and -- at pattern position
+/// -- a word ending in `)`); a later `case` counts after a
+/// separator, `then`/`else`/`elif`/`do`, a `(` or a word ending in
+/// `)` (a case pattern or a subshell close), mirroring
+/// `manual_strip_keywords`. A `case` buried after a `;` still
+/// opens a pattern list: `split_statements` does not cut there
+/// while parens are open, so the first command word alone misses
+/// it and its pattern `)` drains the paren depth.
+fn manual_strip_case(stmt: &str, pattern_pos: bool) -> Option<usize> {
+    let words = strip_words(stmt);
+    // Index of the first command word, mirroring
+    // `strip_command_word`'s skips.
+    let mut first_idx: Option<usize> = None;
+    for (idx, (start, end, in_quotes)) in words.iter().enumerate() {
+        if *in_quotes {
+            continue;
+        }
+        let raw = &stmt[*start..*end];
+        let word = strip_trim(raw);
+        if word.is_empty()
+            || word == "!"
+            || word == "env"
+            || word == "if"
+            || word == "do"
+            || matches!(word, "then" | "else" | "elif")
+            || is_assignment(word)
+            || (pattern_pos && raw.ends_with(')'))
+        {
+            continue;
+        }
+        first_idx = Some(idx);
+        break;
+    }
+    for (idx, (start, end, in_quotes)) in words.iter().enumerate() {
+        if *in_quotes {
+            continue;
+        }
+        let raw = &stmt[*start..*end];
+        // At a case pattern position a word ending in `)` is a
+        // pattern, not the `case` keyword.
+        if pattern_pos && raw.ends_with(')') {
+            continue;
+        }
+        // A `case` glued to a separator (`hi;case`, `;case`): the
+        // word after the last separator is the command.
+        let kw_off = after_last_separator(raw);
+        let kw_raw = &raw[kw_off..];
+        let word = strip_trim(kw_raw);
+        if word != "case" {
+            continue;
+        }
+        // Glued to a separator, it opens a command by itself.
+        if kw_off > 0 || strip_in_command_position(&words, stmt, idx, first_idx) {
+            let off = start + kw_off + kw_raw.find("case").unwrap_or(0);
+            return Some(off);
+        }
+    }
+    None
+}
+
+/// Every `if`/`fi` word in command position in a statement, with
+/// the byte offset its word starts at, for the manual-strip scan
+/// (#1675 fix round). The first command word follows
+/// `effective_keyword`'s skips (`!`, `env`, `do`, `then`/`else`/
+/// `elif`, assignments) but looks inside a leading `(` instead of
+/// stopping there, so `( if ...` still yields its `if`. Later
+/// `if`/`fi` words count when they open a command: after a
+/// separator (`;`, `&&`, `||`, `|`, `&`), after `then`/`else`/
+/// `elif`/`do`, after a `(` or a word ending in `)` (a `case`
+/// pattern or a subshell close), or after a word ending in a
+/// separator. A keyword glued to a separator (`hi;if`, `;if`)
+/// counts too: the separator ends the previous command. When
+/// `pattern_pos` holds, a word ending in `)` is a `case` pattern
+/// (`if)`, `fi)`), not a keyword. Words starting inside quotes
+/// never count -- `echo "a; if b"` is prose, not a command.
+/// Offsets point at the trimmed word, so a glued `(if` counts the
+/// `(` before it.
+fn manual_strip_keywords(stmt: &str, pattern_pos: bool) -> Vec<(usize, bool)> {
+    let words = strip_words(stmt);
+    // Index of the first command word, mirroring
+    // `effective_keyword`'s skips.
+    let mut first_idx: Option<usize> = None;
+    for (idx, (start, end, in_quotes)) in words.iter().enumerate() {
+        if *in_quotes {
+            continue;
+        }
+        let raw = &stmt[*start..*end];
+        let word = strip_trim(raw);
+        if word.is_empty()
+            || word == "!"
+            || word == "env"
+            || word == "do"
+            || matches!(word, "then" | "else" | "elif")
+            || is_assignment(word)
+            || (pattern_pos && raw.ends_with(')'))
+        {
+            continue;
+        }
+        first_idx = Some(idx);
+        break;
+    }
+    let mut out = Vec::new();
+    for (idx, (start, end, in_quotes)) in words.iter().enumerate() {
+        if *in_quotes {
+            continue;
+        }
+        let raw = &stmt[*start..*end];
+        // At a case pattern position a word ending in `)` is a
+        // pattern (`if)`, `fi)`), not a keyword.
+        if pattern_pos && raw.ends_with(')') {
+            continue;
+        }
+        // A keyword glued to a separator (`hi;if`, `;if`): the
+        // word after the last separator is the command.
+        let kw_off = after_last_separator(raw);
+        let kw_raw = &raw[kw_off..];
+        let word = strip_trim(kw_raw);
+        if word != "if" && word != "fi" {
+            continue;
+        }
+        // Glued to a separator, it opens a command by itself.
+        let in_command_position =
+            kw_off > 0 || strip_in_command_position(&words, stmt, idx, first_idx);
+        if !in_command_position {
+            continue;
+        }
+        // Offset of the trimmed word inside its raw word (past
+        // any glued separator).
+        let off = start + kw_off + kw_raw.find(word).unwrap_or(0);
+        out.push((off, word == "if"));
+    }
+    out
+}
+
+/// The byte offset of the standalone word `word` in `text` at or
+/// after `from`, outside quotes, and at parenthesis depth `depth`
+/// (`None` matches any depth), together with the depth there, or
+/// `None` (#1675 follow-up: the `in` opening a `case` pattern list,
+/// found after the `case` word at the same depth, so an `in` inside
+/// `$(...)` does not match).
+fn word_offset(text: &str, word: &str, from: usize, depth: Option<i32>) -> Option<(usize, i32)> {
+    let b = text.as_bytes();
+    let w = word.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut escaped = false;
+    let mut paren: i32 = 0;
+    let boundary = |c: u8| {
+        c.is_ascii_whitespace() || matches!(c, b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}')
+    };
+    let mut i = 0;
+    while i < b.len() {
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'\\' if !sq => escaped = true,
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'(' if !sq && !dq => paren += 1,
+            b')' if !sq && !dq => paren -= 1,
+            _ => {}
+        }
+        if !sq && !dq && i >= from && depth.is_none_or(|d| d == paren) {
+            let at_start = i == 0 || boundary(b[i - 1]);
+            let after = b.get(i + w.len());
+            if at_start && b[i..].starts_with(w) && after.is_none_or(|c| boundary(*c)) {
+                return Some((i, paren));
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Whether `text` ends inside an open single or double quote.
@@ -8831,7 +9476,7 @@ fn soundness_block(
             LineKind::Command => cmds.push(CmdLine {
                 lineno: *ln,
                 text: text.clone(),
-                stmts: split_statements(text),
+                stmts: split_statements(text, 0),
                 arm_path: stack.clone(),
             }),
             _ => {}
@@ -16626,6 +17271,320 @@ Patch0: foo.patch
                 "{cmd}: {results:?}"
             );
         }
+    }
+
+    #[test]
+    fn manual_strip_in_install_subshell_paren_1675() {
+        // #1675: a subshell `if` split across lines -- the arm strip
+        // stays quiet, the unconditional strip after the subshell
+        // still fires (exactly one finding, the trailing strip).
+        let subshell_if = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&subshell_if, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {subshell_if:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Quiet: the same subshell `if` with no trailing strip.
+        let subshell_if_only = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi )\n",
+        );
+        assert!(
+            !has(&subshell_if_only, "manual-strip-in-install"),
+            "results: {subshell_if_only:?}"
+        );
+        // Fires: the `fi` and the `)` on separate lines -- the arm
+        // strip stays quiet, the strip after the subshell fires.
+        let subshell_fi_split = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n)\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        assert_eq!(
+            lines_for(&subshell_fi_split, "manual-strip-in-install").len(),
+            1,
+            "results: {subshell_fi_split:?}"
+        );
+        // #1675: an outer `if` plus a subshell `fi` across lines --
+        // the `fi` inside the parens must not close the outer `if`,
+        // so the strip in the outer arm stays quiet.
+        let outer_if_subshell_fi = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( echo hi\nfi )\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
+        );
+        assert!(
+            !has(&outer_if_subshell_fi, "manual-strip-in-install"),
+            "results: {outer_if_subshell_fi:?}"
+        );
+        // Fires: the depth recovers once the outer `fi` closes, and
+        // the strip after it fires.
+        let outer_if_recovery = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( echo hi\nfi )\nstrip %{buildroot}%{_bindir}/foo\nfi\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&outer_if_recovery, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {outer_if_recovery:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Quiet: an outer `if` holding a subshell `case` -- the `)`
+        // ending a case pattern must not drain the carried paren
+        // depth, so the subshell's `fi` must not close the outer
+        // `if` and the strip in the outer arm stays quiet.
+        let subshell_case = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $x in\n*) echo hi ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
+        );
+        assert!(
+            !has(&subshell_case, "manual-strip-in-install"),
+            "results: {subshell_case:?}"
+        );
+        // Quiet: an outer `if` holding a subshell `if` -- the strip
+        // in the inner arm stays quiet, the strip after both close
+        // fires.
+        let nested = run_mini(
+            "Name: foo\n%install\nif [ -f a ]; then\n( if [ -f b ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi )\nfi\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        assert_eq!(
+            lines_for(&nested, "manual-strip-in-install").len(),
+            1,
+            "results: {nested:?}"
+        );
+        // Fires: a strip in a subshell with no `if` still fires --
+        // one line, and split across lines with the `)` closing it.
+        for spec in [
+            "Name: foo\n%install\n( strip %{buildroot}%{_bindir}/foo )\n",
+            "Name: foo\n%install\n( echo hi\nstrip %{buildroot}%{_bindir}/foo )\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                has(&results, "manual-strip-in-install"),
+                "{spec}: {results:?}"
+            );
+        }
+        // Fix round (#1696): a strip on its own line inside a
+        // plain subshell still fires -- only an `if` arm stays
+        // quiet, not the parens themselves. On the pre-fix code
+        // the `enclosed` gate swallowed it (no finding at all).
+        let plain_subshell_own_line =
+            run_mini("Name: foo\n%install\n( echo hi\nstrip %{buildroot}%{_bindir}/foo\n)\n");
+        assert_eq!(
+            lines_for(&plain_subshell_own_line, "manual-strip-in-install").len(),
+            1,
+            "results: {plain_subshell_own_line:?}"
+        );
+        // Fix round (#1696): a `)` closing a prior-line subshell
+        // must not swallow a top-level `if` on the same line --
+        // the arm strip stays quiet. On the pre-fix code the `if`
+        // never opened the depth and the arm strip fired.
+        for spec in [
+            "Name: foo\n%install\n( echo hi\n) if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
+            "Name: foo\n%install\n( echo hi\n) ; if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "manual-strip-in-install"),
+                "{spec}: {results:?}"
+            );
+        }
+        // Fix round (#1696): the `fi` and the `)` sharing a line
+        // with a trailing strip must not swallow it -- the arm
+        // strip stays quiet, the unconditional strip after the
+        // subshell fires (exactly one finding, the trailing
+        // strip). On the pre-fix code there was no finding at all.
+        let fi_close_trailing = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi ); strip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&fi_close_trailing, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {fi_close_trailing:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Same, with the whole subshell `if` on one line
+        // (identical pre/post-fix -- the split already cut there).
+        let fi_close_trailing_one_line = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then strip %{buildroot}%{_bindir}/foo; fi ); strip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&fi_close_trailing_one_line, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {fi_close_trailing_one_line:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a nested `case` sharing the outer
+        // pattern line still opens tracking -- its pattern `)`
+        // must not drain the paren depth, so the subshell's `fi`
+        // must not close the outer `if` and the strip in the
+        // outer arm stays quiet. On the pre-fix code the `/bar`
+        // strip fired.
+        let nested_case_same_line = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $a in\n*) case $b in\n*) echo hi ;;\nesac ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
+        );
+        assert!(
+            !has(&nested_case_same_line, "manual-strip-in-install"),
+            "results: {nested_case_same_line:?}"
+        );
+        // Fix round (#1696) guards: a subshell `if` buried after
+        // a `;` still opens its arm -- the strip before it fires,
+        // the arm strip stays quiet (identical pre/post-fix).
+        let buried_if = run_mini(
+            "Name: foo\n%install\n( strip %{buildroot}%{_bindir}/foo; if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/bar\nfi )\n",
+        );
+        let lines = lines_for(&buried_if, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {buried_if:?}");
+        assert!(lines[0].contains("/foo"), "line: {}", lines[0]);
+        // A `case` with two patterns inside a subshell -- the
+        // second pattern `)` must not drain the paren depth even
+        // though the `;;` ending the first arm is cut away by the
+        // statement split (identical pre/post-fix).
+        let two_pattern_subshell_case = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $a in\n*) echo hi ;;\n*) echo bye ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
+        );
+        assert!(
+            !has(&two_pattern_subshell_case, "manual-strip-in-install"),
+            "results: {two_pattern_subshell_case:?}"
+        );
+        // A strip after another command in a `case` arm stays
+        // quiet -- the arm runs only when its pattern matches --
+        // while the strip after the subshell still fires
+        // (identical pre/post-fix).
+        let case_arm_strip = run_mini(
+            "Name: foo\n%install\n( case $a in\n*) echo hi; strip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&case_arm_strip, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {case_arm_strip:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a nested `case` must not lose the
+        // outer arm state -- the inner `esac` clears only the
+        // inner level, so the outer-arm strip stays quiet and the
+        // strip after the outer `esac` fires.
+        let nested_case_outer_arm = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) echo hi\ncase $b in *) echo inner;; esac\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&nested_case_outer_arm, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {nested_case_outer_arm:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a `case` buried after a `;` in the
+        // same statement still opens a pattern list -- its pattern
+        // `)` must not drain the paren depth, so the subshell's
+        // `fi` must not close the outer `if` and the strips in
+        // the outer arm stay quiet.
+        let buried_case_semi = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\necho hi; case $a in\n*) echo hi ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
+        );
+        assert!(
+            !has(&buried_case_semi, "manual-strip-in-install"),
+            "results: {buried_case_semi:?}"
+        );
+        // Fix round (#1696): a keyword glued to a `;` (`;if`)
+        // opens the arm like the spaced `; if` does -- the arm
+        // strip stays quiet.
+        let glued_semi_if = run_mini(
+            "Name: foo\n%install\n( echo hi;if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi )\n",
+        );
+        assert!(
+            !has(&glued_semi_if, "manual-strip-in-install"),
+            "results: {glued_semi_if:?}"
+        );
+    }
+
+    #[test]
+    fn manual_strip_paren_case_pattern_1675() {
+        // #1675: a parenthesised case pattern `(foo)` must open the
+        // arm like `*)` does -- the arm strip stays quiet, the strip
+        // after the case fires.
+        let paren_pat = run_mini(
+            "Name: foo\n%install\ncase $a in\n(foo) strip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&paren_pat, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {paren_pat:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Same inside a subshell, where the pattern `)` must also
+        // not drain the carried paren depth.
+        let paren_pat_sub = run_mini(
+            "Name: foo\n%install\n( case $a in\n(foo) strip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&paren_pat_sub, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {paren_pat_sub:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // A strip AFTER the parenthesised pattern, on its own line,
+        // must stay quiet like the `*)` arm strip does -- it runs
+        // only when the pattern matches.
+        let paren_arm_own_line = run_mini(
+            "Name: foo\n%install\ncase $a in\n(foo) echo hi\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&paren_arm_own_line, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {paren_arm_own_line:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Same, with the strip after a `;` on the pattern line.
+        let paren_arm_semi = run_mini(
+            "Name: foo\n%install\ncase $a in\n(foo) echo hi; strip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&paren_arm_semi, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {paren_arm_semi:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Control: the `*)` arm strip on its own line stays quiet.
+        let star_arm_own_line = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) echo hi\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&star_arm_own_line, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {star_arm_own_line:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a `case` with its patterns and a
+        // trailing strip on one line -- the trailing unconditional
+        // strip still fires (the pattern `)` must not drive the
+        // statement splitter's depth below zero).
+        let one_line_case_trailing = run_mini(
+            "Name: foo\n%install\ncase $a in *) echo hi;; esac; strip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&one_line_case_trailing, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {one_line_case_trailing:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a strip sharing its statement with
+        // a trailing `;;` is judged under the arm state on entry
+        // -- it stays quiet, and the strip after the case fires.
+        let arm_strip_trailing_semi = run_mini(
+            "Name: foo\n%install\n( case $a in\n*) echo hi\nstrip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&arm_strip_trailing_semi, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {arm_strip_trailing_semi:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Fix round (#1696): a `$(` command substitution at
+        // pattern position is not a `(foo)` pattern opener -- its
+        // `)` balances it, so the outer-arm strip stays quiet.
+        let subst_pat = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $z in\n$(echo a)) echo hi ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
+        );
+        assert!(
+            !has(&subst_pat, "manual-strip-in-install"),
+            "results: {subst_pat:?}"
+        );
+        // Fix round (#1696): an `if)` word at pattern position is
+        // a case pattern, not an `if` keyword -- the trailing
+        // unconditional strip still fires.
+        let if_pat = run_mini(
+            "Name: foo\n%install\ncase $x in\nif) echo hi\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&if_pat, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {if_pat:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn manual_strip_subshell_join_and_heredoc_1675() {
+        // #1675: join and heredoc shapes inside subshells.
+        // Join + paren: a backslash-continued strip inside a
+        // subshell with no `if` still fires (the join scans as
+        // one logical line); the strip after the subshell fires
+        // too.
+        let joined = run_mini(
+            "Name: foo\n%install\n(\nstrip %{buildroot}%{_bindir}/foo \\\n  --strip-all\n)\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&joined, "manual-strip-in-install");
+        assert_eq!(lines.len(), 2, "results: {joined:?}");
+        // Join + subshell `if` arm: the continued arm strip stays
+        // quiet, the strip after the subshell fires.
+        let joined_arm = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo \\\n  --strip-all\nfi )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&joined_arm, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {joined_arm:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Heredoc inside parens: the body strip is content, not
+        // a command; the strip after the subshell fires.
+        let heredoc = run_mini(
+            "Name: foo\n%install\n(\ncat <<EOF\nstrip %{buildroot}%{_bindir}/foo\nEOF\n)\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&heredoc, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {heredoc:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
     }
 
     /// Negative pin for the removed `use-of-RPM_SOURCE_DIR` finding:
