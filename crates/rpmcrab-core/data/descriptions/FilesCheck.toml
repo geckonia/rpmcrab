@@ -516,7 +516,8 @@ A static archive (.a) is shipped outside a -devel-static
 subpackage. Static archives belong in a dedicated -devel-static
 subpackage (or should be deleted when nothing links against them):
 the main package is for runtime files and the -devel package for
-headers and the linker symlink, not for archives.
+headers and the linker symlink, not for archives. A static archive
+listed as documentation stays quiet.
 """
 
 private-js-in-nodejs-sitelib="""

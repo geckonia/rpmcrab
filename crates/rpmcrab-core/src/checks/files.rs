@@ -8178,8 +8178,14 @@ impl FilesCheck {
         // -devel, which is still the wrong home. A package whose
         // name marks the static home stays quiet, as does a MinGW
         // cross package's payload under its target sys-root, where
-        // the import libraries are the product.
+        // the import libraries are the product. A `.a` listed as
+        // documentation stays quiet too, like the neighbouring
+        // devel-file family (issue #1683): the reference is silent
+        // for doc-listed files, so the replacement stays exact.
         if !fname.ends_with(".a") {
+            return;
+        }
+        if pkg.doc_files.iter().any(|d| d == fname) {
             return;
         }
         if pkg.name.ends_with("-static") {
@@ -18994,6 +19000,24 @@ print("hi")
         // The same import library outside the sys-root fires.
         let lines = archive_lines("mingw64-libfoo", &["/usr/lib64/libfoo.dll.a"]);
         assert_eq!(lines.len(), 1, "mingw non-sysroot must fire: {lines:?}");
+        // A .a listed as documentation stays quiet like the
+        // devel-file family (issue #1683): the reference is silent
+        // for doc-listed files, so the replacement stays exact.
+        for pkg_name in ["foo", "foo-devel"] {
+            let (mut pkg, _dir) = pkg_with_files(vec![PkgFile {
+                ..mkfile("/usr/lib64/libfoo.a", 0o100644, 90)
+            }]);
+            pkg.name = pkg_name.to_string();
+            pkg.doc_files = vec!["/usr/lib64/libfoo.a".to_string()];
+            let results = run_check_binary(&pkg);
+            assert!(
+                !results
+                    .iter()
+                    .any(|(n, d)| n == "static-library-in-main-or-devel-package"
+                        && d.contains("/usr/lib64/libfoo.a")),
+                "{pkg_name}: doc-listed .a must be quiet: {results:?}"
+            );
+        }
     }
 
     #[test]
