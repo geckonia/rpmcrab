@@ -3154,13 +3154,18 @@ pub struct SpecCheck {
     /// `case` levels inside `%install`, outermost first: a nested
     /// `case` pushes the outer level's state here and its `esac`
     /// pops it back, so an inner `esac` cannot clear the outer
-    /// arm.
-    strip_case_saved: Vec<(bool, bool)>,
-    /// #1699: one entry per paren currently open in the
-    /// manual-strip scan, true when that paren opened a
-    /// `$(...)` substitution: an `esac` inside a substitution
-    /// belongs to the substitution's own (untracked) case, not
-    /// the enclosing one, so it must not close it.
+    /// arm. #1702: each entry also records how many `$(...)`
+    /// substitutions were open when the level was pushed, so an
+    /// `esac` inside a substitution closes only a level opened
+    /// inside that same substitution.
+    strip_case_saved: Vec<(bool, bool, usize)>,
+    /// #1699: one entry per counted paren in the manual-strip
+    /// scan, true when that paren opened a `$(...)` substitution:
+    /// an `esac` inside a substitution belongs to a case opened
+    /// inside that substitution, not the enclosing one, so it must
+    /// not close the enclosing case. A parenthesised case-pattern
+    /// opener (`(foo)`) pushes nothing -- one entry per counted
+    /// paren, not per open paren (#1702).
     strip_paren_kinds: Vec<bool>,
     /// #1657: every plain `%pytest` invocation seen in `%check`
     /// (line number, line text, conditional context at the line),
@@ -4334,16 +4339,18 @@ impl SpecCheck {
     /// `;&` outside quotes ends
     /// an arm, so the next pattern re-arms the pattern position;
     /// an `esac` word in command position ends the `case`, unless
-    /// it sits inside a `$(...)` -- then it belongs to the
-    /// substitution's own (untracked) case and ends nothing
-    /// (#1699). A `)` glued to `esac` closes the subshell after
-    /// the case, never a pattern. `case_off` is the byte offset
-    /// of a `case` word opening a nested case in this statement,
-    /// if any: the enclosing level's (pattern, arm) state is
-    /// saved as it stands at that word, after any outer pattern
-    /// on the line has been recorded. A `case` inside `$(...)`
-    /// or an assignment value is not tracked -- its pattern `)`
-    /// is counted as a close. Backslash escapes and
+    /// it sits inside a `$(...)` -- then it belongs to a case
+    /// opened inside that substitution and ends nothing unless it
+    /// closes that tracked inner case (#1699, #1702). A `)` glued
+    /// to `esac` closes the subshell after the case, never a
+    /// pattern. `case_off` is the byte offset of a `case` word
+    /// opening a nested case in this statement, if any: the
+    /// enclosing level's (pattern, arm) state is saved as it
+    /// stands at that word, after any outer pattern on the line
+    /// has been recorded. A `case` that is the first command
+    /// inside a `$(...)` is tracked like any nested case (#1702);
+    /// a bare `esac` word inside a substitution, with no case of
+    /// its own there, still ends nothing. Backslash escapes and
     /// quotes hide their parens the way `split_statements` hides
     /// them; braces are not parens -- an `if` inside a `{ ...; }`
     /// group still pairs with a top-level `fi`.
@@ -4387,8 +4394,15 @@ impl SpecCheck {
             // pattern on this line has been recorded (#1699).
             if !case_pushed && case_off == Some(i) {
                 if self.strip_case_depth > 0 {
-                    self.strip_case_saved
-                        .push((self.strip_case_pat, self.strip_case_arm));
+                    // #1702: record how many substitutions were
+                    // open when this level was pushed, so its
+                    // `esac` is recognised only inside the same
+                    // substitution.
+                    self.strip_case_saved.push((
+                        self.strip_case_pat,
+                        self.strip_case_arm,
+                        self.strip_paren_kinds.iter().filter(|&&k| k).count(),
+                    ));
                 }
                 self.strip_case_depth = self.strip_case_depth.saturating_add(1);
                 self.strip_case_pat = false;
@@ -4487,11 +4501,16 @@ impl SpecCheck {
                 b'e' if !sq
                     && !dq
                     && b[i..].starts_with(b"esac")
-                    // An `esac` inside a `$(...)` belongs to the
-                    // substitution's own case (untracked), not
+                    // An `esac` inside a `$(...)` belongs to a
+                    // case opened inside that substitution, not
                     // the enclosing one (#1699): it must not
-                    // close the outer case or restore its state.
-                    && !self.strip_paren_kinds.iter().any(|&k| k)
+                    // close the outer case or restore its state --
+                    // unless it closes the tracked inner case
+                    // opened inside the same substitution (#1702).
+                    && (!self.strip_paren_kinds.iter().any(|&k| k)
+                        || self.strip_case_saved.last().is_some_and(|&(_, _, depth)| {
+                            depth == self.strip_paren_kinds.iter().filter(|&&k| k).count()
+                        }))
                     && matches!(
                         b.get(i + 4),
                         None | Some(b' ')
@@ -4522,7 +4541,7 @@ impl SpecCheck {
                     // Restore the enclosing `case` level's state
                     // (a nested `case` saved it on open); with no
                     // enclosing level the pattern/arm state ends.
-                    if let Some((pat, arm)) = self.strip_case_saved.pop() {
+                    if let Some((pat, arm, _)) = self.strip_case_saved.pop() {
                         self.strip_case_pat = pat;
                         self.strip_case_arm = arm;
                     } else {
@@ -9005,14 +9024,66 @@ fn manual_strip_case(stmt: &str, pattern_pos: bool) -> Option<usize> {
         let kw_off = after_last_separator(raw);
         let kw_raw = &raw[kw_off..];
         let word = strip_trim(kw_raw);
-        if word != "case" {
+        if word == "case" {
+            // Glued to a separator, it opens a command by itself.
+            if kw_off > 0 || strip_in_command_position(&words, stmt, idx, first_idx) {
+                let off = start + kw_off + kw_raw.find("case").unwrap_or(0);
+                return Some(off);
+            }
             continue;
         }
-        // Glued to a separator, it opens a command by itself.
-        if kw_off > 0 || strip_in_command_position(&words, stmt, idx, first_idx) {
-            let off = start + kw_off + kw_raw.find("case").unwrap_or(0);
-            return Some(off);
+        // A `case` glued to a command-substitution opener
+        // (`x=$(case`, `echo $(case`): the `case` is the first
+        // command inside the substitution, so it opens a pattern
+        // list even though no whitespace-delimited word is `case`
+        // (#1702). A `case` after anything else in the
+        // substitution (`$(foo case`) is an argument, not a
+        // command, so only the glued form counts.
+        if let Some(off) = subst_case_offset(raw) {
+            return Some(start + off);
         }
+    }
+    None
+}
+
+/// The byte offset of a `case` word glued to a
+/// command-substitution opener inside `word` (`x=$(case`,
+/// `echo $(case`), or `None` (#1702). Only the glued form counts:
+/// a `case` after anything else in the substitution is an
+/// argument, not a command. `$((` is arithmetic, not a
+/// substitution, so `$(` followed by `(` never matches. Quotes
+/// hide their content the way `strip_words` hides it.
+fn subst_case_offset(word: &str) -> Option<usize> {
+    let b = word.as_bytes();
+    let (mut sq, mut dq) = (false, false);
+    let mut escaped = false;
+    let mut i = 0;
+    while i < b.len() {
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'\\' if !sq => escaped = true,
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'$' if !sq
+                && !dq
+                && b.get(i + 1) == Some(&b'(')
+                && b[i + 2..].starts_with(b"case")
+                && b.get(i + 6).is_none_or(|c| {
+                    matches!(
+                        c,
+                        b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}' | b'<' | b'>'
+                    )
+                }) =>
+            {
+                return Some(i + 2);
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -9104,7 +9175,11 @@ fn word_offset(text: &str, word: &str, from: usize, depth: Option<i32>) -> Optio
     let mut escaped = false;
     let mut paren: i32 = 0;
     let boundary = |c: u8| {
-        c.is_ascii_whitespace() || matches!(c, b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}')
+        c.is_ascii_whitespace()
+            || matches!(
+                c,
+                b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}' | b'<' | b'>'
+            )
     };
     let mut i = 0;
     while i < b.len() {
@@ -17659,6 +17734,60 @@ Patch0: foo.patch
         );
         let lines = lines_for(&esac_in_subst, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {esac_in_subst:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn manual_strip_1702() {
+        // #1702: a `case` inside `$(...)` in an outer arm -- the
+        // inner pattern `)` must not pop the substitution kind,
+        // the inner `esac` must not close the outer case, and the
+        // `)` closing the substitution must not drain the carried
+        // paren depth. Only the strip after the outer `esac` fires.
+        let case_in_subst = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) x=$(case $b in *) echo inner ;; esac)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&case_in_subst, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {case_in_subst:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // Same shape inside a subshell, where the carried paren
+        // depth must survive the substitution close -- the arm
+        // strip stays quiet and the strip after the subshell fires.
+        let case_in_subst_sub = run_mini(
+            "Name: foo\n%install\n( case $a in\n*) x=$(case $b in *) echo inner ;; esac)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&case_in_subst_sub, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {case_in_subst_sub:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // A bare `esac` word in a nested substitution must not
+        // close the tracked inner case: the inner `esac` after it
+        // still closes the inner level, so the outer-arm strip
+        // stays quiet and only the trailing strip fires.
+        let bare_esac_nested_subst = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) x=$(case $b in *) y=$(esac) ;; esac)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&bare_esac_nested_subst, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {bare_esac_nested_subst:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // A nested case opened OUTSIDE a substitution, with a bare
+        // `esac` word inside one in its arm: the bare word must not
+        // close the tracked inner case, so the inner `esac` after
+        // it still closes the inner level and the outer-arm strip
+        // stays quiet.
+        let bare_esac_outside_case = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) case $b in\n*) echo $(esac) ;;\nesac\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&bare_esac_outside_case, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {bare_esac_outside_case:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // A `case` with a glued redirect inside the substitution
+        // (`$(case>/dev/null ...)`): the redirect is a word
+        // boundary, so the case is still found and tracked.
+        let case_redirect_subst = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) x=$(case>/dev/null $b in *) echo inner ;; esac)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&case_redirect_subst, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {case_redirect_subst:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
     }
 
