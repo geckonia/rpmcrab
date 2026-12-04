@@ -40,6 +40,7 @@ use std::path::Path;
 
 use fancy_regex::Regex;
 use librpm::Tag;
+use pep440_rs::Version as Pep440Version;
 use std::sync::OnceLock;
 
 use crate::check::{Check, add_info, make_finding};
@@ -892,244 +893,31 @@ fn compare_versions(a: &str, b: &str) -> i32 {
     0
 }
 
-/// A PEP 440 version, normalised for comparison (#1024 §3.2/§3.3):
-/// release segments compare zero-padded (`2.18` equals `2.18.0`),
-/// and the local segment never participates (a `+git` suffix on an
-/// equal base is quiet by the issue's ruling).
-#[derive(Debug, Clone, PartialEq)]
-struct Pep440Version {
-    epoch: u64,
-    release: Vec<u64>,
-    /// Pre-release: (kind rank, number); a < b < c < dev-only.
-    pre: Option<(u8, u64)>,
-    post: Option<u64>,
-    dev: Option<u64>,
-}
-
-impl Pep440Version {
-    fn is_zero(&self) -> bool {
-        self.epoch == 0
-            && self.release.iter().all(|&n| n == 0)
-            && self.pre.is_none()
-            && self.post.is_none()
-            && self.dev.is_none()
-    }
-}
-
-/// Parse a PEP 440 version string; `None` when it is not one. The
-/// grammar covered is the one distribution metadata and openSUSE
-/// version strings actually use: `[epoch!]release[.pre][.post][.dev]
-/// [+local]`, with the letter-spelled pre-release forms (`alpha`,
-/// `beta`, `preview`, `rc`, `pre`, `a`, `b`, `c`) and separator
-/// variants (`.`, `-`, `_`) normalised.
+/// Parse a PEP 440 version string; `None` when it is not one.
+/// Delegates to pep440_rs; rpmcrab's own boundary stays here: the
+/// local segment is dropped for comparison (#1024 §3.2/§3.3 — a `+git`
+/// suffix on an equal base is quiet), and `_` separators are
+/// normalised to `.` first — PEP 440 treats them as equivalent, but
+/// pep440_rs rejects underscore-separated versions (`1.0_1` is real
+/// in the wild). The local segment is stripped before the
+/// normalisation so a `+local_1` suffix cannot leak into the public part.
 fn pep440_parse(text: &str) -> Option<Pep440Version> {
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    // The local segment is dropped for comparison.
     let text = text.split('+').next().unwrap_or("");
-    let (epoch, rest) = match text.split_once('!') {
-        Some((e, r)) => (e.parse::<u64>().ok()?, r),
-        None => (0, text),
-    };
-    // `X.Y-N` with no letters anywhere is the implicit post-release
-    // spelling (`1.0-1` == `1.0.post1`).
-    let (rest, tail_post) = split_tail_post(rest);
-    // Tokenise into release numbers and letter markers: insert a dot
-    // at every digit<->letter boundary, then split on separators.
-    let mut norm = String::with_capacity(rest.len());
-    let mut prev: Option<char> = None;
-    for c in rest.chars() {
-        if let Some(p) = prev
-            && ((p.is_ascii_digit() && c.is_ascii_alphabetic())
-                || (p.is_ascii_alphabetic() && c.is_ascii_digit()))
-        {
-            norm.push('.');
-        }
-        norm.push(c);
-        prev = Some(c);
-    }
-    // The marker a letter token opens, waiting for its number.
-    #[derive(PartialEq, Clone, Copy)]
-    enum Marker {
-        Pre(u8),
-        Post,
-        Dev,
-    }
-    let mut release: Vec<u64> = Vec::new();
-    let mut pre: Option<(u8, u64)> = None;
-    let mut post: Option<u64> = tail_post;
-    let mut dev: Option<u64> = None;
-    let mut pending: Option<Marker> = None;
-    // Whether a letter marker has been assigned: a bare number after
-    // that closes nothing and is not a version (`1.0a1.2`). The
-    // implicit tail post does not count — it precedes the release.
-    let mut closed = false;
-    for tok in norm.split(['.', '-', '_']) {
-        if tok.is_empty() {
-            continue;
-        }
-        if let Ok(n) = tok.parse::<u64>() {
-            match pending.take() {
-                Some(Marker::Pre(rank)) => {
-                    if pre.is_some() {
-                        return None;
-                    }
-                    pre = Some((rank, n));
-                    closed = true;
-                }
-                Some(Marker::Post) => {
-                    if post.is_some() {
-                        return None;
-                    }
-                    post = Some(n);
-                    closed = true;
-                }
-                Some(Marker::Dev) => {
-                    if dev.is_some() {
-                        return None;
-                    }
-                    dev = Some(n);
-                    closed = true;
-                }
-                None => {
-                    if closed {
-                        return None;
-                    }
-                    release.push(n);
-                }
-            }
-            continue;
-        }
-        // A letter token closes any pending marker at value 0 (the
-        // `1.0a` spelling) before opening its own.
-        if let Some(m) = pending.take() {
-            match m {
-                Marker::Pre(rank) => {
-                    if pre.is_some() {
-                        return None;
-                    }
-                    pre = Some((rank, 0));
-                }
-                Marker::Post => {
-                    if post.is_some() {
-                        return None;
-                    }
-                    post = Some(0);
-                }
-                Marker::Dev => {
-                    if dev.is_some() {
-                        return None;
-                    }
-                    dev = Some(0);
-                }
-            }
-            closed = true;
-        }
-        pending = Some(match tok.to_ascii_lowercase().as_str() {
-            "dev" => Marker::Dev,
-            "post" | "rev" | "r" => Marker::Post,
-            "a" | "alpha" => Marker::Pre(0),
-            "b" | "beta" => Marker::Pre(1),
-            "c" | "rc" | "pre" | "preview" => Marker::Pre(2),
-            _ => return None,
-        });
-    }
-    if let Some(m) = pending.take() {
-        match m {
-            Marker::Pre(rank) => {
-                if pre.is_some() {
-                    return None;
-                }
-                pre = Some((rank, 0));
-            }
-            Marker::Post => {
-                if post.is_some() {
-                    return None;
-                }
-                post = Some(0);
-            }
-            Marker::Dev => {
-                if dev.is_some() {
-                    return None;
-                }
-                dev = Some(0);
-            }
-        }
-    }
-    if release.is_empty() {
-        return None;
-    }
-    Some(Pep440Version {
-        epoch,
-        release,
-        pre,
-        post,
-        dev,
-    })
+    text.replace('_', ".").parse().ok()
 }
 
-/// The implicit post-release tail of `X.Y-N` spellings: returns the
-/// string without the tail and the post number, when the tail is a
-/// lone `-<digits>` and the head carries no letters or markers.
-fn split_tail_post(rest: &str) -> (&str, Option<u64>) {
-    if let Some((head, tail)) = rest.rsplit_once('-')
-        && !tail.is_empty()
-        && tail.bytes().all(|b| b.is_ascii_digit())
-        && !head.is_empty()
-        && head.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        && let Ok(n) = tail.parse::<u64>()
-    {
-        return (head, Some(n));
-    }
-    (rest, None)
-}
-
-/// PEP 440 ordering: epoch, then release (zero-padded), then the
-/// pre/post/dev phase (`.devN` alone first, pre-releases before the
-/// final, post-releases after; a dev segment sorts before its own
-/// phase).
-fn pep440_cmp(a: &Pep440Version, b: &Pep440Version) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if a.epoch != b.epoch {
-        return a.epoch.cmp(&b.epoch);
-    }
-    let n = a.release.len().max(b.release.len());
-    for i in 0..n {
-        let x = a.release.get(i).copied().unwrap_or(0);
-        let y = b.release.get(i).copied().unwrap_or(0);
-        if x != y {
-            return x.cmp(&y);
-        }
-    }
-    // No pre, no post, with dev: the .devN-of-the-final phase, which
-    // sorts before every pre-release.
-    let phase = |v: &Pep440Version| match (v.pre.is_some(), v.post.is_some(), v.dev.is_some()) {
-        (false, false, true) => 0,
-        (true, _, _) => 1,
-        (false, false, false) => 2,
-        (false, true, _) => 3,
-    };
-    let (pa, pb) = (phase(a), phase(b));
-    if pa != pb {
-        return pa.cmp(&pb);
-    }
-    if let (Some(x), Some(y)) = (a.pre, b.pre)
-        && x != y
-    {
-        return x.cmp(&y);
-    }
-    if a.post != b.post {
-        return a.post.cmp(&b.post);
-    }
-    // dev sorts ascending, and its absence sorts after any dev.
-    match (a.dev, b.dev) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
+/// Whether a PEP 440 version is exactly zero: epoch 0, an all-zero
+/// release, and no pre/post/dev segment.
+fn pep440_is_zero(v: &Pep440Version) -> bool {
+    v.epoch() == 0
+        && v.release().iter().all(|&n| n == 0)
+        && v.pre().is_none()
+        && v.post().is_none()
+        && v.dev().is_none()
 }
 
 /// Normalise an RPM version into PEP 440 space for the #1024
@@ -1528,11 +1316,13 @@ enum LeafCeiling {
 /// more restrictive bound, and at equal versions the exclusive
 /// bound is more restrictive than the inclusive one.
 fn ceiling_cmp(a: &CeilingBound, b: &CeilingBound) -> std::cmp::Ordering {
-    pep440_cmp(&a.version, &b.version).then(match (a.inclusive, b.inclusive) {
-        (false, true) => std::cmp::Ordering::Less,
-        (true, false) => std::cmp::Ordering::Greater,
-        _ => std::cmp::Ordering::Equal,
-    })
+    a.version
+        .cmp(&b.version)
+        .then(match (a.inclusive, b.inclusive) {
+            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        })
 }
 
 impl PythonCheck {
@@ -2008,7 +1798,7 @@ impl PythonCheck {
                                 _ => leaf.version.clone().unwrap_or_default(),
                             };
                             if branch_highest.as_ref().is_none_or(|(h, _)| {
-                                pep440_cmp(&leaf_floor, h) == std::cmp::Ordering::Greater
+                                leaf_floor.cmp(h) == std::cmp::Ordering::Greater
                             }) {
                                 branch_highest = Some((leaf_floor, floor_str));
                             }
@@ -2023,7 +1813,7 @@ impl PythonCheck {
                     Some((h, h_text)) => {
                         if entry_floor
                             .as_ref()
-                            .is_none_or(|(b, _)| pep440_cmp(&h, b) == std::cmp::Ordering::Greater)
+                            .is_none_or(|(b, _)| h.cmp(b) == std::cmp::Ordering::Greater)
                         {
                             entry_floor = Some((h, h_text));
                         }
@@ -2041,7 +1831,7 @@ impl PythonCheck {
             } else if let Some(f) = entry_floor
                 && joined_floor
                     .as_ref()
-                    .is_none_or(|(b, _)| pep440_cmp(&f.0, b) == std::cmp::Ordering::Greater)
+                    .is_none_or(|(b, _)| f.0.cmp(b) == std::cmp::Ordering::Greater)
             {
                 joined_floor = Some(f);
             }
@@ -2050,7 +1840,7 @@ impl PythonCheck {
             return;
         }
         match joined_floor {
-            Some((f, h_text)) if pep440_cmp(&f, &floor) == std::cmp::Ordering::Less => {
+            Some((f, h_text)) if f.cmp(&floor) == std::cmp::Ordering::Less => {
                 add_info(
                     out,
                     Level::Warning,
@@ -2109,7 +1899,7 @@ impl PythonCheck {
             };
             if best
                 .as_ref()
-                .is_none_or(|(b, _)| pep440_cmp(&v, b) == std::cmp::Ordering::Greater)
+                .is_none_or(|(b, _)| v.cmp(b) == std::cmp::Ordering::Greater)
             {
                 best = Some((v, ver.to_string()));
             }
@@ -2412,9 +2202,10 @@ impl PythonCheck {
     /// ceiling is the prefix with its last segment incremented; an
     /// increment that overflows degrades to no ceiling.
     /// The epoch carries over; pre/post/dev do not participate in
-    /// a prefix.
+    /// a prefix. The empty-release guards below are load-bearing:
+    /// `Version::new` panics on an empty release.
     fn prefix_bump(base: &Pep440Version, compatible: bool) -> Option<Pep440Version> {
-        let rel = &base.release;
+        let rel = base.release();
         let keep = if compatible {
             if rel.len() < 2 {
                 return None;
@@ -2429,13 +2220,7 @@ impl PythonCheck {
         let mut release: Vec<u64> = rel[..keep].to_vec();
         let last = release.last_mut()?;
         *last = last.checked_add(1)?;
-        Some(Pep440Version {
-            epoch: base.epoch,
-            release,
-            pre: None,
-            post: None,
-            dev: None,
-        })
+        Some(Pep440Version::new(release).with_epoch(base.epoch()))
     }
 
     /// The ceiling state of one RPM require leaf, the mirror of
@@ -2510,8 +2295,8 @@ impl PythonCheck {
         let Some(rpmv) = rpm_to_pep440(&rpm_text, pkg.tag_i64(Tag::EPOCH)) else {
             return;
         };
-        if meta.is_zero() {
-            if !rpmv.is_zero() {
+        if pep440_is_zero(&meta) {
+            if !pep440_is_zero(&rpmv) {
                 add_info(
                     out,
                     Level::Warning,
@@ -2525,7 +2310,7 @@ impl PythonCheck {
         if !Self::source_is_python(pkg) {
             return;
         }
-        if pep440_cmp(&meta, &rpmv) != std::cmp::Ordering::Equal {
+        if meta.cmp(&rpmv) != std::cmp::Ordering::Equal {
             add_info(
                 out,
                 Level::Warning,
@@ -5439,13 +5224,7 @@ mod tests {
     fn prefix_bump_overflow_degrades_to_no_ceiling() {
         // #1243 item 3: incrementing a u64::MAX segment must not
         // panic (debug) or wrap (release); it yields no ceiling.
-        let base = Pep440Version {
-            epoch: 0,
-            release: vec![u64::MAX],
-            pre: None,
-            post: None,
-            dev: None,
-        };
+        let base = Pep440Version::new(vec![u64::MAX]);
         assert_eq!(PythonCheck::prefix_bump(&base, false), None);
         assert_eq!(PythonCheck::prefix_bump(&base, true), None);
         let reqs =
@@ -5507,7 +5286,7 @@ mod tests {
         let ceil = |spec: &str| {
             let reqs = PythonCheck::parse_requirements(&format!("dulwich{spec}\n"), false, "3.13");
             PythonCheck::metadata_ceiling(&reqs[0])
-                .map(|c| (c.version.release, c.inclusive, c.text))
+                .map(|c| (c.version.release().to_vec(), c.inclusive, c.text))
         };
         assert_eq!(ceil(">=1,<3"), Some((vec![3], false, "< 3".to_string())));
         assert_eq!(ceil("<=3"), Some((vec![3], true, "<= 3".to_string())));
@@ -5899,9 +5678,9 @@ mod tests {
         let reqs = PythonCheck::parse_requirements(content, true, "3.13");
         assert_eq!(reqs.len(), 1);
         let (floor, _) = PythonCheck::metadata_floor(&reqs[0]).expect("floor");
-        assert_eq!(floor.release, vec![1, 0]);
+        assert_eq!(floor.release().to_vec(), vec![1, 0]);
         let ceiling = PythonCheck::metadata_ceiling(&reqs[0]).expect("ceiling");
-        assert_eq!(ceiling.version.release, vec![2, 0]);
+        assert_eq!(ceiling.version.release().to_vec(), vec![2, 0]);
         assert!(!ceiling.inclusive);
     }
 
@@ -6108,6 +5887,24 @@ mod tests {
     }
 
     #[test]
+    fn dist_info_v_prefix_parses_at_check_level() {
+        // The swap accepts `v`-prefixed versions at the parse level;
+        // the check level follows: `v1.0` against RPM `1` is quiet,
+        // `v2.0` against RPM `1` fires.
+        let quiet =
+            dist_info_findings("python3-foo", Some("python-foo-1-1.src.rpm"), "foo", "v1.0");
+        assert!(quiet.is_empty(), "findings: {quiet:?}");
+        let findings =
+            dist_info_findings("python3-foo", Some("python-foo-1-1.src.rpm"), "foo", "v2.0");
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0].0, "python-dist-info-version-mismatch");
+        assert_eq!(
+            findings[0].2,
+            "python3-foo.noarch: W: python-dist-info-version-mismatch foo v2.0 1"
+        );
+    }
+
+    #[test]
     fn dist_info_mismatch_in_non_python_source_stays_quiet() {
         // #1024 §3.2 scope: the general arm covers `python-*`
         // sources only.
@@ -6155,11 +5952,7 @@ mod tests {
             ("1.0_alpha1", "1.0a1"),
         ] {
             let (va, vb) = (pep440_parse(a).unwrap(), pep440_parse(b).unwrap());
-            assert_eq!(
-                pep440_cmp(&va, &vb),
-                std::cmp::Ordering::Equal,
-                "{a} vs {b}"
-            );
+            assert_eq!(va.cmp(&vb), std::cmp::Ordering::Equal, "{a} vs {b}");
         }
     }
 
@@ -6179,17 +5972,11 @@ mod tests {
         ];
         for w in chain.windows(2) {
             let (va, vb) = (pep440_parse(w[0]).unwrap(), pep440_parse(w[1]).unwrap());
-            assert_eq!(
-                pep440_cmp(&va, &vb),
-                std::cmp::Ordering::Less,
-                "{} < {}",
-                w[0],
-                w[1]
-            );
+            assert_eq!(va.cmp(&vb), std::cmp::Ordering::Less, "{} < {}", w[0], w[1]);
         }
         let epoch = pep440_parse("1!0.1").unwrap();
         let plain = pep440_parse("2.0").unwrap();
-        assert_eq!(pep440_cmp(&epoch, &plain), std::cmp::Ordering::Greater);
+        assert_eq!(epoch.cmp(&plain), std::cmp::Ordering::Greater);
     }
 
     #[test]
@@ -6198,6 +5985,41 @@ mod tests {
         assert!(pep440_parse("abc").is_none());
         assert!(pep440_parse("1.0a1.2").is_none());
         assert!(pep440_parse("1.0.x").is_none());
+    }
+
+    #[test]
+    fn pep440_v_prefix_accepted_and_malformed_rejected() {
+        // The swap fixes a real gap — the hand-rolled parser rejected
+        // `v`-prefixed versions — and tightens the malformed
+        // spellings it leniently accepted; every caller already
+        // treats `None` as "no usable version" and stays quiet.
+        assert!(pep440_parse("v1.0").is_some());
+        // Empty segments and trailing separators.
+        for bad in ["1.0..1", "1.0-", "1.0-1-2", "1.0_", "1.0.", ".1.0", "1..0"] {
+            assert!(pep440_parse(bad).is_none(), "{bad}");
+        }
+        // `X.Y-N.rest`: the old parser read these as longer release
+        // segments (`1.0-1.2` was release [1, 0, 1, 2]); PEP 440
+        // reads `-N` as a post-release and rejects the rest.
+        for bad in ["1.0-1.2", "1.0-1a1", "1.0-1a", "1.0-2-3", "1.0-0.1"] {
+            assert!(pep440_parse(bad).is_none(), "{bad}");
+        }
+        // `1.0a1-1` newly parses as `1.0a1.post1` (the old parser
+        // rejected it), and `1.0_1-2` is reinterpreted as
+        // `1.0.1.post2` (it was release [1, 0, 1, 2]) — the one
+        // value-changing case.
+        assert_eq!(
+            pep440_parse("1.0a1-1")
+                .unwrap()
+                .cmp(&pep440_parse("1.0a1.post1").unwrap()),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            pep440_parse("1.0_1-2")
+                .unwrap()
+                .cmp(&pep440_parse("1.0.1.post2").unwrap()),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]
@@ -6215,10 +6037,10 @@ mod tests {
         ] {
             let got = rpm_to_pep440(rpm, epoch).unwrap();
             let want = pep440_parse(pep).unwrap();
-            assert_eq!(pep440_cmp(&got, &want), std::cmp::Ordering::Equal, "{rpm}");
+            assert_eq!(got.cmp(&want), std::cmp::Ordering::Equal, "{rpm}");
         }
-        assert!(rpm_to_pep440("0", None).unwrap().is_zero());
-        assert!(!rpm_to_pep440("0.0.1", None).unwrap().is_zero());
+        assert!(pep440_is_zero(&rpm_to_pep440("0", None).unwrap()));
+        assert!(!pep440_is_zero(&rpm_to_pep440("0.0.1", None).unwrap()));
     }
 
     #[test]
