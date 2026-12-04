@@ -129,6 +129,13 @@ sequoia-openpgp = { version = "2.4.2", default-features = false, features = ["cr
 # already in the tree as sequoia-openpgp's armor dependency.
 base64 = "0.23"
 
+# PEP 440 version parsing/comparison for PythonCheck (#1024, #1177, #1232):
+# the hand-rolled parser (~250 lines) is replaced by pep440_rs; the
+# local-segment strip (#1024 ruling) and the `_` -> `.` normalisation
+# stay in pep440_parse, and rpm_to_pep440 keeps the RPM `~`/`^` glue.
+# Apache-2.0 OR BSD-2-Clause, both in deny.toml's allow list.
+pep440_rs = "0.7"
+
 [dev-dependencies]
 criterion = "0.8"
 # Tests build a header directly (e.g. `Pkg::installed`); the crate already uses
