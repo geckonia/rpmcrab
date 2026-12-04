@@ -3156,6 +3156,12 @@ pub struct SpecCheck {
     /// pops it back, so an inner `esac` cannot clear the outer
     /// arm.
     strip_case_saved: Vec<(bool, bool)>,
+    /// #1699: one entry per paren currently open in the
+    /// manual-strip scan, true when that paren opened a
+    /// `$(...)` substitution: an `esac` inside a substitution
+    /// belongs to the substitution's own (untracked) case, not
+    /// the enclosing one, so it must not close it.
+    strip_paren_kinds: Vec<bool>,
     /// #1657: every plain `%pytest` invocation seen in `%check`
     /// (line number, line text, conditional context at the line),
     /// and every `%pytest_arch` invocation's conditional context.
@@ -3332,6 +3338,7 @@ impl SpecCheck {
             strip_case_pat: false,
             strip_case_arm: false,
             strip_case_saved: Vec::new(),
+            strip_paren_kinds: Vec::new(),
             pytest_plain: Vec::new(),
             pytest_arch: Vec::new(),
             sc_defines: Vec::new(),
@@ -3679,6 +3686,7 @@ impl Check for SpecCheck {
         self.strip_case_pat = false;
         self.strip_case_arm = false;
         self.strip_case_saved.clear();
+        self.strip_paren_kinds.clear();
         self.pytest_plain.clear();
         self.pytest_arch.clear();
         self.sc_defines.clear();
@@ -4325,9 +4333,17 @@ impl SpecCheck {
     /// re-arming it was cut away by the statement split. A `;;` or
     /// `;&` outside quotes ends
     /// an arm, so the next pattern re-arms the pattern position;
-    /// an `esac` word in command position ends the `case`. A `case`
-    /// inside `$(...)` or an assignment value is not tracked -- its
-    /// pattern `)` is counted as a close. Backslash escapes and
+    /// an `esac` word in command position ends the `case`, unless
+    /// it sits inside a `$(...)` -- then it belongs to the
+    /// substitution's own (untracked) case and ends nothing
+    /// (#1699). A `)` glued to `esac` closes the subshell after
+    /// the case, never a pattern. `case_off` is the byte offset
+    /// of a `case` word opening a nested case in this statement,
+    /// if any: the enclosing level's (pattern, arm) state is
+    /// saved as it stands at that word, after any outer pattern
+    /// on the line has been recorded. A `case` inside `$(...)`
+    /// or an assignment value is not tracked -- its pattern `)`
+    /// is counted as a close. Backslash escapes and
     /// quotes hide their parens the way `split_statements` hides
     /// them; braces are not parens -- an `if` inside a `{ ...; }`
     /// group still pairs with a top-level `fi`.
@@ -4336,6 +4352,7 @@ impl SpecCheck {
         text: &str,
         in_off: Option<usize>,
         record_at: &[usize],
+        case_off: Option<usize>,
     ) -> (Vec<i32>, i32) {
         let b = text.as_bytes();
         let (mut sq, mut dq) = (false, false);
@@ -4358,8 +4375,26 @@ impl SpecCheck {
         // position check below.
         let mut prev_nb: Option<u8> = None;
         let mut in_off = in_off;
+        // A nested `case` is still unpushed until the scanner
+        // reaches its word, and `after_esac_at` is the byte just
+        // past the most recent `esac` word.
+        let mut case_pushed = false;
+        let mut after_esac_at: Option<usize> = None;
         let mut i = 0;
         while i < b.len() {
+            // A nested `case` saves the enclosing level's state
+            // as it stands at the `case` word -- after any outer
+            // pattern on this line has been recorded (#1699).
+            if !case_pushed && case_off == Some(i) {
+                if self.strip_case_depth > 0 {
+                    self.strip_case_saved
+                        .push((self.strip_case_pat, self.strip_case_arm));
+                }
+                self.strip_case_depth = self.strip_case_depth.saturating_add(1);
+                self.strip_case_pat = false;
+                self.strip_case_arm = false;
+                case_pushed = true;
+            }
             if let Some(off) = in_off
                 && i >= off
             {
@@ -4398,6 +4433,10 @@ impl SpecCheck {
                     } else {
                         delta += 1;
                         local += 1;
+                        // Remember whether this paren opened a
+                        // `$(...)`, so an `esac` later knows
+                        // whether it sits inside one (#1699).
+                        self.strip_paren_kinds.push(subst);
                     }
                 }
                 b')' if !sq && !dq => {
@@ -4414,7 +4453,14 @@ impl SpecCheck {
                     let glued = i > 0
                         && !b[i - 1].is_ascii_whitespace()
                         && !matches!(b[i - 1], b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}');
+                    // A `)` glued to an `esac` word is the
+                    // subshell close after the case ends, never
+                    // a pattern terminator (#1699): a pattern
+                    // `)` belongs before a command, not after
+                    // `esac`.
+                    let after_esac = after_esac_at == Some(i);
                     if local == 0
+                        && !after_esac
                         && (pat_open || self.strip_case_pat || (glued && self.strip_case_depth > 0))
                     {
                         self.strip_case_pat = false;
@@ -4423,6 +4469,9 @@ impl SpecCheck {
                     } else {
                         delta -= 1;
                         local = (local - 1).max(0);
+                        // A real paren close pops the kind
+                        // pushed by its opener.
+                        self.strip_paren_kinds.pop();
                     }
                 }
                 b';' if !sq && !dq => {
@@ -4438,6 +4487,11 @@ impl SpecCheck {
                 b'e' if !sq
                     && !dq
                     && b[i..].starts_with(b"esac")
+                    // An `esac` inside a `$(...)` belongs to the
+                    // substitution's own case (untracked), not
+                    // the enclosing one (#1699): it must not
+                    // close the outer case or restore its state.
+                    && !self.strip_paren_kinds.iter().any(|&k| k)
                     && matches!(
                         b.get(i + 4),
                         None | Some(b' ')
@@ -4477,6 +4531,9 @@ impl SpecCheck {
                     }
                     prev_nb = Some(b'c');
                     i += 4;
+                    // A `)` at this byte is the subshell close
+                    // after the case, not a pattern terminator.
+                    after_esac_at = Some(i);
                     continue;
                 }
                 _ => {}
@@ -4535,6 +4592,7 @@ impl SpecCheck {
             self.strip_case_pat = false;
             self.strip_case_arm = false;
             self.strip_case_saved.clear();
+            self.strip_paren_kinds.clear();
             return;
         }
         // A here-document body is content, not a command: only its
@@ -4661,20 +4719,19 @@ impl SpecCheck {
             // `split_statements` does not cut while parens are
             // open), and its pattern `)` then drains the paren
             // depth.
-            if let Some(case_off) = manual_strip_case(&stmt.text, self.strip_case_pat) {
-                // A nested `case` saves the enclosing level's
-                // (pattern, arm) state; its `esac` restores it.
-                if self.strip_case_depth > 0 {
-                    self.strip_case_saved
-                        .push((self.strip_case_pat, self.strip_case_arm));
-                }
-                self.strip_case_depth = self.strip_case_depth.saturating_add(1);
-                self.strip_case_pat = false;
-                self.strip_case_arm = false;
-                in_off =
-                    word_offset(&stmt.text, "case", case_off, None).and_then(|(off, depth)| {
-                        word_offset(&stmt.text, "in", off + 4, Some(depth)).map(|(off, _)| off)
-                    });
+            let mut case_off = None;
+            if let Some(off) = manual_strip_case(&stmt.text, self.strip_case_pat) {
+                // The nested `case` saves the enclosing level's
+                // (pattern, arm) state inside `case_paren_delta`,
+                // at the `case` word itself -- after any outer
+                // pattern on this line has been recorded (#1699):
+                // saving here captured the pre-pattern state, so
+                // the inner `esac` restored a pattern position
+                // and the outer-arm strip fired falsely.
+                case_off = Some(off);
+                in_off = word_offset(&stmt.text, "case", off, None).and_then(|(off, depth)| {
+                    word_offset(&stmt.text, "in", off + 4, Some(depth)).map(|(off, _)| off)
+                });
             } else if let Some("in") = strip_command_word(&stmt.text, self.strip_case_pat)
                 && self.strip_case_depth > 0
                 && !self.strip_case_pat
@@ -4687,7 +4744,7 @@ impl SpecCheck {
             // under is the state on entry: a `;;` sharing the
             // statement ends the arm only after the strip.
             let case_arm = self.strip_case_arm;
-            let (at_deltas, total) = self.case_paren_delta(&stmt.text, in_off, &ats);
+            let (at_deltas, total) = self.case_paren_delta(&stmt.text, in_off, &ats, case_off);
             // The strip in an `if` condition itself runs
             // unconditionally, so it is judged here, before any
             // `if` in the statement opens a depth; the arm the
@@ -17390,13 +17447,21 @@ Patch0: foo.patch
         let lines = lines_for(&fi_close_trailing, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {fi_close_trailing:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Same, with the whole subshell `if` on one line
-        // (identical pre/post-fix -- the split already cut there).
-        let fi_close_trailing_one_line = run_mini(
-            "Name: foo\n%install\n( if [ -f x ]; then strip %{buildroot}%{_bindir}/foo; fi ); strip %{buildroot}%{_bindir}/bar\n",
+        // Same, with the `if` and its arm strip sharing a line
+        // -- the `fi` still closes the subshell `if`, so the
+        // trailing strip fires. On the pre-fix code the `if`
+        // opened the top-level depth (judged at its statement's
+        // entry depth) while the `fi` closed the subshell depth
+        // (judged at its own statement's entry depth), leaving
+        // the top-level depth open and swallowing the trailing
+        // strip. A whole subshell `if` on one line cannot pin
+        // this -- the `if` and `fi` pair up within one statement
+        // and the entry-depth distinction washes out.
+        let fi_close_trailing_if_line = run_mini(
+            "Name: foo\n%install\n( if [ -f x ]; then strip %{buildroot}%{_bindir}/foo\nfi ); strip %{buildroot}%{_bindir}/bar\n",
         );
-        let lines = lines_for(&fi_close_trailing_one_line, "manual-strip-in-install");
-        assert_eq!(lines.len(), 1, "results: {fi_close_trailing_one_line:?}");
+        let lines = lines_for(&fi_close_trailing_if_line, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {fi_close_trailing_if_line:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
         // Fix round (#1696): a nested `case` sharing the outer
         // pattern line still opens tracking -- its pattern `)`
@@ -17478,18 +17543,23 @@ Patch0: foo.patch
     #[test]
     fn manual_strip_paren_case_pattern_1675() {
         // #1675: a parenthesised case pattern `(foo)` must open the
-        // arm like `*)` does -- the arm strip stays quiet, the strip
-        // after the case fires.
+        // arm like `*)` does -- the arm strip on its own line
+        // stays quiet, the strip after the case fires. The strip
+        // shares no statement with the pattern, so it is judged
+        // under the arm state the pattern opened; a strip buried
+        // in the pattern's own statement is never judged and
+        // cannot pin the arm.
         let paren_pat = run_mini(
-            "Name: foo\n%install\ncase $a in\n(foo) strip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+            "Name: foo\n%install\ncase $a in\n(foo)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
         );
         let lines = lines_for(&paren_pat, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {paren_pat:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
         // Same inside a subshell, where the pattern `)` must also
-        // not drain the carried paren depth.
+        // not drain the carried paren depth -- the arm strip
+        // stays quiet and the strip after the subshell fires.
         let paren_pat_sub = run_mini(
-            "Name: foo\n%install\n( case $a in\n(foo) strip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
+            "Name: foo\n%install\n( case $a in\n(foo)\nstrip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
         );
         let lines = lines_for(&paren_pat_sub, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {paren_pat_sub:?}");
@@ -17554,6 +17624,41 @@ Patch0: foo.patch
         );
         let lines = lines_for(&if_pat, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {if_pat:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+    }
+
+    #[test]
+    fn manual_strip_1699() {
+        // #1699 MEDIUM: nested `case` on the outer pattern line --
+        // the inner `esac` must restore the outer ARM state, so the
+        // strip in the outer arm stays quiet; only the trailing
+        // strip fires.
+        let nested_pattern_line = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) case $b in\n*) echo inner ;;\nesac\nstrip %{buildroot}%{_bindir}/foo ;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&nested_pattern_line, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {nested_pattern_line:?}");
+        assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
+        // #1699 LOW: a subshell ending with `esac)` -- the `)`
+        // closes the subshell, so the `fi` closes the top-level
+        // `if` and the trailing strip fires. Pre-fix the swallowed
+        // `)` keeps the paren depth high, the `fi` lands at
+        // subshell level, the top `if` never closes, and the strip
+        // is missed.
+        let esac_glued_close = run_mini(
+            "Name: foo\n%install\nif [ -f x ]; then\n( case $a in\n*) case $b in\n*) echo hi ;;\nesac)\nesac\nfi\nstrip %{buildroot}%{_bindir}/foo\n",
+        );
+        let lines = lines_for(&esac_glued_close, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {esac_glued_close:?}");
+        assert!(lines[0].contains("/foo"), "line: {}", lines[0]);
+        // #1699 LOW: an `esac` inside `$(...)` is not the outer
+        // case's close -- the arm strip on the next line stays
+        // quiet and only the strip after the outer `esac` fires.
+        let esac_in_subst = run_mini(
+            "Name: foo\n%install\ncase $a in\n*) echo $(esac)\nstrip %{buildroot}%{_bindir}/foo\n;;\nesac\nstrip %{buildroot}%{_bindir}/bar\n",
+        );
+        let lines = lines_for(&esac_in_subst, "manual-strip-in-install");
+        assert_eq!(lines.len(), 1, "results: {esac_in_subst:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
     }
 
