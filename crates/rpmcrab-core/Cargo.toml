@@ -102,6 +102,10 @@ quick-xml = "0.42"
 md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
+# Hex encoding of digests (FileDigestCheck digests, sha256_hex test
+# helper). Replaces the hand-rolled 5-line encoder; already in the lock
+# via `rpm`, so no new lockfile entries.
+hex = "0.4"
 # `BuildRootAndDateCheck` computes its run day in UTC (issue #1180); the
 # reference formats "today" with `time.strftime('%b %e %Y')` in local time.
 # `local-offset` stays for the check's timezone probe test, which uses

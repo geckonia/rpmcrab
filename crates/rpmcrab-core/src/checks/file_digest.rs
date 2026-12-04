@@ -286,14 +286,6 @@ impl_dyn_digest!(Sha256);
 impl_dyn_digest!(Sha384);
 impl_dyn_digest!(Sha512);
 
-/// We need `hex` for encoding. Add a minimal hex encoder here to avoid a
-/// dependency.
-mod hex {
-    pub fn encode(data: Vec<u8>) -> String {
-        data.iter().map(|b| format!("{b:02x}")).collect()
-    }
-}
-
 /// One check type configuration (e.g. `pam`, `dbus`).
 #[derive(Debug, Clone)]
 struct CheckTypeConfig {
@@ -1393,7 +1385,7 @@ mod tests {
     fn sha256_hex(data: &[u8]) -> String {
         let mut hasher = Sha256::new();
         DynDigest::update(&mut hasher, data);
-        hex::encode(hasher.finalize().to_vec())
+        hex::encode(hasher.finalize())
     }
 
     /// A config with one `FileDigestLocation` type (`pam`) plus the
