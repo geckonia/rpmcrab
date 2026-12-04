@@ -33,7 +33,12 @@
 //! code provably imports the dependency — an exact dotted module
 //! path, with string literals, comments and `/usr/share/doc`
 //! examples not counting as code — and a package shipping no
-//! Python code never produces one (#481).
+//! Python code never produces one (#481). A requirement the package's
+//! own metadata declares under a named extra also counts as declared
+//! once that extra is requested, so an RPM Require for it is not a
+//! leftover even though the marker does not hold with no extra
+//! requested (deliberate divergence from the reference, ledgered in
+//! `data/divergences/PythonCheck.toml`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -487,7 +492,7 @@ impl PythonCheck {
         // Evaluate the full boolean expression (`and`/`or`/`not`), not just
         // the first atom: e.g. `python_version >= "3.0" and
         // python_version < "3.11"` must be false on 3.13.
-        Self::eval_marker_expr(marker, python_version)
+        Self::eval_marker_expr(marker, python_version, "")
     }
 
     /// Detect a malformed marker: unbalanced parentheses or unterminated
@@ -526,7 +531,7 @@ impl PythonCheck {
     /// keys (ledgered in divergences.toml). A variable that is not a PEP
     /// 508 environment key is still treated as holding. Malformed markers
     /// are fail-closed (false), matching `packaging`.
-    fn marker_atom_holds(atom: &str, python_version: &str) -> bool {
+    fn marker_atom_holds(atom: &str, python_version: &str, extra: &str) -> bool {
         let atom = atom.trim();
         if Self::is_malformed_marker(atom) {
             return false;
@@ -594,9 +599,10 @@ impl PythonCheck {
                 contains
             };
         }
-        // `extra` is never provided: `packaging` evaluates markers with
-        // `extra == ""`, so only `extra == ""` holds.
-        if let Some(holds) = Self::string_marker_holds(atom, "extra", "") {
+        // `extra` is the requested extra, or `""` when none is
+        // requested: `packaging` evaluates markers with `extra == ""`,
+        // so only `extra == ""` holds in the default environment.
+        if let Some(holds) = Self::string_marker_holds(atom, "extra", extra) {
             return holds;
         }
         // sys_platform: we are always on Linux here, mirroring the
@@ -738,8 +744,85 @@ impl PythonCheck {
     /// full PEP 508 environment. `extra` is never provided, so
     /// [`Self::marker_atom_holds`] evaluates `extra` comparisons against
     /// `""` (verified against `packaging.markers`).
+    ///
+    /// A requirement declared under a named extra also counts as
+    /// declared when that extra is requested: see
+    /// [`Self::marker_holds_leftover_with_extra`]. The leftover question
+    /// is whether the RPM Require is backed by the project's own
+    /// metadata, and a requirement the project declares under an extra
+    /// is backed once the packager enables that extra — the RPM Require
+    /// is the packager's statement that it is enabled. Evaluating
+    /// `extra` as `""` answers a different question (does this
+    /// requirement apply to the default install), and it fires on
+    /// load-bearing Requires for uv-backend wheels, whose optional
+    /// dependencies live under extras (fastmcp-slim, py-key-value-aio:
+    /// the flagged Requires were deleted to hush the warnings, and the
+    /// next rebuild died with `ModuleNotFoundError` in a dependent's
+    /// `%check`). Deliberate divergence from the reference, ledgered in
+    /// `data/divergences/PythonCheck.toml`.
     fn marker_holds_leftover(marker: &str, python_version: &str) -> bool {
-        Self::eval_marker_expr(marker, python_version)
+        // A `;` never occurs in a valid marker (see
+        // `extra_names_in_marker`): the egg-info section synthesis
+        // stores a `;`-joined remainder verbatim, and the reference
+        // drops it as InvalidRequirement. Without this the evaluator's
+        // first-matching-key-wins would cherry-pick one comparison out
+        // of the joined string and ignore the rest.
+        if marker.contains(';') {
+            return false;
+        }
+        Self::eval_marker_expr(marker, python_version, "")
+    }
+
+    /// Whether a marker holds when the named extra is requested: the
+    /// same evaluation as [`Self::marker_holds_leftover`], with `extra`
+    /// bound to `extra` instead of `""`. A compound marker still has to
+    /// hold as a whole, so `python_version >= "3.15" and extra ==
+    /// "client"` does not count on 3.13 even with the extra requested.
+    fn marker_holds_leftover_with_extra(marker: &str, python_version: &str, extra: &str) -> bool {
+        Self::eval_marker_expr(marker, python_version, extra)
+    }
+
+    /// The extra names a marker gates on: the right-hand sides of
+    /// `extra == "<name>"` comparisons, either operand order, skipping
+    /// the empty name (`extra == ""` already holds with no extra
+    /// requested). Used by the leftover check to test whether a
+    /// requirement declared under an extra counts as declared once that
+    /// extra is requested.
+    fn extra_names_in_marker(marker: &str) -> Vec<String> {
+        // A `;` never occurs in a valid marker: it separates the
+        // requirement from its marker, and only the egg-info section
+        // synthesis stores a `;`-joined remainder verbatim
+        // (`sys_platform == "win32"; extra == "test"`). The reference
+        // drops that string as InvalidRequirement, so the extra half
+        // must not make the whole marker hold while the other half is
+        // ignored — no names, no extra binding.
+        if marker.contains(';') {
+            return Vec::new();
+        }
+        static EXTRA_EQ_RE: OnceLock<Regex> = OnceLock::new();
+        let re = EXTRA_EQ_RE.get_or_init(|| {
+            Regex::new(r#"\bextra\s*==\s*["']([^"']+)["']"#).expect("static regex")
+        });
+        static EXTRA_EQ_REV_RE: OnceLock<Regex> = OnceLock::new();
+        let rev_re = EXTRA_EQ_REV_RE.get_or_init(|| {
+            Regex::new(r#"["']([^"']+)["']\s*==\s*\bextra\b"#).expect("static regex")
+        });
+        let mut names: Vec<String> = Vec::new();
+        for caps in re.captures_iter(marker).filter_map(|c| c.ok()) {
+            if let Some(name) = caps.get(1).map(|m| m.as_str())
+                && !names.contains(&name.to_string())
+            {
+                names.push(name.to_string());
+            }
+        }
+        for caps in rev_re.captures_iter(marker).filter_map(|c| c.ok()) {
+            if let Some(name) = caps.get(1).map(|m| m.as_str())
+                && !names.contains(&name.to_string())
+            {
+                names.push(name.to_string());
+            }
+        }
+        names
     }
 
     /// Strip one layer of parentheses, returning `None` unless the `(` at
@@ -778,7 +861,7 @@ impl PythonCheck {
 
     /// Evaluate a boolean marker expression with `and`/`or`/`not` over the
     /// single comparisons [`Self::marker_atom_holds`] understands.
-    fn eval_marker_expr(expr: &str, python_version: &str) -> bool {
+    fn eval_marker_expr(expr: &str, python_version: &str, extra: &str) -> bool {
         let expr = expr.trim();
         // Fail-closed on malformed markers, matching `packaging`.
         if Self::is_malformed_marker(expr) {
@@ -788,21 +871,21 @@ impl PythonCheck {
         // index 0 is matched by the final `)`. A bare first/last-character
         // check mangles `(a) or (b)` into `a) or (b)`.
         if let Some(inner) = Self::strip_outer_parens(expr) {
-            return Self::eval_marker_expr(inner, python_version);
+            return Self::eval_marker_expr(inner, python_version, extra);
         }
         // `or` binds loosest.
         if let Some(idx) = find_top_level(expr, "or") {
-            return Self::eval_marker_expr(&expr[..idx], python_version)
-                || Self::eval_marker_expr(&expr[idx + 2..], python_version);
+            return Self::eval_marker_expr(&expr[..idx], python_version, extra)
+                || Self::eval_marker_expr(&expr[idx + 2..], python_version, extra);
         }
         // Then `and`.
         if let Some(idx) = find_top_level(expr, "and") {
-            return Self::eval_marker_expr(&expr[..idx], python_version)
-                && Self::eval_marker_expr(&expr[idx + 3..], python_version);
+            return Self::eval_marker_expr(&expr[..idx], python_version, extra)
+                && Self::eval_marker_expr(&expr[idx + 3..], python_version, extra);
         }
         // `not` prefix.
         if let Some(rest) = expr.strip_prefix("not ") {
-            return !Self::eval_marker_expr(rest, python_version);
+            return !Self::eval_marker_expr(rest, python_version, extra);
         }
         let expr = expr.trim();
         if expr == "true" {
@@ -811,7 +894,7 @@ impl PythonCheck {
         if expr == "false" {
             return false;
         }
-        Self::marker_atom_holds(expr, python_version)
+        Self::marker_atom_holds(expr, python_version, extra)
     }
 
     /// The `python_version` marker environment, mirroring the reference:
@@ -2385,8 +2468,17 @@ impl PythonCheck {
         let mut wanted: Vec<String> = Vec::new();
         for (reqs, python_version) in dist_infos {
             for req in *reqs {
+                // An extra-gated requirement counts as declared once
+                // its extra is requested: the RPM Require is the
+                // packager's statement that the extra is enabled (see
+                // `marker_holds_leftover`), so it is not a leftover
+                // even though the marker does not hold with no extra
+                // requested.
                 if let Some(m) = &req.marker
                     && !Self::marker_holds_leftover(m, python_version)
+                    && !Self::extra_names_in_marker(m)
+                        .iter()
+                        .any(|name| Self::marker_holds_leftover_with_extra(m, python_version, name))
                 {
                     continue;
                 }
@@ -2936,15 +3028,18 @@ mod tests {
     fn e3_marker_non_holding_comparisons_fail() {
         assert!(!PythonCheck::marker_atom_holds(
             "python_version <= \"3.10\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "python_version != \"3.12\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "python_version <= \"3.12\"",
-            "3.12"
+            "3.12",
+            ""
         ));
     }
 
@@ -3126,26 +3221,148 @@ mod tests {
 
     #[test]
     fn leftover_extra_markers_are_evaluated_not_skipped() {
-        // Emission-path test through `check_requirements_findings`: the reference
-        // evaluates `extra` markers in the leftover path with the full PEP 508
-        // environment, where `extra` is never provided. `extra == "test"` is
-        // false (requirement not wanted → leftover if the RPM requires it);
-        // `extra != "test"` is true (requirement wanted → no leftover).
-        // Verified against `packaging.markers` and the reference end-to-end.
+        // Emission-path test through `check_requirements_findings`: an
+        // extra-gated requirement counts as declared once its extra is
+        // requested — the RPM Require is the packager's statement that
+        // the extra is enabled. `extra == "test"` no longer fires when
+        // the RPM requires it; `extra != "test"` holds already, so the
+        // requirement is wanted either way. Deliberate divergence from
+        // the reference, which evaluates `extra` as `""` (ledgered in
+        // `data/divergences/PythonCheck.toml`); the old behaviour fired
+        // on load-bearing Requires for uv-backend wheels (fastmcp-slim,
+        // py-key-value-aio).
         let content = "Metadata-Version: 2.1\nRequires-Dist: w6extra; extra == \"test\"\n";
         let reqs = PythonCheck::parse_requirements(content, true, "3.12");
         let findings = check_requirements_findings(&reqs, &["python3-w6extra"]);
-        assert_eq!(findings.len(), 1, "unexpected findings: {findings:?}");
-        let (name, level, line) = &findings[0];
-        assert_eq!(name, "python-leftover-require");
-        assert_eq!(*level, Level::Warning);
-        assert!(line.contains("python3-w6extra"), "detail: {line}");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
 
         // `extra != "test"` holds, so the requirement is wanted: no leftover.
         let content = "Metadata-Version: 2.1\nRequires-Dist: w6extra; extra != \"test\"\n";
         let reqs = PythonCheck::parse_requirements(content, true, "3.12");
         let findings = check_requirements_findings(&reqs, &["python3-w6extra"]);
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    #[test]
+    fn leftover_extra_gated_deps_count_as_declared() {
+        // R1: a package whose optional dependencies live under extras
+        // (fastmcp-slim, py-key-value-aio) declares them in its own
+        // METADATA, so an RPM Require for one is backed — not a
+        // leftover — even when the shipped code imports the module
+        // rather than the distribution (`pyjwt` is imported as `jwt`,
+        // `python-multipart` as `multipart`, `opentelemetry-api` as
+        // `opentelemetry`, `py-key-value-aio` as `key_value`), which
+        // the import suppression cannot prove without the provider in
+        // the run. A Require for a distribution declared nowhere in
+        // the metadata still fires.
+        let content = "Metadata-Version: 2.1\n\
+             Requires-Dist: platformdirs\n\
+             Requires-Dist: pyjwt; extra == \"azure\"\n\
+             Requires-Dist: python-multipart; extra == \"server\"\n\
+             Requires-Dist: opentelemetry-api; extra == \"mcp\"\n\
+             Requires-Dist: py-key-value-aio; extra == \"server\"\n";
+        let reqs = PythonCheck::parse_requirements(content, true, "3.12");
+        let findings = check_requirements_findings(
+            &reqs,
+            &[
+                "python3-platformdirs",
+                "python3-pyjwt",
+                "python3-python-multipart",
+                "python3-opentelemetry-api",
+                "python3-py-key-value-aio",
+            ],
+        );
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        // Control: the declared Requires stay, plus one for a
+        // distribution declared nowhere in the metadata — only that
+        // one fires, as a leftover.
+        let findings = check_requirements_findings(
+            &reqs,
+            &[
+                "python3-platformdirs",
+                "python3-pyjwt",
+                "python3-python-multipart",
+                "python3-opentelemetry-api",
+                "python3-py-key-value-aio",
+                "python3-undeclared",
+            ],
+        );
+        assert_eq!(findings.len(), 1, "unexpected findings: {findings:?}");
+        assert_eq!(findings[0].0, "python-leftover-require");
+    }
+
+    #[test]
+    fn leftover_extra_gated_compound_marker_needs_its_environment() {
+        // The extra is requested, but the rest of the marker still has
+        // to hold: `python_version >= "3.15" and extra == "client"`
+        // does not count on 3.13, where the requirement applies to no
+        // install at all — but it counts on 3.15.
+        let content = "Metadata-Version: 2.1\nRequires-Dist: beartype>=0.23.0; python_version >= \"3.15\" and extra == \"client\"\n";
+        let reqs = PythonCheck::parse_requirements(content, true, "3.13");
+        let got = PythonCheck::leftover_require_strings(
+            &["python3-beartype".to_string()],
+            &[(&reqs, "3.13")],
+            &HashMap::new(),
+        );
+        assert_eq!(got, vec!["python3-beartype".to_string()]);
+        let got = PythonCheck::leftover_require_strings(
+            &["python3-beartype".to_string()],
+            &[(&reqs, "3.15")],
+            &HashMap::new(),
+        );
+        assert!(got.is_empty(), "unexpected leftovers: {got:?}");
+    }
+
+    #[test]
+    fn leftover_semicolon_joined_marker_still_fires() {
+        // The egg-info section synthesis stores a `;`-joined remainder
+        // verbatim; the reference drops it as InvalidRequirement. The
+        // extra half must not make the whole marker hold: a requirement
+        // gated on `sys_platform == "win32"` is not declared on Linux
+        // even though its `extra == "test"` half would hold with the
+        // extra requested.
+        let content = "Metadata-Version: 2.1\nRequires-Dist: w6win; sys_platform == \"win32\"; extra == \"test\"\n";
+        let reqs = PythonCheck::parse_requirements(content, true, "3.12");
+        let got = PythonCheck::leftover_require_strings(
+            &["python3-w6win".to_string()],
+            &[(&reqs, "3.12")],
+            &HashMap::new(),
+        );
+        assert_eq!(got, vec!["python3-w6win".to_string()]);
+    }
+
+    #[test]
+    fn leftover_semicolon_joined_marker_with_true_extra_half_still_fires() {
+        // Mirror of `leftover_semicolon_joined_marker_still_fires` for
+        // the shape the `;` guard in `marker_holds_leftover` closes:
+        // the `extra != "test"` half holds with `extra` bound to `""`,
+        // so without the guard the first-matching-key-wins evaluation
+        // would count the requirement as declared and stay quiet.
+        let content = "Metadata-Version: 2.1\nRequires-Dist: w6win; sys_platform == \"win32\"; extra != \"test\"\n";
+        let reqs = PythonCheck::parse_requirements(content, true, "3.12");
+        let got = PythonCheck::leftover_require_strings(
+            &["python3-w6win".to_string()],
+            &[(&reqs, "3.12")],
+            &HashMap::new(),
+        );
+        assert_eq!(got, vec!["python3-w6win".to_string()]);
+    }
+
+    #[test]
+    fn extra_names_in_marker_ignores_lookalike_keys() {
+        // `myextra` is not the `extra` environment key: a marker
+        // gating on it does not make the requirement declared.
+        assert!(PythonCheck::extra_names_in_marker("myextra == \"test\"").is_empty());
+        assert!(PythonCheck::extra_names_in_marker("\"test\" == myextra").is_empty());
+        assert_eq!(
+            PythonCheck::extra_names_in_marker("extra == \"test\""),
+            vec!["test".to_string()]
+        );
+        assert_eq!(
+            PythonCheck::extra_names_in_marker("\"test\" == extra"),
+            vec!["test".to_string()]
+        );
     }
 
     #[test]
@@ -3211,7 +3428,7 @@ mod tests {
         ];
         for (marker, expected) in cases {
             assert_eq!(
-                PythonCheck::eval_marker_expr(marker, "3.12"),
+                PythonCheck::eval_marker_expr(marker, "3.12", ""),
                 expected,
                 "marker: {marker}"
             );
@@ -3286,35 +3503,43 @@ mod tests {
         // rather than falling through to true.
         assert!(!PythonCheck::marker_atom_holds(
             "\"3.10\" == python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.12\" == python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.10\" != python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.10\" < python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "\"3.13\" < python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.13\" > python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.12\" <= python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"3.12\" >= python_version",
-            "3.12"
+            "3.12",
+            ""
         ));
     }
 
@@ -3322,15 +3547,18 @@ mod tests {
     fn marker_pinned_machine_and_implementation() {
         assert!(PythonCheck::marker_atom_holds(
             "platform_machine == \"x86_64\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "platform_machine == \"aarch64\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "platform_python_implementation == \"CPython\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         // Each pinned key gets its own assertion: the OR form is dominated
         // by its first (true) disjunct, so it would still pass if
@@ -3338,55 +3566,67 @@ mod tests {
         // implementation entirely.
         assert!(PythonCheck::marker_atom_holds(
             "platform_machine != 'aarch64'",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "platform_python_implementation != 'PyPy'",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "sys_platform != 'linux'",
-            "3.12"
+            "3.12",
+            ""
         ));
         // `in` / `not in` on the newly pinned keys.
         assert!(PythonCheck::marker_atom_holds(
             "platform_machine in \"x86_64\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "platform_machine in \"aarch64\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "platform_machine not in \"aarch64\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "platform_python_implementation not in \"CPython PyPy\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         // Reversed operands: literal on the left. `==`/`!=` are symmetric.
         // Verified against `packaging`: `"aarch64" == platform_machine` is
         // false on x86_64/CPython.
         assert!(!PythonCheck::marker_atom_holds(
             "\"aarch64\" == platform_machine",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"x86_64\" == platform_machine",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"aarch64\" != platform_machine",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "\"CPython\" != platform_python_implementation",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"PyPy\" != platform_python_implementation",
-            "3.12"
+            "3.12",
+            ""
         ));
     }
 
@@ -3400,27 +3640,33 @@ mod tests {
         // assertion so no arm is dominated by another.
         assert!(PythonCheck::marker_atom_holds(
             "implementation_name == \"cpython\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "implementation_name != \"PyPy\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "implementation_name == \"pypy\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "\"PyPy\" != implementation_name",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(PythonCheck::marker_atom_holds(
             "implementation_name in \"cpython pypy\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "implementation_name not in \"cpython pypy\"",
-            "3.12"
+            "3.12",
+            ""
         ));
     }
 
@@ -3432,22 +3678,34 @@ mod tests {
         // environment.
         assert!(PythonCheck::marker_atom_holds(
             "os_name == \"posix\"",
-            "3.12"
+            "3.12",
+            ""
         ));
-        assert!(!PythonCheck::marker_atom_holds("os_name == \"nt\"", "3.12"));
-        assert!(PythonCheck::marker_atom_holds("os_name != \"nt\"", "3.12"));
+        assert!(!PythonCheck::marker_atom_holds(
+            "os_name == \"nt\"",
+            "3.12",
+            ""
+        ));
+        assert!(PythonCheck::marker_atom_holds(
+            "os_name != \"nt\"",
+            "3.12",
+            ""
+        ));
         assert!(PythonCheck::marker_atom_holds(
             "platform_system == \"Linux\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         assert!(!PythonCheck::marker_atom_holds(
             "platform_system == \"Windows\"",
-            "3.12"
+            "3.12",
+            ""
         ));
         // The remaining `default_environment()` keys fail closed.
         assert!(!PythonCheck::marker_atom_holds(
             "python_full_version == \"3.12.1\"",
-            "3.12"
+            "3.12",
+            ""
         ));
     }
 
