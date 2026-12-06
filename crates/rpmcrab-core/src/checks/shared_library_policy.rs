@@ -79,7 +79,7 @@ use fancy_regex::Regex;
 
 use crate::check::{Check, add_info, make_finding};
 use crate::checks::is_match;
-use crate::checks::shared::normalise_absolute_path;
+use crate::checks::shared::{is_elf_file, normalise_absolute_path};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
@@ -318,8 +318,7 @@ impl SharedLibraryPolicyCheck {
     fn ships_versioned_library(&self, pkg: &Pkg) -> bool {
         pkg.files.iter().any(|f| {
             is_match(&self.re_versioned_so_file, &f.name)
-                && (is_symlink(f.mode)
-                    || (f.mode & S_IFMT == S_IFREG && f.magic.starts_with("ELF ")))
+                && (is_symlink(f.mode) || (f.mode & S_IFMT == S_IFREG && is_elf_file(&f.magic)))
         })
     }
 
@@ -389,7 +388,7 @@ impl SharedLibraryPolicyCheck {
         // observable SONAME either way.
         let mut sonames_by_dir: HashMap<&str, Vec<String>> = HashMap::new();
         for file in &pkg.files {
-            if file.mode & S_IFMT != S_IFREG || !file.magic.starts_with("ELF ") {
+            if file.mode & S_IFMT != S_IFREG || !is_elf_file(&file.magic) {
                 continue;
             }
             if !file.name.contains(".so.") && !file.name.ends_with(".so") {
@@ -984,7 +983,7 @@ impl Check for SharedLibraryPolicyCheck {
             if file.mode & S_IFMT != S_IFREG {
                 continue;
             }
-            if !file.magic.starts_with("ELF ") {
+            if !is_elf_file(&file.magic) {
                 continue;
             }
             if !fname.contains(".so.") && !fname.ends_with(".so") {

@@ -6,8 +6,11 @@
 
 use fancy_regex::Regex;
 
+use crate::checks::bashisms::{is_polyglot_wrapper, is_template_script};
+use crate::filter::Filter;
 use crate::pkg::Pkg;
-use crate::pkg::pkgfile::PkgFile;
+use crate::pkg::pkgfile::{PkgFile, is_reg};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// The run-scope key of a binary package: its `SOURCERPM` header
@@ -84,13 +87,17 @@ pub fn macro_regex() -> &'static Regex {
     MACRO_REGEX.get_or_init(|| Regex::new(r"%+[{(]?[a-zA-Z_]\w{2,}[)}]?").expect("static regex"))
 }
 
+/// The devel keyword set shared by the three devel-name regexes
+/// (`devel_regex`, `devel_infix_regex`, `devel_underscore_regex`):
+/// the keyword is one concept; the position (suffix, infix,
+/// underscore) is what differs per regex.
+const DEVEL_KEYWORDS: &str = "debug(info|source)?|devel|headers|source|static|prof";
+
 /// `FilesCheck.devel_regex`: `(.*)-(debug(info|source)?|devel|headers|source|static|prof)$`.
 static DEVEL_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn devel_regex() -> &'static Regex {
-    DEVEL_REGEX.get_or_init(|| {
-        Regex::new(r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)$")
-            .expect("static regex")
-    })
+    DEVEL_REGEX
+        .get_or_init(|| Regex::new(&format!(r"(.*)-({DEVEL_KEYWORDS})$")).expect("static regex"))
 }
 
 /// Devel keyword as a hyphen-delimited component (`-devel-32bit`,
@@ -100,10 +107,8 @@ pub fn devel_regex() -> &'static Regex {
 /// `explicit-lib-dependency`; the reference only matches the suffix form.
 static DEVEL_INFIX_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn devel_infix_regex() -> &'static Regex {
-    DEVEL_INFIX_REGEX.get_or_init(|| {
-        Regex::new(r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)-")
-            .expect("static regex")
-    })
+    DEVEL_INFIX_REGEX
+        .get_or_init(|| Regex::new(&format!(r"(.*)-({DEVEL_KEYWORDS})-")).expect("static regex"))
 }
 
 /// Devel keyword as an underscore-flavoured component
@@ -112,17 +117,21 @@ pub fn devel_infix_regex() -> &'static Regex {
 /// hyphen. TagsCheck credits this form for `patterns-*` requirers.
 static DEVEL_UNDERSCORE_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn devel_underscore_regex() -> &'static Regex {
-    DEVEL_UNDERSCORE_REGEX.get_or_init(|| {
-        Regex::new(r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)_")
-            .expect("static regex")
-    })
+    DEVEL_UNDERSCORE_REGEX
+        .get_or_init(|| Regex::new(&format!(r"(.*)-({DEVEL_KEYWORDS})_")).expect("static regex"))
 }
+
+/// The library-name first alternative shared by the two lib
+/// regexes: a `lib*` name (with an optional `compat-` prefix),
+/// optionally followed by a `.so` leaf. The second alternative is
+/// what differs (see `explicit_lib_package_regex`).
+const LIB_NAME_PREFIX: &str = r"^(?:compat-)?lib.*?(\.so.*)?";
 
 /// `lib_package_regex`: `(?:^(?:compat-)?lib.*?(\.so.*)?|libs?[\d-]*)$`, case-insensitive.
 static LIB_PACKAGE_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn lib_package_regex() -> &'static Regex {
     LIB_PACKAGE_REGEX.get_or_init(|| {
-        Regex::new(r"(?i)(?:^(?:compat-)?lib.*?(\.so.*)?|libs?[\d-]*)$").expect("static regex")
+        Regex::new(&format!(r"(?i)(?:{LIB_NAME_PREFIX}|libs?[\d-]*)$")).expect("static regex")
     })
 }
 
@@ -138,8 +147,49 @@ pub fn lib_package_regex() -> &'static Regex {
 static EXPLICIT_LIB_PACKAGE_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn explicit_lib_package_regex() -> &'static Regex {
     EXPLICIT_LIB_PACKAGE_REGEX.get_or_init(|| {
-        Regex::new(r"(?i)(?:^(?:compat-)?lib.*?(\.so.*)?|^libs?[\d-]*)$").expect("static regex")
+        Regex::new(&format!(r"(?i)(?:{LIB_NAME_PREFIX}|^libs?[\d-]*)$")).expect("static regex")
     })
+}
+
+/// ELF identification magic: `0x7f` followed by `ELF`. One home for the
+/// constant: the byte check (`is_elf_bytes`) and the magic-string check
+/// (`is_elf_file`) both read it, so the two spellings cannot drift.
+pub(crate) const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
+
+/// Whether raw bytes start with the ELF identification magic.
+pub(crate) fn is_elf_bytes(data: &[u8]) -> bool {
+    data.starts_with(ELF_MAGIC)
+}
+
+/// Whether libmagic describes a file as an ELF object: its description
+/// starts with `ELF `, as in "ELF 64-bit LSB executable, x86-64". The
+/// `files.rs` gate used the bare `"ELF"` prefix and the library checks
+/// `"ELF "`; both spellings agree on every real `file` output, so the
+/// spaced form is canonical and the unspaced one is gone.
+pub(crate) fn is_elf_file(magic: &str) -> bool {
+    magic.starts_with("ELF ")
+}
+
+/// Whether libmagic describes a file as a POSIX shell script.
+pub(crate) fn is_posix_shell_script(magic: &str) -> bool {
+    magic.starts_with("POSIX shell script")
+}
+
+/// Whether libmagic describes a file as a bash script.
+pub(crate) fn is_bash_script(magic: &str) -> bool {
+    magic.starts_with("Bourne-Again shell script")
+}
+
+/// Whether libmagic describes a file as text: `text` as a whole word of
+/// the description, as in "ASCII text" or "UTF-8 Unicode text". A
+/// substring test would also open the gate for binary formats whose
+/// descriptions merely contain the letters -- the "texture" of
+/// "Khronos KTX texture", a "context" record -- and their compressed
+/// payloads then false-fire on coincidental control bytes (issue #533).
+pub(crate) fn is_text_file(magic: &str) -> bool {
+    magic
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("text"))
 }
 
 /// The reference's `pkg[tag] or pkg.scriptprog(prog)`: the scriptlet body
@@ -309,6 +359,62 @@ pub(crate) fn scriptlets_for(pkg: &Pkg, labels: &[&str]) -> Vec<ScriptletSlot> {
         }
     }
     slots
+}
+
+/// Shared dispatch for the shell-script checks (`BashismsCheck`,
+/// `ShellSyntaxCheck`): the prologue both used to spell out -- drop
+/// ghost files, count the file, skip non-regular files, gate on the
+/// libmagic description, skip generator templates, cache by md5 with
+/// the polyglot-wrapper short-circuit -- with only the magic
+/// predicate, the scan, and the emission differing per check. The
+/// template/polyglot predicates live in `bashisms` (the switch
+/// idioms are shell-specific); the helper reuses them rather than
+/// re-spelling the prologue a third time. Returns the number of
+/// non-ghost files seen, so the caller can credit its
+/// `checked_files` count (the reference counts every non-ghost file,
+/// even ones the later gates skip).
+pub(crate) fn dispatch_script_files<T>(
+    pkg: &Pkg,
+    is_script: impl Fn(&str) -> bool,
+    cache: &mut HashMap<String, T>,
+    mut scan: impl FnMut(&str) -> T,
+    mut emit: impl FnMut(&Pkg, &PkgFile, &T, &mut Filter),
+    out: &mut Filter,
+) -> usize
+where
+    T: Default,
+{
+    let mut counted = 0;
+    for pkgfile in &pkg.files {
+        // The reference counts every non-ghost file (files_re is `.*`)
+        // and drops ghosts from the dispatch list, so a ghost script is
+        // never handed to the tools.
+        if pkg.ghost_files.contains(&pkgfile.name) {
+            continue;
+        }
+        counted += 1;
+        if !is_reg(pkgfile.mode) {
+            continue;
+        }
+        if !is_script(&pkgfile.magic) {
+            continue;
+        }
+        if is_template_script(&pkgfile.name) {
+            continue;
+        }
+        let key = pkgfile.md5.clone().unwrap_or_else(|| pkgfile.name.clone());
+        let result = cache.entry(key).or_insert_with(|| {
+            // Lossy read: a non-UTF-8 byte anywhere must not disable
+            // the wrapper scan (the switch idioms are ASCII, and ASCII
+            // bytes survive lossy conversion verbatim).
+            match std::fs::read(&pkgfile.path) {
+                Ok(bytes) if is_polyglot_wrapper(&String::from_utf8_lossy(&bytes)) => T::default(),
+                _ => scan(&pkgfile.path),
+            }
+        });
+        emit(pkg, pkgfile, result, out);
+    }
+    counted
 }
 
 /// Python `repr()` of a string: single quotes unless the string contains `'`
@@ -772,6 +878,60 @@ mod tests {
             "unexpected postun-without-ldconfig: {names:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn devel_regexes_share_one_keyword_set() {
+        // T5: the three devel-name regexes are built from one keyword
+        // list; the built patterns must stay byte-identical to the
+        // literals they replace, or the callers' match behaviour moves.
+        assert_eq!(
+            devel_regex().as_str(),
+            r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)$"
+        );
+        assert_eq!(
+            devel_infix_regex().as_str(),
+            r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)-"
+        );
+        assert_eq!(
+            devel_underscore_regex().as_str(),
+            r"(.*)-(debug(info|source)?|devel|headers|source|static|prof)_"
+        );
+    }
+
+    #[test]
+    fn lib_regexes_share_one_name_prefix() {
+        assert_eq!(
+            lib_package_regex().as_str(),
+            r"(?i)(?:^(?:compat-)?lib.*?(\.so.*)?|libs?[\d-]*)$"
+        );
+        assert_eq!(
+            explicit_lib_package_regex().as_str(),
+            r"(?i)(?:^(?:compat-)?lib.*?(\.so.*)?|^libs?[\d-]*)$"
+        );
+    }
+
+    #[test]
+    fn file_kind_predicates_agree_on_libmagic_spellings() {
+        assert!(is_elf_file("ELF 64-bit LSB executable, x86-64"));
+        assert!(is_elf_file("ELF 32-bit MSB shared object"));
+        assert!(!is_elf_file("ASCII text"));
+        assert!(!is_elf_file(""));
+        assert!(is_posix_shell_script(
+            "POSIX shell script, ASCII text executable"
+        ));
+        assert!(!is_posix_shell_script(
+            "Bourne-Again shell script, ASCII text executable"
+        ));
+        assert!(is_bash_script(
+            "Bourne-Again shell script, ASCII text executable"
+        ));
+        assert!(!is_bash_script("POSIX shell script, ASCII text executable"));
+        assert!(is_text_file("ASCII text"));
+        assert!(is_text_file("UTF-8 Unicode text"));
+        assert!(!is_text_file("Khronos KTX texture"));
+        assert!(is_elf_bytes(b"\x7fELF\x02\x01\x01\x00"));
+        assert!(!is_elf_bytes(b"#!/bin/sh"));
     }
 }
 

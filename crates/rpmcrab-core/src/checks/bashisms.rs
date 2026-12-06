@@ -18,11 +18,11 @@ use std::sync::OnceLock;
 use fancy_regex::Regex;
 
 use crate::check::{Check, add_info};
+use crate::checks::shared::{dispatch_script_files, is_posix_shell_script};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::Pkg;
-use crate::pkg::pkgfile::is_reg;
 use crate::tools::{Tool, ToolSource, test_source};
 
 pub struct BashismsCheck {
@@ -298,39 +298,18 @@ impl Check for BashismsCheck {
         // script in several packages).
         let mut cache: std::collections::HashMap<String, Vec<(Level, &'static str)>> =
             std::collections::HashMap::new();
-        for pkgfile in &pkg.files {
-            // The reference counts every non-ghost file (files_re is `.*`) and
-            // drops ghosts from the dispatch list (AbstractCheck.py:45), so a
-            // ghost script is never handed to the tools.
-            if pkg.ghost_files.contains(&pkgfile.name) {
-                continue;
-            }
-            self.checked_files += 1;
-            if !is_reg(pkgfile.mode) {
-                continue;
-            }
-            if !pkgfile.magic.starts_with("POSIX shell script") {
-                continue;
-            }
-            if is_template_script(&pkgfile.name) {
-                continue;
-            }
-            let key = pkgfile.md5.clone().unwrap_or_else(|| pkgfile.name.clone());
-            let warnings = cache.entry(key).or_insert_with(|| {
-                // Lossy read: a non-UTF-8 byte anywhere must not disable
-                // the wrapper scan (the switch idioms are ASCII, and ASCII
-                // bytes survive lossy conversion verbatim).
-                match std::fs::read(&pkgfile.path) {
-                    Ok(bytes) if is_polyglot_wrapper(&String::from_utf8_lossy(&bytes)) => {
-                        Vec::new()
-                    }
-                    _ => self.check_bashisms(&pkgfile.path),
+        self.checked_files += dispatch_script_files(
+            pkg,
+            is_posix_shell_script,
+            &mut cache,
+            |path| self.check_bashisms(path),
+            |pkg, pkgfile, warnings, out| {
+                for (level, warning) in warnings.clone() {
+                    add_info(out, level, pkg, warning, &[&pkgfile.name]);
                 }
-            });
-            for (level, warning) in warnings.clone() {
-                add_info(out, level, pkg, warning, &[&pkgfile.name]);
-            }
-        }
+            },
+            out,
+        );
     }
 
     fn reset(&mut self) {

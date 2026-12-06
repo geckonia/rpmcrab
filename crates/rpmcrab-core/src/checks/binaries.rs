@@ -18,7 +18,7 @@ use fancy_regex::Regex;
 use rayon::prelude::*;
 
 use crate::check::{Check, add_info, basename, make_finding};
-use crate::checks::shared::{base_arch, is_64bit_arch};
+use crate::checks::shared::{base_arch, is_64bit_arch, is_elf_bytes};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
@@ -901,9 +901,6 @@ struct ReadelfInfo {
 /// ar archive magic: `!<arch>` followed by a newline.
 const AR_MAGIC: &[u8; 8] = b"!<arch>\n";
 
-/// ELF identification magic: `0x7f` followed by `ELF`.
-const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
-
 /// The version decoration `readelf -s` prints after a `.dynsym`
 /// symbol name: `@VER` for a needed version or a non-default
 /// definition, `@@VER` for the default version definition, and
@@ -1047,7 +1044,7 @@ impl ReadelfInfo {
                 }
             };
             members += 1;
-            if !bytes.starts_with(ELF_MAGIC) {
+            if !is_elf_bytes(bytes) {
                 continue;
             }
             elf_members += 1;
@@ -5089,7 +5086,7 @@ enum ElfMachineClass {
 /// header's own byte order. `None` when the bytes carry no readable
 /// ELF header (no magic, truncated, or an unknown data encoding).
 fn elf_e_machine(data: &[u8]) -> Option<u16> {
-    if !data.starts_with(ELF_MAGIC) || data.len() < 20 {
+    if !is_elf_bytes(data) || data.len() < 20 {
         return None;
     }
     match data[5] {
@@ -5102,7 +5099,7 @@ fn elf_e_machine(data: &[u8]) -> Option<u16> {
 /// Classify the `e_machine` in an ELF header's first 20 bytes. `None`
 /// when the bytes carry no ELF header to read.
 fn elf_machine_class_from_bytes(data: &[u8]) -> Option<ElfMachineClass> {
-    if !data.starts_with(ELF_MAGIC) || data.len() < 20 {
+    if !is_elf_bytes(data) || data.len() < 20 {
         return None;
     }
     let Some(machine) = elf_e_machine(data) else {
@@ -5282,7 +5279,7 @@ fn archive_elf_class(pkgfile: &PkgFile) -> ArchiveElfClass {
         let Some(bytes) = data.get(start..end) else {
             return ArchiveElfClass::Unreadable;
         };
-        if !bytes.starts_with(ELF_MAGIC) {
+        if !is_elf_bytes(bytes) {
             continue;
         }
         elf_members += 1;
@@ -5381,7 +5378,7 @@ fn archive_elf_class_for_arch(data: &[u8], arch: &str) -> ArchiveElfClass {
             continue;
         }
         payload_members += 1;
-        if bytes.starts_with(ELF_MAGIC) {
+        if is_elf_bytes(bytes) {
             elf_members += 1;
             match elf_e_machine(bytes) {
                 Some(machine) if foreign_elf_machine(machine, arch) => {}
@@ -9655,6 +9652,7 @@ impl Check for BinariesCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::shared::ELF_MAGIC;
     use crate::color::Color;
 
     #[test]
