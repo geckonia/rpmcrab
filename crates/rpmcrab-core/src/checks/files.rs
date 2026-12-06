@@ -27962,7 +27962,7 @@ x /etc/sysconfig/f - - - -
     }
 
     #[test]
-    fn e2_peek_pdf_name_without_magic_is_text() {
+    fn e2_peek_pdf_named_plain_text_is_text() {
         // files.rs:5841 `&&` -> `||`: name alone is not binary.
         let config = test_config();
         let check = FilesCheck::new(&config);
