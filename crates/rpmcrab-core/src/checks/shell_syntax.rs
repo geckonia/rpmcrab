@@ -17,12 +17,11 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::check::{Check, add_info};
-use crate::checks::bashisms::{is_polyglot_wrapper, is_template_script};
+use crate::checks::shared::{dispatch_script_files, is_bash_script};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::Pkg;
-use crate::pkg::pkgfile::is_reg;
 use crate::tools::{Tool, ToolSource, test_source};
 
 pub struct ShellSyntaxCheck {
@@ -121,43 +120,24 @@ impl Check for ShellSyntaxCheck {
         // script in several packages).
         let mut cache: std::collections::HashMap<String, Option<String>> =
             std::collections::HashMap::new();
-        for pkgfile in &pkg.files {
-            // The reference counts every non-ghost file (files_re is `.*`)
-            // and drops ghosts from the dispatch list, so a ghost script is
-            // never handed to the tools.
-            if pkg.ghost_files.contains(&pkgfile.name) {
-                continue;
-            }
-            self.checked_files += 1;
-            if !is_reg(pkgfile.mode) {
-                continue;
-            }
-            if !pkgfile.magic.starts_with("Bourne-Again shell script") {
-                continue;
-            }
-            if is_template_script(&pkgfile.name) {
-                continue;
-            }
-            let key = pkgfile.md5.clone().unwrap_or_else(|| pkgfile.name.clone());
-            let error = cache.entry(key).or_insert_with(|| {
-                // Lossy read: a non-UTF-8 byte anywhere must not disable
-                // the wrapper scan (the switch idioms are ASCII, and ASCII
-                // bytes survive lossy conversion verbatim).
-                match std::fs::read(&pkgfile.path) {
-                    Ok(bytes) if is_polyglot_wrapper(&String::from_utf8_lossy(&bytes)) => None,
-                    _ => self.check_script(&pkgfile.path),
+        self.checked_files += dispatch_script_files(
+            pkg,
+            is_bash_script,
+            &mut cache,
+            |path| self.check_script(path),
+            |pkg, pkgfile, error, out| {
+                if let Some(detail) = error {
+                    add_info(
+                        out,
+                        Level::Warning,
+                        pkg,
+                        "bash-syntax-error",
+                        &[pkgfile.name.as_str(), detail.as_str()],
+                    );
                 }
-            });
-            if let Some(detail) = error {
-                add_info(
-                    out,
-                    Level::Warning,
-                    pkg,
-                    "bash-syntax-error",
-                    &[pkgfile.name.as_str(), detail.as_str()],
-                );
-            }
-        }
+            },
+            out,
+        );
     }
 
     fn reset(&mut self) {

@@ -30,8 +30,8 @@ use super::filelist::sysconfig_good_matches;
 use super::is_match;
 use super::post::is_icon_theme_cache;
 use super::shared::{
-    class_header_detail, devel_regex, is_ghost_file, is_mingw_package, macro_regex,
-    python_str_repr, source_pkg_name,
+    class_header_detail, devel_regex, is_elf_file, is_ghost_file, is_mingw_package, is_text_file,
+    macro_regex, python_str_repr, source_pkg_name,
 };
 use crate::check::{Check, add_info, make_finding};
 use crate::config::Config;
@@ -4173,18 +4173,6 @@ fn is_debug_path(path: &str) -> bool {
         || path.starts_with("/usr/src/debug/")
 }
 
-/// Whether libmagic describes a file as text: `text` as a whole word of
-/// the description, as in "ASCII text" or "UTF-8 Unicode text". A
-/// substring test would also open the gate for binary formats whose
-/// descriptions merely contain the letters -- the "texture" of
-/// "Khronos KTX texture", a "context" record -- and their compressed
-/// payloads then false-fire on coincidental control bytes (issue #533).
-fn magic_is_text(magic: &str) -> bool {
-    magic
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.eq_ignore_ascii_case("text"))
-}
-
 /// Whether `path` starts with the signature of a binary container whose
 /// bytes are not text even when its description claims text: zip archives
 /// (local-file, empty, and spanned signatures) and compiled gettext
@@ -4410,7 +4398,7 @@ impl FilesCheck {
             if !is_reg(pkgfile.mode) {
                 continue;
             }
-            if !magic_is_text(&pkgfile.magic) {
+            if !is_text_file(&pkgfile.magic) {
                 continue;
             }
             let path = Path::new(&pkgfile.path);
@@ -8936,7 +8924,7 @@ impl FilesCheck {
                 // (#493).
                 let text_gate = fd.istext
                     && fd.interpreter.is_none()
-                    && !pkgfile.magic.starts_with("ELF")
+                    && !is_elf_file(&pkgfile.magic)
                     && !is_match(&self.script_re, fname)
                     && !(is_match(&self.lib_path_re, fname) && fname.ends_with(".la"));
                 fd.nonexec_file = name_based || text_gate;
@@ -9370,7 +9358,7 @@ impl FilesCheck {
                 // shebang would corrupt them. The finding says
                 // "This text file", so it fires only on
                 // libmagic-described text.
-                && magic_is_text(&pkgfile.magic)
+                && is_text_file(&pkgfile.magic)
             {
                 add_info(out, Level::Error, pkg, "script-without-shebang", &[fname]);
             }
