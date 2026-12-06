@@ -21,6 +21,15 @@ use std::sync::OnceLock;
 /// run-key helper: the build-membership checks and the candidate
 /// groupings both read it, so a package answers to the same key
 /// everywhere in the run.
+///
+/// The name-only fallback assumes two sourceless packages never
+/// share a name in one run: same-name binaries would group and
+/// credit each other. An arch-qualified fallback was considered
+/// and rejected: the key also feeds the spelling source-name
+/// credit, and any arch qualifier either breaks the keyless
+/// name-parts credit or leaks arch tokens as credited words.
+/// Real runs never hit the collision — every binary they hold
+/// carries a `SOURCERPM`.
 pub(crate) fn binary_source_key(pkg: &Pkg) -> String {
     if let Some(srpm) = pkg.tag_str(librpm::Tag::SOURCERPM)
         && !srpm.is_empty()
