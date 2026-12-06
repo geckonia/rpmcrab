@@ -99,9 +99,6 @@ pub struct TagsCheck {
     /// `obsolete-not-provided` findings follow package lint order.
     obs_order: Vec<String>,
     obs_builds: HashMap<String, ObsoleteBuild>,
-    /// Candidates of binary packages that carry no `SOURCERPM` key:
-    /// they belong to no build the run can judge and always fire.
-    obs_unkeyed: Vec<ObsoleteCandidate>,
     /// Uppercase basenames of shipped executable regular files, per
     /// build key (`SOURCERPM`): the run-scoped sibling program credit
     /// for deferred `spelling-error` verdicts.
@@ -140,7 +137,6 @@ struct ObsoleteState {
     sources: HashSet<String>,
     order: Vec<String>,
     builds: HashMap<String, ObsoleteBuild>,
-    unkeyed: Vec<ObsoleteCandidate>,
 }
 
 /// One deferred `spelling-error` candidate: the finding text is built
@@ -149,10 +145,11 @@ struct ObsoleteState {
 struct SpellingCandidate {
     pkg_name: String,
     arch: String,
-    /// Build keys the candidate answers to: the binary's `SOURCERPM`
-    /// for a binary package, the source package's `SOURCERPM`
-    /// spellings for a source package, empty for a keyless package,
-    /// which belongs to no build the run can judge and always fires.
+    /// Build keys the candidate answers to: the binary's run-scope
+    /// key for a binary package, the source package's `SOURCERPM`
+    /// spellings for a source package. A binary without a source
+    /// answers to its own name, so only its own shipped programs,
+    /// libraries and name parts can credit it; no sibling can.
     source_keys: Vec<String>,
     /// The word as found, uppercased for the credit comparison (the
     /// per-package ignored comparison is case-insensitive too).
@@ -217,7 +214,8 @@ fn spelling_lib_credited(
 /// summaries name the source verbatim (plusky/rpmcrab#1523: `aaa`
 /// in "Debug information for package aaa_base"), and the spec
 /// cannot reword generated texts. The credit needs no sibling: the
-/// build key is the candidate's own `SOURCERPM`, so it applies in
+/// build key names the candidate's own source -- its `SOURCERPM`,
+/// or its own name when it carries none -- so it applies in
 /// single-package runs too. Pure so the scoping pins without
 /// fixture packages.
 fn spelling_source_credited(cand: &SpellingCandidate) -> bool {
@@ -313,7 +311,6 @@ impl TagsCheck {
             obs_sources: HashSet::new(),
             obs_order: Vec::new(),
             obs_builds: HashMap::new(),
-            obs_unkeyed: Vec::new(),
             spell_programs: HashMap::new(),
             spell_lib_stems: HashMap::new(),
             spell_candidates: Vec::new(),
@@ -1950,27 +1947,24 @@ impl TagsCheck {
                 name: obs.name.clone(),
             })
             .collect();
-        match binary_source_key(pkg) {
-            Some(key) => {
-                let build = self.obs_build_mut(&key);
-                build
-                    .provides
-                    .extend(pkg.provides.iter().map(|d| d.name.clone()));
-                build.candidates.extend(candidates);
-            }
-            None => self.obs_unkeyed.extend(candidates),
-        }
+        let key = binary_source_key(pkg);
+        let build = self.obs_build_mut(&key);
+        build
+            .provides
+            .extend(pkg.provides.iter().map(|d| d.name.clone()));
+        build.candidates.extend(candidates);
     }
 
     /// The build keys a package's deferred spelling candidates answer
-    /// to: the binary's `SOURCERPM` for a binary package, the source
-    /// package's `SOURCERPM` spellings for a source package. A keyless
-    /// binary answers to no key and always fires.
+    /// to: the binary's run-scope key for a binary package, the source
+    /// package's `SOURCERPM` spellings for a source package. A binary
+    /// without a source answers to its own name, so its own shipped
+    /// programs and libraries still credit it; no sibling can.
     fn spelling_keys(pkg: &Pkg) -> Vec<String> {
         if pkg.is_source {
             source_package_keys(pkg)
         } else {
-            binary_source_key(pkg).into_iter().collect()
+            vec![binary_source_key(pkg)]
         }
     }
 
@@ -1981,15 +1975,14 @@ impl TagsCheck {
     /// spelling finding (candidate's own package included)
     /// (plusky/rpmcrab#1481, #1527). Source packages ship no
     /// installed programs or libraries and contribute nothing; a
-    /// keyless binary belongs to no build the run can judge. Ghost
-    /// files are not shipped content and never credit.
+    /// binary without a source keys under its own name, so only its
+    /// own shipped programs and libraries credit it. Ghost files
+    /// are not shipped content and never credit.
     fn accumulate_spelling(&mut self, pkg: &Pkg) {
         if pkg.is_source {
             return;
         }
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let programs = self.spell_programs.entry(key.clone()).or_default();
         let stems = self.spell_lib_stems.entry(key).or_default();
         for file in &pkg.files {
@@ -2329,9 +2322,6 @@ impl Check for TagsCheck {
     /// candidate fires, so source-absent (partial) and
     /// single-package runs report exactly the per-package verdict.
     fn after_checks(&mut self, _config: &Config, out: &mut Filter) {
-        for cand in &self.obs_unkeyed {
-            emit_obsolete_not_provided(out, cand);
-        }
         for key in &self.obs_order {
             let build = &self.obs_builds[key];
             let complete = self.obs_sources.contains(key);
@@ -2348,8 +2338,10 @@ impl Check for TagsCheck {
         // or when the word is a part of the source package name its
         // own build key names (the last of these needs no sibling:
         // it credits in single-package runs too). Every other
-        // candidate fires, so keyless and cross-build runs report
-        // exactly the per-package verdict. Candidates emit in
+        // candidate fires, so cross-build runs report exactly the
+        // per-package verdict; a binary without a source answers
+        // to its own name, so only its own shipped programs,
+        // libraries and name parts can credit it. Candidates emit in
         // encounter order, so the rendered order is unchanged (the
         // output sort keys on the check name, and equal keys keep
         // insertion order).
@@ -2375,7 +2367,6 @@ impl Check for TagsCheck {
         self.obs_sources.clear();
         self.obs_order.clear();
         self.obs_builds.clear();
-        self.obs_unkeyed.clear();
         self.spell_programs.clear();
         self.spell_lib_stems.clear();
         self.spell_candidates.clear();
@@ -2387,7 +2378,6 @@ impl Check for TagsCheck {
                 sources: std::mem::take(&mut self.obs_sources),
                 order: std::mem::take(&mut self.obs_order),
                 builds: std::mem::take(&mut self.obs_builds),
-                unkeyed: std::mem::take(&mut self.obs_unkeyed),
             },
             spelling: SpellingState {
                 programs: std::mem::take(&mut self.spell_programs),
@@ -2400,7 +2390,6 @@ impl Check for TagsCheck {
     fn import_state(&mut self, state: Box<dyn std::any::Any + Send>) {
         if let Ok(mut state) = state.downcast::<TagsRunState>() {
             self.obs_sources.extend(state.obsolete.sources.drain());
-            self.obs_unkeyed.append(&mut state.obsolete.unkeyed);
             for key in std::mem::take(&mut state.obsolete.order) {
                 let Some(data) = state.obsolete.builds.remove(&key) else {
                     continue;

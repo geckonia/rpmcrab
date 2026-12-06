@@ -3389,9 +3389,7 @@ impl Check for SourceCheck {
     /// `after_checks`, when the run's source records are known; a
     /// binary linted without its source package stays silent.
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, _out: &mut Filter) {
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let algo_is_8 = pkg.tag_i64(librpm::Tag::FILEDIGESTALGO) == Some(8);
         for f in &pkg.files {
             if !is_reg(f.mode) || is_ghost_file(pkg, f) {

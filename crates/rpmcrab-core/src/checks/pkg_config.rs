@@ -211,9 +211,7 @@ impl PkgConfigCheck {
 
     /// Record a package's shipped basenames under its build key.
     fn record_shipped(&mut self, pkg: &Pkg) {
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let build = self.build_mut(&key);
         for file in &pkg.files {
             if !is_ghost_file(pkg, file) {
@@ -227,9 +225,7 @@ impl PkgConfigCheck {
     /// Record a `.pc` file as a candidate for the run-scoped
     /// verdict when its `Libs:` carries an own-name `-l` token.
     fn record_pc_candidate(&mut self, pkg: &Pkg, file_name: &str, text: &str) {
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let stem = basename(file_name).strip_suffix(".pc").unwrap_or("");
         let tokens = own_name_lib_tokens(text, stem);
         if tokens.is_empty() {

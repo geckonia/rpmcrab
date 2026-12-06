@@ -467,9 +467,7 @@ impl Check for CMakeConfigCheck {
         if pkg.is_source {
             return;
         }
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let build = self.build_mut(&key);
         let mut cmake_pkg = CMakePackage {
             pkg_name: pkg.name.clone(),
