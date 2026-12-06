@@ -150,8 +150,6 @@ struct DesktopBuildState {
     sources: HashSet<String>,
     order: Vec<String>,
     builds: HashMap<String, DesktopBuild>,
-    unkeyed: Vec<DesktopBinaryCandidate>,
-    unkeyed_icons: Vec<DesktopIconCandidate>,
 }
 
 pub struct MenuXDGCheck {
@@ -161,8 +159,6 @@ pub struct MenuXDGCheck {
     sources: HashSet<String>,
     order: Vec<String>,
     builds: HashMap<String, DesktopBuild>,
-    unkeyed: Vec<DesktopBinaryCandidate>,
-    unkeyed_icons: Vec<DesktopIconCandidate>,
 }
 
 impl MenuXDGCheck {
@@ -185,8 +181,6 @@ impl MenuXDGCheck {
             sources: HashSet::new(),
             order: Vec::new(),
             builds: HashMap::new(),
-            unkeyed: Vec::new(),
-            unkeyed_icons: Vec::new(),
         }
     }
 
@@ -876,12 +870,11 @@ impl MenuXDGCheck {
     /// Record one binary package's contribution to the run-scoped
     /// verdict: its shipped regular files and symlink targets,
     /// keyed by its build. Ghost entries are not shipped content
-    /// and never resolve a token. Packages without a build key
-    /// contribute nothing: no build the run can judge owns them.
+    /// and never resolve a token. A package without a source keys
+    /// under its own name, so its files enter a singleton build
+    /// and resolve only its own tokens.
     fn accumulate_inventory(&mut self, pkg: &Pkg) {
-        let Some(key) = binary_source_key(pkg) else {
-            return;
-        };
+        let key = binary_source_key(pkg);
         let build = self.build_mut(&key);
         for file in &pkg.files {
             if is_ghost_file(pkg, file) {
@@ -1062,13 +1055,9 @@ impl MenuXDGCheck {
                         .map(|dep| dep.name.clone())
                         .collect(),
                 };
-                match binary_source_key(pkg) {
-                    Some(key) => {
-                        let build = self.build_mut(&key);
-                        build.icon_candidates.push(candidate);
-                    }
-                    None => self.unkeyed_icons.push(candidate),
-                }
+                let key = binary_source_key(pkg);
+                let build = self.build_mut(&key);
+                build.icon_candidates.push(candidate);
                 return;
             };
             if start.is_ghost() {
@@ -1329,13 +1318,9 @@ impl Check for MenuXDGCheck {
                                     .collect(),
                                 tryexec,
                             };
-                            match binary_source_key(pkg) {
-                                Some(key) => {
-                                    let build = self.build_mut(&key);
-                                    build.candidates.push(candidate);
-                                }
-                                None => self.unkeyed.push(candidate),
-                            }
+                            let key = binary_source_key(pkg);
+                            let build = self.build_mut(&key);
+                            build.candidates.push(candidate);
                         }
                     }
                     if let Some(entry) = sections.get("Desktop Entry") {
@@ -1363,12 +1348,6 @@ impl Check for MenuXDGCheck {
     /// candidates follow the same rule: a sibling-credited icon
     /// stays silent, every other absolute icon fires.
     fn after_checks(&mut self, _config: &Config, out: &mut Filter) {
-        for cand in &self.unkeyed {
-            Self::emit_without_binary(out, cand);
-        }
-        for cand in &self.unkeyed_icons {
-            Self::emit_icon_not_found(out, cand);
-        }
         for key in &self.order {
             let build = &self.builds[key];
             let complete = self.sources.contains(key);
@@ -1414,8 +1393,6 @@ impl Check for MenuXDGCheck {
         self.sources.clear();
         self.order.clear();
         self.builds.clear();
-        self.unkeyed.clear();
-        self.unkeyed_icons.clear();
     }
 
     fn export_state(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
@@ -1423,16 +1400,12 @@ impl Check for MenuXDGCheck {
             sources: std::mem::take(&mut self.sources),
             order: std::mem::take(&mut self.order),
             builds: std::mem::take(&mut self.builds),
-            unkeyed: std::mem::take(&mut self.unkeyed),
-            unkeyed_icons: std::mem::take(&mut self.unkeyed_icons),
         }))
     }
 
     fn import_state(&mut self, state: Box<dyn std::any::Any + Send>) {
         if let Ok(mut state) = state.downcast::<DesktopBuildState>() {
             self.sources.extend(state.sources.drain());
-            self.unkeyed.append(&mut state.unkeyed);
-            self.unkeyed_icons.append(&mut state.unkeyed_icons);
             for key in std::mem::take(&mut state.order) {
                 let Some(data) = state.builds.remove(&key) else {
                     continue;

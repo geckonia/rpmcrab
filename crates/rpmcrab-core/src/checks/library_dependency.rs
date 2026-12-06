@@ -118,16 +118,6 @@ fn join_link_target(parent: &Path, linkto: &str) -> String {
     out
 }
 
-/// The key two packages of one build share: the `SOURCERPM` header
-/// value, falling back to the package name when it is absent (the
-/// spelling `FilesCheck` uses for the same notion).
-fn source_key(pkg: &Pkg) -> String {
-    match pkg.tag_str(Tag::SOURCERPM) {
-        Some(srpm) if !srpm.is_empty() => srpm,
-        _ => pkg.name.clone(),
-    }
-}
-
 /// The package names a requirement can anchor on: the name itself,
 /// plus the stem when the name carries the running `%{_isa}`
 /// qualifier — `akonadi(x86-64)` anchors on the `akonadi` package,
@@ -184,7 +174,7 @@ impl PkgSnapshot {
         let release = pkg.tag_str(Tag::RELEASE).unwrap_or_default();
         let epoch = pkg.tag_i64(Tag::EPOCH);
         Self {
-            source: source_key(pkg),
+            source: crate::checks::shared::binary_source_key(pkg),
             version_release: version_to_string(None, Some(&version), Some(&release)),
             evr: version_to_string(epoch, Some(&version), Some(&release)),
             version,

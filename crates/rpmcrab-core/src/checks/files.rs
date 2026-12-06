@@ -3131,10 +3131,7 @@ impl Check for FilesCheck {
         // fires, so partial and single-package runs report exactly
         // the per-package verdict.
         for cand in &self.bytecode_candidates {
-            let complete = cand
-                .build_key
-                .as_ref()
-                .is_some_and(|key| self.bytecode_sources.contains(key));
+            let complete = self.bytecode_sources.contains(&cand.build_key);
             if complete
                 && cand.target.ends_with(".py")
                 && self.session_regular_files.contains(&cand.target)
@@ -3317,17 +3314,6 @@ struct ManpageSoRefCandidate {
     /// The names the package's `Requires`/`PreReq` name: the
     /// possible resolutions.
     anchors: Vec<String>,
-}
-
-/// The key grouping binary packages built from one source: the
-/// `SOURCERPM` header value. A package whose header carries none
-/// groups by its own name, so it is only ever its own sibling and the
-/// per-package behaviour is preserved.
-fn source_key(pkg: &Pkg) -> String {
-    match pkg.tag_str(librpm::Tag::SOURCERPM) {
-        Some(srpm) if !srpm.is_empty() => srpm,
-        _ => pkg.name.clone(),
-    }
 }
 
 /// Whether `path` is a sysusers.d snippet: a `.conf` file whose parent
@@ -4066,10 +4052,13 @@ struct BytecodeCandidate {
     /// The absolute path the source symlink's chain resolves to
     /// outside the package.
     target: String,
-    /// The candidate's build key (its `SOURCERPM` spelling); `None`
-    /// when the package carries none -- such a candidate belongs to
-    /// no build the run can judge and always fires.
-    build_key: Option<String>,
+    /// The candidate's build key: the run-scope key of the package
+    /// (`crate::checks::shared::binary_source_key`). The candidate
+    /// is credited only when the run holds the build's source
+    /// package; a package without a source keys under its own name,
+    /// which never matches a source spelling, so such a candidate
+    /// always fires.
+    build_key: String,
 }
 
 /// One file whose owner sits outside the standard registry, held until
@@ -4773,7 +4762,7 @@ impl FilesCheck {
     /// `leaf_account_capability`), so plain, versioned and
     /// rich-wrapped capability spellings all credit.
     fn note_declared_owners(&mut self, pkg: &Pkg) {
-        let source = source_key(pkg);
+        let source = crate::checks::shared::binary_source_key(pkg);
         let mut users = HashSet::new();
         let mut groups = HashSet::new();
         for f in &pkg.files {
@@ -6149,7 +6138,7 @@ struct PkgDeps {
 impl PkgDeps {
     fn snapshot(pkg: &Pkg) -> Self {
         Self {
-            source: source_key(pkg),
+            source: crate::checks::shared::binary_source_key(pkg),
             requires: pkg.requires.clone(),
             prereq: pkg.prereq.clone(),
             recommends: pkg.recommends.clone(),
@@ -6881,7 +6870,7 @@ impl FilesCheck {
             self.owner_candidates.push(OwnerCandidate {
                 name: pkg.name.clone(),
                 arch: pkg.arch.clone(),
-                source: source_key(pkg),
+                source: crate::checks::shared::binary_source_key(pkg),
                 fname: fname.to_string(),
                 owner: pkgfile.user.clone(),
                 group: false,
@@ -6895,7 +6884,7 @@ impl FilesCheck {
             self.owner_candidates.push(OwnerCandidate {
                 name: pkg.name.clone(),
                 arch: pkg.arch.clone(),
-                source: source_key(pkg),
+                source: crate::checks::shared::binary_source_key(pkg),
                 fname: fname.to_string(),
                 owner: pkgfile.group.clone(),
                 group: true,
@@ -8407,7 +8396,7 @@ impl FilesCheck {
             st.nodep_candidates.push(NodepCandidate {
                 name: pkg.name.clone(),
                 arch: pkg.arch.clone(),
-                source: source_key(pkg),
+                source: crate::checks::shared::binary_source_key(pkg),
                 base: "perl-base",
                 version: vers,
                 anchors: anchor_names(pkg),
@@ -8436,7 +8425,7 @@ impl FilesCheck {
             st.nodep_candidates.push(NodepCandidate {
                 name: pkg.name.clone(),
                 arch: pkg.arch.clone(),
-                source: source_key(pkg),
+                source: crate::checks::shared::binary_source_key(pkg),
                 base: "python-base",
                 version: ver.to_string(),
                 anchors: anchor_names(pkg),

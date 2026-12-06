@@ -12,18 +12,27 @@ use crate::pkg::pkgfile::{PkgFile, is_reg};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// The run-scope key of a binary package: its `SOURCERPM` header
-/// value (the `Pkg.source_rpm` field carries the same value when the
-/// header was read through it). Run-scoped checks group the packages
-/// of one build by this key; a package without one belongs to no
-/// build the run can judge.
-pub(crate) fn binary_source_key(pkg: &Pkg) -> Option<String> {
+/// The run-scope key of a package: its `SOURCERPM` header value,
+/// else the `Pkg.source_rpm` field (the same value when the header
+/// was read through it), else the package name. Run-scoped checks
+/// group the packages of one build by this key; a package without a
+/// source groups under its own name, so it is only ever its own
+/// sibling and per-package behaviour is preserved. This is the one
+/// run-key helper: the build-membership checks and the candidate
+/// groupings both read it, so a package answers to the same key
+/// everywhere in the run.
+pub(crate) fn binary_source_key(pkg: &Pkg) -> String {
     if let Some(srpm) = pkg.tag_str(librpm::Tag::SOURCERPM)
         && !srpm.is_empty()
     {
-        return Some(srpm);
+        return srpm;
     }
-    pkg.source_rpm.clone().filter(|s| !s.is_empty())
+    if let Some(srpm) = &pkg.source_rpm
+        && !srpm.is_empty()
+    {
+        return srpm.clone();
+    }
+    pkg.name.clone()
 }
 
 /// The `SOURCERPM` spellings a source package answers to: its header
@@ -205,19 +214,6 @@ pub(crate) fn script_body_or_prog(pkg: &Pkg, tag: librpm::Tag, prog: librpm::Tag
     }
 }
 
-/// How a caller resolves the one corner where the two
-/// `SOURCE_DATE_EPOCH` consumers disagree: BUILDHOST is
-/// `reproducible` but the header carries no BUILDTIME.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReproducibleNoBuildtime {
-    /// No SDE is known. The environment value applies to every
-    /// package in a run, so it cannot stand in for the value this
-    /// package's own header would have carried.
-    Unknown,
-    /// The environment value is the SDE in effect.
-    UseEnvironment,
-}
-
 /// The package's SOURCE_DATE_EPOCH as epoch seconds, when one is
 /// known per package. A package whose BUILDHOST is `reproducible`
 /// was built by the configuration that sets
@@ -233,7 +229,6 @@ pub(crate) fn source_date_epoch_seconds(pkg: &Pkg) -> Option<i64> {
         pkg.tag_str(librpm::Tag::BUILDHOST).as_deref(),
         pkg.tag_i64(librpm::Tag::BUILDTIME),
         env_source_date_epoch(),
-        ReproducibleNoBuildtime::Unknown,
     )
 }
 
@@ -241,13 +236,16 @@ pub(crate) fn source_date_epoch_seconds(pkg: &Pkg) -> Option<i64> {
 ///
 /// Sourcing order (issue #1180): the package header wins. Under the
 /// Factory build configuration (`%use_source_date_epoch_as_buildtime Y`
-/// together with `%_buildhost reproducible`) BUILDTIME is the package's
-/// own SDE, and the header value is per-package where the environment
-/// variable applies to every package in a run. When the header route
-/// does not apply -- including a `reproducible` BUILDHOST with no
-/// BUILDTIME -- fall back to `$SOURCE_DATE_EPOCH` from the linter's
-/// environment. When neither is available there is no SDE in effect
-/// and callers keep their default behaviour.
+/// together with `%_buildhost reproducible`) BUILDTIME is the SDE of
+/// the package, and the header value is per-package where the
+/// environment variable applies to every package in a run. A
+/// `reproducible` BUILDHOST with no BUILDTIME leaves no known value:
+/// the reproducible configuration guarantees a BUILDTIME, so its
+/// absence means the header carries no per-package SDE and the
+/// environment value cannot stand in for it. Otherwise the
+/// environment value, when set to an integer, is the only known
+/// value; with neither there is no SDE in effect and callers keep
+/// their default behaviour.
 pub fn source_date_epoch(pkg: &Pkg) -> Option<time::OffsetDateTime> {
     source_date_epoch_from_parts(
         pkg.tag_str(librpm::Tag::BUILDHOST).as_deref(),
@@ -263,35 +261,29 @@ fn source_date_epoch_from_parts(
     buildtime: Option<i64>,
     env_sde: Option<i64>,
 ) -> Option<time::OffsetDateTime> {
-    resolve_source_date_epoch(
-        buildhost,
-        buildtime,
-        env_sde,
-        ReproducibleNoBuildtime::UseEnvironment,
-    )
-    .and_then(|e| time::OffsetDateTime::from_unix_timestamp(e).ok())
+    resolve_source_date_epoch(buildhost, buildtime, env_sde)
+        .and_then(|e| time::OffsetDateTime::from_unix_timestamp(e).ok())
 }
 
 /// The sourcing rule both SDE consumers share: BUILDTIME counts as
 /// the SDE only when BUILDHOST is exactly `reproducible`; in every
 /// other case the environment value (already parsed, `None` when
-/// unset or unparsable) rules. The `reproducible`-without-BUILDTIME
-/// corner is the caller's `missing` policy.
+/// unset or unparsable) rules. A `reproducible` BUILDHOST with no
+/// BUILDTIME leaves no known value: the reproducible configuration
+/// guarantees a BUILDTIME, so its absence means the header carries
+/// no per-package SDE.
 fn resolve_source_date_epoch(
     buildhost: Option<&str>,
     buildtime: Option<i64>,
     env_sde: Option<i64>,
-    missing: ReproducibleNoBuildtime,
 ) -> Option<i64> {
     match (buildhost, buildtime) {
         (Some("reproducible"), Some(buildtime)) if buildtime >= 0 => Some(buildtime),
         // A negative BUILDTIME is no value: it would make every
-        // embedded timestamp read as after the epoch.
-        (Some("reproducible"), Some(_)) => None,
-        (Some("reproducible"), None) => match missing {
-            ReproducibleNoBuildtime::Unknown => None,
-            ReproducibleNoBuildtime::UseEnvironment => env_sde,
-        },
+        // embedded timestamp read as after the epoch. A missing
+        // BUILDTIME is no value either: the reproducible
+        // configuration guarantees one.
+        (Some("reproducible"), _) => None,
         _ => env_sde,
     }
 }
@@ -756,25 +748,37 @@ mod tests {
     }
 
     #[test]
+    fn binary_source_key_prefers_header_then_field_then_name() {
+        // Header wins over the field: the fixture carries a SOURCERPM
+        // tag, and a different field value must not shadow it.
+        let rpm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity/pkg/inputs/fcprobe-1-1.noarch.rpm");
+        let mut pkg = Pkg::open_no_extract(&rpm).expect("open fixture header");
+        pkg.source_rpm = Some("other-9.9-9.src.rpm".to_string());
+        assert_eq!(binary_source_key(&pkg), "fcprobe-1-1.src.rpm");
+        // The field stands in when the header carries no SOURCERPM:
+        // a source package header has none.
+        let src_rpm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity/pkg/inputs/sourceprobe-1.0-1.src.rpm");
+        let mut src = Pkg::open_no_extract(&src_rpm).expect("open fixture header");
+        src.source_rpm = Some("foo-1.0-1.src.rpm".to_string());
+        assert_eq!(binary_source_key(&src), "foo-1.0-1.src.rpm");
+        // Neither: the package keys under its own name, so it is only
+        // ever its own sibling.
+        src.source_rpm = None;
+        assert_eq!(binary_source_key(&src), src.name.clone());
+    }
+
+    #[test]
     fn source_date_epoch_reproducible_buildhost_names_buildtime() {
         // The env value is deliberately different: under a reproducible
         // BUILDHOST the BUILDTIME is the SOURCE_DATE_EPOCH, full stop.
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                Some(111),
-                Some(222),
-                ReproducibleNoBuildtime::Unknown
-            ),
+            resolve_source_date_epoch(Some("reproducible"), Some(111), Some(222)),
             Some(111)
         );
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                Some(111),
-                None,
-                ReproducibleNoBuildtime::Unknown
-            ),
+            resolve_source_date_epoch(Some("reproducible"), Some(111), None),
             Some(111)
         );
     }
@@ -784,12 +788,13 @@ mod tests {
         // No fallback to the environment: the reproducible configuration
         // guarantees a BUILDTIME, so its absence leaves nothing known.
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                None,
-                Some(222),
-                ReproducibleNoBuildtime::Unknown
-            ),
+            resolve_source_date_epoch(Some("reproducible"), None, Some(222)),
+            None
+        );
+        // Both consumers agree: the `OffsetDateTime` form resolves
+        // the same header state to no SDE.
+        assert_eq!(
+            source_date_epoch_from_parts(Some("reproducible"), None, Some(222)),
             None
         );
     }
@@ -797,16 +802,11 @@ mod tests {
     #[test]
     fn source_date_epoch_other_buildhost_uses_environment() {
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("builder.example.com"),
-                Some(111),
-                Some(222),
-                ReproducibleNoBuildtime::Unknown
-            ),
+            resolve_source_date_epoch(Some("builder.example.com"), Some(111), Some(222)),
             Some(222)
         );
         assert_eq!(
-            resolve_source_date_epoch(None, Some(111), Some(222), ReproducibleNoBuildtime::Unknown),
+            resolve_source_date_epoch(None, Some(111), Some(222)),
             Some(222)
         );
     }
@@ -814,18 +814,10 @@ mod tests {
     #[test]
     fn source_date_epoch_other_buildhost_without_environment_is_unknown() {
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("builder.example.com"),
-                Some(111),
-                None,
-                ReproducibleNoBuildtime::Unknown
-            ),
+            resolve_source_date_epoch(Some("builder.example.com"), Some(111), None),
             None
         );
-        assert_eq!(
-            resolve_source_date_epoch(None, None, None, ReproducibleNoBuildtime::Unknown),
-            None
-        );
+        assert_eq!(resolve_source_date_epoch(None, None, None), None);
     }
 
     #[test]
@@ -839,12 +831,7 @@ mod tests {
         assert_eq!(parse_env_source_date_epoch(Some("222 ")), None);
         assert_eq!(parse_env_source_date_epoch(Some("222")), Some(222));
         assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                Some(-1),
-                Some(222),
-                ReproducibleNoBuildtime::UseEnvironment
-            ),
+            resolve_source_date_epoch(Some("reproducible"), Some(-1), Some(222)),
             None
         );
     }
@@ -855,31 +842,6 @@ mod tests {
         assert_eq!(parse_env_source_date_epoch(Some("")), None);
         assert_eq!(parse_env_source_date_epoch(None), None);
         assert_eq!(parse_env_source_date_epoch(Some("222")), Some(222));
-    }
-
-    #[test]
-    fn source_date_epoch_reproducible_without_buildtime_diverges_by_policy() {
-        // The same header state resolves differently per caller, by
-        // design: the per-package consumer treats the SDE as unknown,
-        // the run-environment consumer uses the environment value.
-        assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                None,
-                Some(222),
-                ReproducibleNoBuildtime::Unknown
-            ),
-            None
-        );
-        assert_eq!(
-            resolve_source_date_epoch(
-                Some("reproducible"),
-                None,
-                Some(222),
-                ReproducibleNoBuildtime::UseEnvironment
-            ),
-            Some(222)
-        );
     }
 
     #[test]
@@ -1304,9 +1266,11 @@ mod sde_tests {
     }
 
     #[test]
-    fn reproducible_without_buildtime_falls_back_to_env() {
-        let got = source_date_epoch_from_parts(Some("reproducible"), None, Some(42)).unwrap();
-        assert_eq!(got.unix_timestamp(), 42);
+    fn reproducible_without_buildtime_is_unknown() {
+        // The reproducible configuration guarantees a BUILDTIME, so
+        // its absence leaves no known SDE: the environment value
+        // cannot stand in for it.
+        assert!(source_date_epoch_from_parts(Some("reproducible"), None, Some(42)).is_none());
     }
 
     #[test]
