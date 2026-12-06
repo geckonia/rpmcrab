@@ -97,6 +97,9 @@ pub struct TagsCheck {
     obs_sources: HashSet<String>,
     /// Build keys in first-seen order, so the deferred
     /// `obsolete-not-provided` findings follow package lint order.
+    /// Keyless singleton builds take their first-seen place in
+    /// this order, so their candidates emit in lint order with
+    /// the rest of the run (no separate unkeyed-first pass).
     obs_order: Vec<String>,
     obs_builds: HashMap<String, ObsoleteBuild>,
     /// Uppercase basenames of shipped executable regular files, per
