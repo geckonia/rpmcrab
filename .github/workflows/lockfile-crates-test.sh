@@ -14,7 +14,10 @@ failures=0
 check() {
   local name="$1" input="$2" expected="$3"
   local actual
-  actual="$(awk -f "${AWK_FILE}" "${input}")"
+  # Guard the awk run: with `set -e` an awk failure (missing file,
+  # syntax error) would abort the whole suite instead of failing
+  # just this fixture.
+  actual="$(awk -f "${AWK_FILE}" "${input}" 2>/dev/null)" || actual="AWK_FAILED"
   if [ "${actual}" != "${expected}" ]; then
     echo "FAIL: ${name}" >&2
     diff <(printf '%s\n' "${expected}") <(printf '%s\n' "${actual}") >&2 || true
@@ -44,6 +47,29 @@ diff --git a/Cargo.lock b/Cargo.lock
  checksum = "bbb"
 EOF
 check "version bump" "${TMP}/bump.diff" "- foo 1.0.0 -> 1.1.0"
+
+# Two packages bumped in one diff: both lines, in order.
+cat > "${TMP}/multi.diff" <<'EOF'
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -500,7 +500,7 @@
+ [[package]]
+ name = "foo"
+-version = "1.0.0"
++version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "aaa"
+ 
+ [[package]]
+ name = "bar"
+-version = "2.0.0"
++version = "2.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "bbb"
+EOF
+check "two packages bumped" "${TMP}/multi.diff" "- foo 1.0.0 -> 1.1.0
+- bar 2.0.0 -> 2.1.0"
 
 # Package added.
 cat > "${TMP}/added.diff" <<'EOF'
@@ -100,6 +126,24 @@ diff --git a/Cargo.lock b/Cargo.lock
  checksum = "def"
 EOF
 check "top-level version change does not bleed" "${TMP}/stale.diff" "- foo 1.0.0 -> 1.1.0"
+
+# A diff that changes no package: no output at all. (A hunk touching
+# only the lockfile format version and context lines.)
+cat > "${TMP}/empty.diff" <<'EOF'
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1,3 +1,3 @@
+-version = 3
++version = 4
+ 
+ [[package]]
+ name = "qux"
+ version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "abc"
+EOF
+check "no package change" "${TMP}/empty.diff" ""
 
 if [ "${failures}" -ne 0 ]; then
   echo "lockfile-crates tests failed" >&2
