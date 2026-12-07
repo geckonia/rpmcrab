@@ -61,8 +61,12 @@ hn, hh = struct.unpack('>II', pristine[header + 8:header + 16])
 header_end = header + 16 + hn * 16 + hh
 
 # The signature region stores the digests as lowercase hex text.
+# rpm 6 (Ubuntu 26.04's rpmbuild) also stores a SHA3-256 header digest
+# (tag 279) and dropped the SHA-1/MD5 tags; rpm 4.18 stores SHA-1/SHA-256
+# and no SHA3-256. A digest with no single occurrence in the file is
+# skipped, so the same loop covers both layouts.
 stale = {}
-for name in ('sha256', 'sha1', 'md5'):
+for name in ('sha256', 'sha1', 'md5', 'sha3_256'):
     h = getattr(hashlib, name)(pristine[header:header_end]).hexdigest().encode()
     if pristine.count(h) == 1:
         stale[name] = h
@@ -85,5 +89,6 @@ PY
 
 rpm -K "$here/input/rpmcrab-nonutf8-1-1.noarch.rpm" || true
 echo "wrote $here/input/rpmcrab-nonutf8-1-1.noarch.rpm"
-echo "note: 'DIGESTS NOT OK' is expected - the package-level digest covers the"
-echo "      whole file and the header was rewritten after it was computed."
+# On rpm 4.18 the verdict above reads DIGESTS NOT OK: the binary MD5 tag
+# is not repacked. On rpm 6 every header digest is repacked and it reads
+# OK. Either way the header digests reading needs are correct.

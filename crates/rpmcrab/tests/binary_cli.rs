@@ -186,10 +186,15 @@ fn print_config_exits_zero() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Checks"));
 }
 
-/// The non-UTF-8-basename fixture. librpm panics on such a header, so this
-/// pins that the panic is contained into the reference's read-error path rather
-/// than unwinding past the report. See
-/// `tests/fixtures/nonutf8-basename/README.md`.
+/// The non-UTF-8-basename fixture. This pins the reference's read-error path
+/// for a header that will not decode — one stderr line, exit 3 — rather than
+/// a Rust panic unwinding past the report. Which decoder fails depends on the
+/// toolchain that built the fixture: rpm 6 writes a stripped-cpio payload, so
+/// extraction parses the header with the pure-Rust `rpm` crate first and fails
+/// on the non-UTF-8 BASENAMES entry before librpm ever decodes a file path.
+/// The librpm-panic containment (`guarded`, `PkgError::Decode`) is the path an
+/// rpm-4-built package with a normal payload takes; this fixture no longer
+/// reaches it. See `tests/fixtures/nonutf8-basename/README.md`.
 fn nonutf8_fixture() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/nonutf8-basename/input/rpmcrab-nonutf8-1-1.noarch.rpm")
@@ -200,6 +205,10 @@ fn nonutf8_fixture() -> std::path::PathBuf {
 /// A header that will not decode is a fatal read: one stderr line and exit 3,
 /// which is what the reference emits for a package it cannot read. Before the
 /// containment this was a Rust panic and status 101, with no report at all.
+/// The cause wording follows the decode path the current toolchain takes: rpm
+/// 6's stripped payload makes extraction parse the header first, so the
+/// failure surfaces from the container parser, not the librpm panic
+/// containment. The shape — one line, exit 3, no panic — is what is pinned.
 #[test]
 fn an_undecodable_header_is_a_fatal_read_not_a_panic() {
     let out = rpmcrab(&[nonutf8_fixture().to_str().unwrap()]);
@@ -220,7 +229,7 @@ fn an_undecodable_header_is_a_fatal_read_not_a_panic() {
         "{stderr}"
     );
     assert!(
-        lines[0].contains("could not decode the package"),
+        lines[0].contains("parsing the rpm container: invalid UTF-8 in tag 1117"),
         "the message should name the cause: {stderr}"
     );
     assert!(
@@ -232,14 +241,15 @@ fn an_undecodable_header_is_a_fatal_read_not_a_panic() {
 
 /// A package that will not decode is a fatal result: one line on stderr,
 /// exit 3 (`rpmlint#1595`). The `-v` re-raise is gone, so there is no cause
-/// chain and no Rust panic message either way.
+/// chain and no Rust panic message either way. The cause named is the
+/// container parser's, for the same rpm-6 stripped-payload reason as above.
 #[test]
 fn verbose_reports_the_decode_cause_without_a_backtrace() {
     let out = rpmcrab(&["-v", nonutf8_fixture().to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(3), "fatal result exits 3");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("file path is not UTF-8"),
+        stderr.contains("invalid UTF-8 in tag 1117"),
         "stderr: {stderr}"
     );
     assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
