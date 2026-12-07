@@ -120,6 +120,15 @@ jobs:
         # action: seconds against a hours-long job, and another cache entry
         # is exactly what the no-rust-cache note below avoids.
         run: sudo apt-get update && sudo apt-get install -y librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
+      # Spellcheck tests need real hunspell dictionaries; grab the LibreOffice
+      # en_US pair (the same source openSUSE packages from) — the same pinned
+      # pair ci.yml installs. Without this step the suite runs against
+      # whatever dictionary the runner image ships, and the spellcheck
+      # goldens fail: the image dictionary drops "untimely" from the probe
+      # word's suggestions, so the unmutated baseline fails and every shard
+      # exits 4.
+      - name: Install hunspell dictionaries
+        run: sudo bash scripts/install-hunspell-dicts.sh /usr/share/hunspell
       - name: Install cargo-mutants
         # Exact version and --locked. A crates.io version is immutable and
         # --locked pins its dependency tree, so this binds the binary as
