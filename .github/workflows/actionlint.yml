@@ -39,7 +39,7 @@ jobs:
       - name: actionlint
         run: /tmp/actionlint -color
       - name: shellcheck
-        # Unquoted glob: an emptied scripts/ must fail, not pass vacuously.
-        run: shellcheck scripts/*.sh
+        # Unquoted globs: an emptied scripts/ or .github/workflows/ must fail, not pass vacuously.
+        run: shellcheck scripts/*.sh .github/workflows/*.sh
       - name: dev-env script tests
         run: python3 scripts/test_dev_env.py
