@@ -29,8 +29,77 @@ jobs:
       - name: Check LOCKFILE_REFRESH_PAT exists
         env:
           REFRESH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
+          GH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [ -z "${REFRESH_TOKEN}" ]; then
             echo "::error::secrets.LOCKFILE_REFRESH_PAT is not set. Create a fine-grained PAT with contents:write and pull-requests:write on ${{ github.repository }} and store it as LOCKFILE_REFRESH_PAT."
+            exit 1
+          fi
+          # Liveness, without printing anything secret: the token must
+          # authenticate and carry push permission on this repo, and
+          # the pull-requests:write permission the refresh needs to
+          # open its PR. A non-empty but expired or mis-scoped PAT
+          # passes the emptiness check above and fails the unattended
+          # run instead.
+          #
+          # The repos API reports .permissions.push but has no
+          # PR-scope field, and fine-grained PATs send no
+          # X-OAuth-Scopes header, so the PR scope is probed, not
+          # read: POST /pulls with a head branch that cannot exist.
+          # A token with pull-requests:write passes authorization
+          # and fails validation (422); a token without it is
+          # refused (403). Nothing is created either way: the head
+          # does not exist, so validation can never pass.
+          #
+          # Both calls are retried 3x with backoff, like the pr-list
+          # in lockfile-refresh.yml: a transient API failure must
+          # not read as a dead token. A definitive answer (push
+          # true/false, 403, 401) fails fast instead of retrying.
+          if [ -z "${DEFAULT_BRANCH}" ]; then
+            echo "::error::DEFAULT_BRANCH is empty; cannot verify the refresh token." >&2
+            exit 1
+          fi
+          push_ok=""
+          for attempt in 1 2 3; do
+            if push="$(gh api "repos/${{ github.repository }}" --jq '.permissions.push' 2>/dev/null)"; then
+              if [ "${push}" = "true" ]; then push_ok=1; break; fi
+              echo "::error::secrets.LOCKFILE_REFRESH_PAT does not authenticate with push permission on ${{ github.repository }}. Check the PAT is alive, scoped to this repo, and carries contents:write." >&2
+              exit 1
+            fi
+            if [ "${attempt}" -lt 3 ]; then echo "token liveness attempt ${attempt} failed; retrying..." >&2; sleep 10; fi
+          done
+          if [ -z "${push_ok}" ]; then
+            echo "::error::could not verify secrets.LOCKFILE_REFRESH_PAT after 3 attempts; the API may be unreachable." >&2
+            exit 1
+          fi
+          pr_write_ok=""
+          for attempt in 1 2 3; do
+            # curl, not gh api: the probe needs the HTTP status code
+            # (403 vs 422) and gh api does not surface it.
+            code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "https://api.github.com/repos/${{ github.repository }}/pulls" -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -d "{\"head\":\"__lockfile-refresh-scope-probe__\",\"base\":\"${DEFAULT_BRANCH}\",\"title\":\"scope probe\"}" 2>/dev/null || true)"
+            case "${code}" in
+              422|404)
+                # Authorized: validation failed on the nonexistent
+                # head (422), or the head was not found (404) after
+                # the repos call above already proved the repo is
+                # reachable. Either way the token passed the
+                # pull-requests:write check.
+                pr_write_ok=1; break ;;
+              403)
+                echo "::error::secrets.LOCKFILE_REFRESH_PAT lacks pull-requests:write on ${{ github.repository }}. PR creation was refused (403). Add pull-requests:write to the PAT." >&2
+                exit 1 ;;
+              401)
+                echo "::error::secrets.LOCKFILE_REFRESH_PAT does not authenticate on ${{ github.repository }}. Check the PAT is alive." >&2
+                exit 1 ;;
+              000|429|500|502|503|504)
+                if [ "${attempt}" -lt 3 ]; then echo "PR-scope probe attempt ${attempt} got HTTP ${code}; retrying..." >&2; sleep 10; fi ;;
+              *)
+                echo "::error::PR-scope probe got unexpected HTTP ${code} from the API." >&2
+                exit 1 ;;
+            esac
+          done
+          if [ -z "${pr_write_ok}" ]; then
+            echo "::error::could not verify pull-requests:write for secrets.LOCKFILE_REFRESH_PAT after 3 attempts; the API may be unreachable." >&2
             exit 1
           fi
