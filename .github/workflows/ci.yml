@@ -55,7 +55,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
@@ -172,7 +172,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
@@ -206,7 +206,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
@@ -304,7 +304,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file pkg-config devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
@@ -340,7 +340,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install filelist pipeline deps
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: curl zstd
           version: ${{ steps.apt-cache-version.outputs.version }}
@@ -469,14 +469,14 @@ jobs:
       # as in the drift job: the setup script clones the pinned reference.
       # binutils carries readelf/objdump for the reference and the port.
       - name: Install RPM toolchain and reference tools
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util python3-rpm git binutils
           version: ${{ steps.apt-cache-version.outputs.version }}
       # setup-rpmlint-ref.sh builds the reference venv with uv; both the
       # action and the uv version it installs are pinned.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.5"
       # Spellcheck findings need real hunspell dictionaries; grab the
@@ -550,7 +550,7 @@ jobs:
           . /etc/os-release
           echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
         with:
           packages: librpm-dev rpm file pkg-config
           version: ${{ steps.apt-cache-version.outputs.version }}
