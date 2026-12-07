@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
 
 # Least privilege: every write authenticates with the PAT, so
-# GITHUB_TOKEN needs read only (same as freshness.yml).
+# GITHUB_TOKEN needs read only.
 permissions:
   contents: read
 
@@ -43,28 +43,100 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # The default branch, for the reuse guard, the push and the PR
+      # base. Never hardcode `main`.
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       # Fail fast with the friendly error before checkout consumes
       # the secret: a missing PAT used to fail inside checkout.
       - name: Check refresh token is configured
         env:
           REFRESH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
+          GH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
         run: |
           if [ -z "${REFRESH_TOKEN}" ]; then
             echo "::error::secrets.LOCKFILE_REFRESH_PAT is not set. Create a fine-grained PAT with contents:write and pull-requests:write on ${{ github.repository }} and store it as LOCKFILE_REFRESH_PAT."
             exit 1
           fi
+          # Liveness, without printing anything secret: the token must
+          # authenticate and carry push permission on this repo, and
+          # the pull-requests:write permission the refresh needs to
+          # open its PR. A non-empty but expired or mis-scoped PAT
+          # passes the emptiness check above and fails the unattended
+          # run instead.
+          #
+          # The repos API reports .permissions.push but has no
+          # PR-scope field, and fine-grained PATs send no
+          # X-OAuth-Scopes header, so the PR scope is probed, not
+          # read: POST /pulls with a head branch that cannot exist.
+          # A token with pull-requests:write passes authorization
+          # and fails validation (422); a token without it is
+          # refused (403). Nothing is created either way: the head
+          # does not exist, so validation can never pass.
+          #
+          # Both calls are retried 3x with backoff, like the pr-list
+          # below: a transient API failure must not read as a dead
+          # token. A definitive answer (push true/false, 403, 401)
+          # fails fast instead of retrying.
+          if [ -z "${DEFAULT_BRANCH}" ]; then
+            echo "::error::DEFAULT_BRANCH is empty; cannot verify the refresh token." >&2
+            exit 1
+          fi
+          push_ok=""
+          for attempt in 1 2 3; do
+            if push="$(gh api "repos/${{ github.repository }}" --jq '.permissions.push' 2>/dev/null)"; then
+              if [ "${push}" = "true" ]; then push_ok=1; break; fi
+              echo "::error::secrets.LOCKFILE_REFRESH_PAT does not authenticate with push permission on ${{ github.repository }}. Check the PAT is alive, scoped to this repo, and carries contents:write." >&2
+              exit 1
+            fi
+            if [ "${attempt}" -lt 3 ]; then echo "token liveness attempt ${attempt} failed; retrying..." >&2; sleep 10; fi
+          done
+          if [ -z "${push_ok}" ]; then
+            echo "::error::could not verify secrets.LOCKFILE_REFRESH_PAT after 3 attempts; the API may be unreachable." >&2
+            exit 1
+          fi
+          pr_write_ok=""
+          for attempt in 1 2 3; do
+            # curl, not gh api: the probe needs the HTTP status code
+            # (403 vs 422) and gh api does not surface it.
+            code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "https://api.github.com/repos/${{ github.repository }}/pulls" -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -d "{\"head\":\"__lockfile-refresh-scope-probe__\",\"base\":\"${DEFAULT_BRANCH}\",\"title\":\"scope probe\"}" 2>/dev/null || true)"
+            case "${code}" in
+              422|404)
+                # Authorized: validation failed on the nonexistent
+                # head (422), or the head was not found (404) after
+                # the repos call above already proved the repo is
+                # reachable. Either way the token passed the
+                # pull-requests:write check.
+                pr_write_ok=1; break ;;
+              403)
+                echo "::error::secrets.LOCKFILE_REFRESH_PAT lacks pull-requests:write on ${{ github.repository }}. PR creation was refused (403). Add pull-requests:write to the PAT." >&2
+                exit 1 ;;
+              401)
+                echo "::error::secrets.LOCKFILE_REFRESH_PAT does not authenticate on ${{ github.repository }}. Check the PAT is alive." >&2
+                exit 1 ;;
+              000|429|500|502|503|504)
+                if [ "${attempt}" -lt 3 ]; then echo "PR-scope probe attempt ${attempt} got HTTP ${code}; retrying..." >&2; sleep 10; fi ;;
+              *)
+                echo "::error::PR-scope probe got unexpected HTTP ${code} from the API." >&2
+                exit 1 ;;
+            esac
+          done
+          if [ -z "${pr_write_ok}" ]; then
+            echo "::error::could not verify pull-requests:write for secrets.LOCKFILE_REFRESH_PAT after 3 attempts; the API may be unreachable." >&2
+            exit 1
+          fi
       # Pinned to the v7 tag commit so the action stays fixed;
       # Dependabot tracks SHA pins and proposes updates.
-      # Full history, pinned to main: the reuse guard diffs against
-      # origin/main, and a new branch must fork main, not the ref a
-      # manual dispatch ran on. No persisted credentials: the PAT
-      # must not sit in the credential store while third-party
-      # actions run; git is authenticated explicitly in the refresh
-      # step instead.
+      # Full history, pinned to the default branch: the reuse guard
+      # diffs against origin/${DEFAULT_BRANCH}, and a new branch must
+      # fork the default branch, not the ref a manual dispatch ran
+      # on. No persisted credentials: the PAT must not sit in the
+      # credential store while third-party actions run; git is
+      # authenticated explicitly in the refresh step instead.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
           # Push the refresh branch with the PAT, not GITHUB_TOKEN:
@@ -76,10 +148,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: stable
-      # Cache the cargo registry so repeat runs do not re-download the
-      # index. Pinned to the v2 tag commit; Dependabot tracks SHA pins
-      # and proposes updates.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Refresh Cargo.lock and open PR if changed
         env:
           # gh authenticates with the PAT in this step, so the PR it
@@ -90,6 +158,10 @@ jobs:
           GH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
         run: |
           set -euo pipefail
+          # Fail closed on an empty default branch: every
+          # origin/${DEFAULT_BRANCH} use below would silently
+          # resolve to origin/ and push or diff the wrong ref.
+          if [ -z "${DEFAULT_BRANCH}" ]; then echo "::error::DEFAULT_BRANCH is empty; refusing to guess the default branch." >&2; exit 1; fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # Authenticate git explicitly: checkout used
@@ -100,11 +172,12 @@ jobs:
           # Idempotency: a previous run may have pushed this branch and
           # opened the PR. Re-running must reuse that branch and PR, not
           # die on checkout -b / push / pr create. The branch is
-          # automation-owned: its diff vs main must be Cargo.lock only.
-          # Anything else is a maintainer commit; refuse rather than
-          # overwrite or carry it. Reset to current main first so the
-          # refresh is always computed from the live lockfile, never
-          # from a stale branch that predates a merged Dependabot bump.
+          # automation-owned: its diff vs the default branch must be
+          # Cargo.lock only. Anything else is a maintainer commit;
+          # refuse rather than overwrite or carry it. Reset to the
+          # current default branch first so the refresh is always
+          # computed from the live lockfile, never from a stale branch
+          # that predates a merged Dependabot bump.
           # ls-remote --exit-code: 0 = exists, 2 = absent, anything else
           # is a real failure that must not read as "absent".
           reused=""
@@ -114,30 +187,35 @@ jobs:
             0)
               echo "branch ${branch} already exists; reusing it"
               reused=1
-              git fetch origin "${branch}" main
+              # Fetch with explicit refspecs so the remote-tracking
+              # refs move: a bare `git fetch origin <branch>` updates
+              # FETCH_HEAD only, and the reuse-path --force-with-lease
+              # below leases against the stale origin/${branch}.
+              git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
               git checkout "${branch}"
-              # Diff against origin/main (full history: checkout used
-              # fetch-depth 0, so the merge base exists). Split the
-              # pipeline so a git failure fails the step instead of
-              # reading as an empty diff: only grep's exit 1 (no
-              # non-lockfile lines — the expected case) is masked.
-              diff_out=$(git diff --name-only origin/main...HEAD -- .)
+              # Diff against origin/${DEFAULT_BRANCH} (full history:
+              # checkout used fetch-depth 0, so the merge base
+              # exists). Split the pipeline so a git failure fails
+              # the step instead of reading as an empty diff: only
+              # grep's exit 1 (no non-lockfile lines — the expected
+              # case) is masked.
+              diff_out=$(git diff --name-only "origin/${DEFAULT_BRANCH}...HEAD" -- .)
               if [ -n "${diff_out}" ]; then
                 others=$(printf '%s\n' "${diff_out}" | grep -v '^Cargo.lock$' || true)
               else
                 others=""
               fi
               if [ -n "${others}" ]; then echo "branch ${branch} carries non-lockfile changes; refusing to reuse it (delete ${branch} to re-create it)" >&2; exit 1; fi
-              git reset --hard origin/main
+              git reset --hard "origin/${DEFAULT_BRANCH}"
               ;;
             2)
-              # Checkout is pinned to main, so the new branch forks
-              # main even when a manual dispatch ran on another ref.
-              git checkout -b "${branch}"
+              # The new branch forks the default branch explicitly,
+              # even when a manual dispatch ran on another ref.
+              git checkout -b "${branch}" "origin/${DEFAULT_BRANCH}"
               ;;
             *) echo "::error::git ls-remote failed (${rc})" >&2; exit 1 ;;
           esac
-          cargo update 2>&1 | tee /tmp/cargo-update.log
+          cargo update
           if git diff --quiet -- Cargo.lock; then
             echo "Cargo.lock already fresh; no PR."
             if [ -n "${reused}" ]; then
@@ -150,13 +228,19 @@ jobs:
           fi
           git add Cargo.lock
           git commit -m "chore(deps): refresh Cargo.lock"
-          git push --force-with-lease origin "${branch}"
-          # Updated crates for the PR body, from cargo update output.
-          # grep exit 1 (no "Updating" lines) is the expected empty
-          # case when the lockfile changed without version bumps; the
-          # body falls back below. The log exists: cargo update just
-          # wrote it via tee.
-          grep '^    Updating ' /tmp/cargo-update.log | sed 's/^    Updating /- /' > /tmp/updated.txt || true
+          if [ -n "${reused}" ]; then
+            git push --force-with-lease origin "${branch}"
+          else
+            # No lease ref exists for a branch created in this run: a
+            # plain push fails closed if the branch appeared remotely
+            # meanwhile, where --force-with-lease without a local ref
+            # would overwrite it.
+            git push origin "${branch}"
+          fi
+          # Updated crates for the PR body, parsed from the lockfile
+          # diff by .github/workflows/lockfile-crates.awk — not from
+          # `cargo update` human output, whose format is unstable.
+          git diff "origin/${DEFAULT_BRANCH}...HEAD" -- Cargo.lock | awk -f .github/workflows/lockfile-crates.awk > /tmp/updated.txt
           {
             echo "Refresh Cargo.lock to the latest compatible versions, including transitive-only updates Dependabot never proposes (it only bumps direct Cargo.toml dependencies)."
             echo ""
@@ -180,7 +264,7 @@ jobs:
             # Create is a mutation too: retry it like the list.
             pr_create_ok=""
             for attempt in 1 2 3; do
-              if pr_url=$(gh pr create --base main --title "chore(deps): refresh Cargo.lock" --body-file /tmp/pr-body.md); then pr_create_ok=1; break; fi
+              if pr_url=$(gh pr create --base "${DEFAULT_BRANCH}" --title "chore(deps): refresh Cargo.lock" --body-file /tmp/pr-body.md); then pr_create_ok=1; break; fi
               if [ "${attempt}" -lt 3 ]; then echo "pr-create attempt ${attempt} failed; retrying..." >&2; sleep 10; fi
             done
             if [ -z "${pr_create_ok}" ]; then echo "failed to create PR for ${branch} after 3 attempts" >&2; exit 1; fi
