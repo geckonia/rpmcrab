@@ -148,6 +148,7 @@ broad `cargo update` as part of an unrelated change.
 ## Commits and Pull Requests
 
 Conventional Commits: `type(scope): imperative lowercase subject`, ~72 cols.
+Split so the type matches what the commit does (`test:` for a test rename, `refactor:` for dead-code removal) — never bundle two concerns under a mismatched title; the commit subject is what is checked, not just the PR title.
 One concern per PR. Rebase-only merges for bisectability. The PR title is the
 primary commit subject. Every PR requests review from both maintainers (see
 `CODEOWNERS`). Review the branch diff **before** opening the merge request — an
