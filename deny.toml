@@ -11,17 +11,19 @@ unmaintained = "workspace"
 # operations in the rsa crate. rpmcrab performs public-key signature
 # verification only, in a local CLI: it never performs RSA private-key
 # operations and exposes no remote timing oracle, and the advisory
-# itself deems local use on a non-compromised computer fine. No fixed
-# rsa release exists (0.9.10 and 0.10.0-rc are both affected, with
-# patched = [] upstream). This is the first advisory ignore in this
-# file: a deliberate exception, to be dropped once a fixed rsa ships.
+# itself deems local use on a non-compromised computer fine. A fixed
+# rsa release exists (0.10.0), but the tree cannot take it:
+# sequoia-openpgp 2.6.0 requires rsa ^0.9.0, so the tree stays on
+# 0.9.10. This is the first advisory ignore in this file: a deliberate
+# exception, to be dropped once a fixed rsa reaches the tree.
 #
 # RUSTSEC-2026-0387 is secret-dependent branching in crypto-bigint
 # arithmetic (subtraction, division, Montgomery multiplication,
-# invert). It reaches the tree only through sequoia-openpgp 2.5.0
+# invert). It reaches the tree only through sequoia-openpgp 2.6.0
 # (via elliptic-curve 0.13), which is the newest sequoia release and
-# pins crypto-bigint 0.5.x, for which no fixed release exists (the
-# fix ships in 0.7.6, which nothing in the tree can yet use). The
+# pins crypto-bigint 0.5.5, for which no fixed release exists on that
+# line (the fix ships in 0.7.9 or later: 0.7.6-0.7.8 are yanked and
+# 0.7.12 is the latest, which nothing in the tree can yet use). The
 # vulnerable operations act on secret integers; rpmcrab holds no
 # OpenPGP secrets — it parses packets and verifies signatures with
 # public keys in a local CLI, exposing no timing oracle. Same
