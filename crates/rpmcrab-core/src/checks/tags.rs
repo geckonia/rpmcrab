@@ -2301,6 +2301,11 @@ fn format_date(ts: i64) -> String {
 }
 
 impl Check for TagsCheck {
+    /// File checks use names, modes and dependency tags.
+    fn needs_file_magic(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str {
         "TagsCheck"
     }

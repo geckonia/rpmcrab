@@ -114,6 +114,7 @@ pub struct Worker<'a> {
     extract_dir: PathBuf,
     installed_db: Option<librpm::db::Db>,
     spare_decoder: bool,
+    needs_magic: bool,
 }
 
 impl<'a> Worker<'a> {
@@ -125,6 +126,7 @@ impl<'a> Worker<'a> {
             extract_dir: config.extract_dir(),
             installed_db: None,
             spare_decoder: false,
+            needs_magic: true,
         }
     }
 
@@ -232,6 +234,7 @@ impl<'a> Worker<'a> {
                         &self.extract_dir,
                         self.suppress_stderr(),
                         self.spare_decoder,
+                        self.needs_magic,
                     ) {
                         Ok(pkg) => {
                             let name = pkg.name.clone();
@@ -409,6 +412,7 @@ pub fn run_tasks(
 
 pub(crate) enum Startup {
     All,
+    /// Registry-built checks only; their file magic requirements are honored.
     WhilePending,
 }
 
@@ -445,9 +449,18 @@ fn run_clamped(
     // Reserve decoder slots only from jobs that cannot run another package.
     let spare = jobs.saturating_sub(tasks.len());
     let jobs = jobs.min(tasks.len().max(1));
+    let configured = matches!(startup, Startup::WhilePending);
+    let new_worker = |checks, index| {
+        let mut worker = Worker::new(config, checks, color);
+        worker.spare_decoder = index < spare;
+        // Public factories always receive fully classified files.
+        if configured {
+            worker.needs_magic = worker.checks.iter().any(|check| check.needs_file_magic());
+        }
+        worker
+    };
     if jobs == 1 {
-        let mut worker = Worker::new(config, make_checks(), color);
-        worker.spare_decoder = spare > 0;
+        let mut worker = new_worker(make_checks(), 0);
         return tasks
             .into_iter()
             .enumerate()
@@ -464,9 +477,7 @@ fn run_clamped(
         for index in 0..jobs {
             // Public factories can have side effects. For configured checks,
             // peek without reserving work that a ready worker could take.
-            if matches!(startup, Startup::WhilePending)
-                && tasks.lock().unwrap_or_else(|e| e.into_inner()).len() == 0
-            {
+            if configured && tasks.lock().unwrap_or_else(|e| e.into_inner()).len() == 0 {
                 break;
             }
             let result_tx = result_tx.clone();
@@ -474,8 +485,7 @@ fn run_clamped(
             // check packages while later check sets are still being built.
             let checks = make_checks();
             s.spawn(move || {
-                let mut worker = Worker::new(config, checks, color);
-                worker.spare_decoder = index < spare;
+                let mut worker = new_worker(checks, index);
                 // The lock is released before `check_package` runs: a
                 // `while let` scrutinee temporary lives until the end of
                 // the loop body, which would serialize the pool.
@@ -571,6 +581,47 @@ mod tests {
                 expected,
                 "suppress_config={suppress_config} info={info}"
             );
+        }
+    }
+
+    #[test]
+    fn magic_is_optional_only_for_known_configured_checks() {
+        let inputs =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity/pkg/inputs");
+        let config = Config::default();
+        for (startup, names, expected) in [
+            (Startup::All, vec!["TagsCheck"], true),
+            (Startup::WhilePending, vec!["TagsCheck", "FilesCheck"], true),
+            (Startup::WhilePending, vec!["TagsCheck"], false),
+            (
+                Startup::WhilePending,
+                vec!["TagsCheck", "SignatureCheck", "FilelistCheck"],
+                false,
+            ),
+        ] {
+            let results = run_tasks_with_startup(
+                vec![
+                    Task::File(inputs.join("cmakeprobe-1.0-1.src.rpm")),
+                    Task::File(inputs.join("fcprobe-1-1.noarch.rpm")),
+                ],
+                2,
+                &config,
+                &|| {
+                    names
+                        .iter()
+                        .map(|name| crate::check::build(name, &config).unwrap())
+                        .collect()
+                },
+                Color::for_tty(false),
+                startup,
+            );
+            assert_eq!(results.len(), 2);
+            for result in results {
+                assert!(result.fatal.is_none(), "{:?}", result.fatal);
+                let phases = result.durations.as_slice();
+                assert!(phases.iter().any(|(name, _)| name == "ExtractRpm"));
+                assert_eq!(phases.iter().any(|(name, _)| name == "libmagic"), expected);
+            }
         }
     }
 
