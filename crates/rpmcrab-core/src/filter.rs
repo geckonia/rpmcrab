@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::{Arc, Mutex, Weak};
 
 use fancy_regex::Regex;
 
@@ -30,7 +31,7 @@ pub struct Filter {
     severity_overrides: HashMap<String, Level>,
     filter_titles: HashSet<String>,
     blocked_filters: HashSet<String>,
-    filters: Vec<CompiledFilter>,
+    filters: Arc<Vec<CompiledFilter>>,
     used_filters: HashSet<String>,
     /// `[SeverityOverrides]` names that matched at least one emitted finding.
     used_overrides: HashSet<String>,
@@ -175,6 +176,26 @@ enum CompiledKind {
 }
 
 impl CompiledFilter {
+    fn for_patterns(patterns: &[String]) -> Result<Arc<Vec<Self>>, FilterError> {
+        // The main filter keeps the worker patterns alive for this run.
+        // Compare by value: callers can edit Config::filters in place.
+        static LAST: Mutex<Weak<Vec<CompiledFilter>>> = Mutex::new(Weak::new());
+        let cached = LAST.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(filters) = cached
+            && filters.iter().map(|f| &f.source).eq(patterns)
+        {
+            return Ok(filters);
+        }
+
+        let mut filters = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            filters.push(Self::new(pattern)?);
+        }
+        let filters = Arc::new(filters);
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&filters);
+        Ok(filters)
+    }
+
     fn new(source: &str) -> Result<Self, FilterError> {
         if let Some(class) = source.strip_prefix("class:") {
             let known =
@@ -222,10 +243,7 @@ impl Filter {
     /// Python `int()` would reject is a configuration error at load rather
     /// than a crash when the scored finding is emitted.
     pub fn new(config: &Config, color: Color) -> Result<Self, FilterError> {
-        let mut filters = Vec::with_capacity(config.filters.len());
-        for f in &config.filters {
-            filters.push(CompiledFilter::new(f)?);
-        }
+        let filters = CompiledFilter::for_patterns(&config.filters)?;
         let mut scoring = HashMap::with_capacity(config.scoring.len());
         for (check, raw) in &config.scoring {
             scoring.insert(check.clone(), coerce_scoring(check, raw)?);
@@ -344,7 +362,7 @@ impl Filter {
             let alias_string = finding
                 .filter_alias
                 .map(|alias| finding.match_string_as(alias));
-            for pat in &self.filters {
+            for pat in self.filters.iter() {
                 if pat.matches(&finding, &match_string, alias_string.as_deref()) {
                     self.used_filters.insert(pat.source.clone());
                     self.filtered_out += 1;
@@ -626,6 +644,28 @@ mod tests {
         assert_eq!(f.printed(Level::Warning), 0);
         assert_eq!(f.filtered_out, 1);
         assert!(f.results().is_empty());
+    }
+
+    #[test]
+    fn live_filters_keep_their_patterns_and_usage_independent() {
+        let mut c = cfg();
+        c.filters = vec!["no-soname".to_string()];
+        let color = Color::for_tty(false);
+        let mut first = Filter::new(&c, color).unwrap();
+        let second = Filter::new(&c, color).unwrap();
+        c.filters[0] = "other-tag".to_string();
+        let mut changed = Filter::new(&c, color).unwrap();
+        c.filters[0] = "(".to_string();
+        assert!(matches!(
+            Filter::new(&c, color),
+            Err(FilterError::Pattern(_))
+        ));
+
+        first.add_info(finding("no-soname", Level::Warning));
+        changed.add_info(finding("no-soname", Level::Warning));
+        assert_eq!(first.filtered_out, 1);
+        assert_eq!(changed.printed(Level::Warning), 1);
+        assert!(second.used_filters.is_empty());
     }
 
     #[test]
