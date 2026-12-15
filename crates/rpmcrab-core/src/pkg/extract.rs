@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
@@ -187,6 +187,24 @@ fn skip_pad<R: Read>(r: &mut R, len: u64) -> Result<(), ExtractError> {
             .map_err(|e| entry_error(format!("truncated cpio padding: {e}")))?;
     }
     Ok(())
+}
+
+/// Write directly from the shared payload buffer. `io::copy` on `Take`
+/// would copy through a second, smaller buffer.
+fn copy_entry(r: &mut impl BufRead, size: u64, f: &mut File) -> std::io::Result<()> {
+    let mut entry = r.take(size);
+    loop {
+        let bytes = match entry.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if bytes.is_empty() {
+            return f.flush();
+        }
+        f.write_all(bytes)?;
+        let len = bytes.len();
+        entry.consume(len);
+    }
 }
 
 /// Discard `size` bytes of entry data plus its padding.
@@ -446,7 +464,7 @@ impl<'a> Extractor<'a> {
         });
     }
 
-    fn materialize<R: Read>(&mut self, r: &mut R, e: &CpioEntry) -> Result<(), ExtractError> {
+    fn materialize<R: BufRead>(&mut self, r: &mut R, e: &CpioEntry) -> Result<(), ExtractError> {
         let rel = sanitize(&e.name)?;
         if rel.as_os_str().is_empty() {
             // A bare "./" entry names the target dir itself.
@@ -504,9 +522,7 @@ impl<'a> Extractor<'a> {
                 } else {
                     remove_non_regular_occupant(&path)?;
                     let mut f = File::create(&path).map_err(|e| io_error(&path, e))?;
-                    std::io::copy(&mut r.by_ref().take(e.size), &mut f)
-                        .map_err(|e| io_error(&path, e))?;
-                    f.flush().map_err(|e| io_error(&path, e))?;
+                    copy_entry(r, e.size, &mut f).map_err(|e| io_error(&path, e))?;
                     skip_pad(r, e.size)?;
                 }
                 self.record(path, e.mode & 0o7777, Some(e.mtime), false);
@@ -588,7 +604,7 @@ impl<'a> Extractor<'a> {
         Ok(())
     }
 
-    fn materialize_hardlink<R: Read>(
+    fn materialize_hardlink<R: BufRead>(
         &mut self,
         r: &mut R,
         e: &CpioEntry,
@@ -607,8 +623,7 @@ impl<'a> Extractor<'a> {
             }
             remove_non_regular_occupant(path)?;
             let mut f = File::create(path).map_err(|e| io_error(path, e))?;
-            std::io::copy(&mut r.by_ref().take(e.size), &mut f).map_err(|e| io_error(path, e))?;
-            f.flush().map_err(|e| io_error(path, e))?;
+            copy_entry(r, e.size, &mut f).map_err(|e| io_error(path, e))?;
             skip_pad(r, e.size)?;
             // Re-link earlier placeholders (size-0 entries) to the data carrier.
             for other in group.paths.drain(..) {
@@ -829,7 +844,8 @@ pub fn extract(rpm: &Path, dir: &Path, _suppress_stderr: bool) -> Result<(), Ext
         None => Vec::new(),
     };
     // The entry magic was consumed; chain it back for read_entry.
-    let mut payload = std::io::Cursor::new(entry_magic).chain(payload);
+    let mut payload =
+        BufReader::with_capacity(128 * 1024, std::io::Cursor::new(entry_magic).chain(payload));
 
     let mut extractor = Extractor {
         dir,
@@ -1944,6 +1960,28 @@ mod tests {
         let dpad = (4 - data.len() % 4) % 4;
         out.extend(std::iter::repeat_n(0, dpad));
         out
+    }
+
+    #[test]
+    fn buffered_payload_preserves_entry_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ex = extractor_for(dir.path());
+        let data: Vec<_> = (0..=255u8).cycle().take(513).collect();
+        let mut archive = newc_bytes(b"first", S_IFREG, 1, 1, &data);
+        archive.extend(newc_bytes(b"alias", S_IFREG, 2, 2, b""));
+        archive.extend(newc_bytes(b"carrier", S_IFREG, 2, 2, &data));
+        archive.extend(newc_bytes(b"last", S_IFREG, 1, 3, b"end"));
+        archive.extend(newc_bytes(b"TRAILER!!!", 0, 1, 0, b""));
+
+        let mut payload = BufReader::with_capacity(257, archive.as_slice());
+        while let Some(entry) = read_entry(&mut payload, &[]).unwrap() {
+            ex.materialize(&mut payload, &entry).unwrap();
+        }
+        ex.check_hardlinks().unwrap();
+        for name in ["first", "alias", "carrier"] {
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), data);
+        }
+        assert_eq!(fs::read(dir.path().join("last")).unwrap(), b"end");
     }
 
     /// Regression (issue #700): an entry beneath a non-directory
