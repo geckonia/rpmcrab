@@ -951,11 +951,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn file_magic_batch_matches_single_probes() {
+        #[cfg(not(target_os = "macos"))]
         use std::os::unix::ffi::OsStrExt;
         let dir = tempfile::tempdir().unwrap();
         let text = dir.path().join("-first:\nsecond");
         let missing = dir.path().join("not here\n");
+        // macOS rejects non-UTF-8 file names with EILSEQ, so the
+        // non-UTF-8 entry keeps its byte name only off macOS; on
+        // macOS a newline in the name stands in as the adversarial
+        // case (still stresses the NUL framing of the batch probe).
+        #[cfg(not(target_os = "macos"))]
         let binary = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        #[cfg(target_os = "macos")]
+        let binary = dir.path().join("bad\nbinary");
         std::fs::write(&text, "hello\n").unwrap();
         std::fs::write(&binary, [0, 255, 0, 1]).unwrap();
         let paths = [text.as_path(), &missing, &binary, &text];
