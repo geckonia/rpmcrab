@@ -65,28 +65,14 @@ impl Pattern {
 /// the rule's `Bad` patterns. Other checks consult this so a path the
 /// rule blesses is blessed consistently across checks.
 pub(crate) fn sysconfig_good_matches(path: &str) -> bool {
-    static GOOD: OnceLock<Vec<Pattern>> = OnceLock::new();
+    static GOOD: OnceLock<&[Pattern]> = OnceLock::new();
     GOOD.get_or_init(|| {
-        let table: toml::Table = toml::from_str(FILELIST_TOML).expect("bundled FilelistCheck.toml");
-        let checks = table
-            .get("Check")
-            .and_then(|v| v.as_array())
-            .expect("bundled FilelistCheck.toml [[Check]] list");
-        let rule = checks
+        &BundledPolicy::get()
+            .rules
             .iter()
-            .find(|c| {
-                c.get("Message").and_then(|v| v.as_str()) == Some("filelist-forbidden-sysconfig")
-            })
-            .expect("bundled filelist-forbidden-sysconfig rule");
-        rule.get("Good")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(Pattern::compile)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .find(|rule| rule.message == "filelist-forbidden-sysconfig")
+            .expect("bundled filelist-forbidden-sysconfig rule")
+            .good
     })
     .iter()
     .any(|g| g.matches(path))
@@ -100,10 +86,14 @@ struct FilelistRule {
     ignore_file_if: Option<fn(&Pkg, &str) -> bool>,
 }
 
-pub struct FilelistCheck {
+struct BundledPolicy {
     good_prefixes: Vec<String>,
     restricted_dirs: Vec<String>,
     rules: Vec<FilelistRule>,
+}
+
+pub struct FilelistCheck {
+    policy: &'static BundledPolicy,
     /// Upstream rpmlint#437: GNOME 1 / KDE 1 era MIME dirs superseded by
     /// shared-mime-info, as (prefix, prefix-with-trailing-slash) pairs.
     /// From `ObsoleteDirPrefixes` (config-driven): trailing slashes are
@@ -130,6 +120,20 @@ impl FilelistCheck {
             .filter(|p| !p.is_empty())
             .map(|p| (p.to_string(), format!("{p}/")))
             .collect();
+        Self {
+            policy: BundledPolicy::get(),
+            obsolete_dir_prefixes,
+        }
+    }
+}
+
+impl BundledPolicy {
+    fn get() -> &'static Self {
+        static POLICY: OnceLock<BundledPolicy> = OnceLock::new();
+        POLICY.get_or_init(Self::load)
+    }
+
+    fn load() -> Self {
         let table: toml::Table = toml::from_str(FILELIST_TOML).expect("bundled FilelistCheck.toml");
         let good_prefixes: Vec<String> = table
             .get("GoodPrefixes")
@@ -228,10 +232,11 @@ impl FilelistCheck {
             good_prefixes,
             restricted_dirs,
             rules,
-            obsolete_dir_prefixes,
         }
     }
+}
 
+impl FilelistCheck {
     /// The obsolete MIME-format dirs (upstream rpmlint#437) this package
     /// installs into, one finding per directory: the finding is about the
     /// directory being obsolete, so per-file reports would only add noise.
@@ -267,6 +272,7 @@ impl FilelistCheck {
             && crate::pkg::pkgfile::is_reg(target.mode)
             && !target.name.starts_with("/etc/bash_completion.d/")
             && self
+                .policy
                 .good_prefixes
                 .iter()
                 .any(|prefix| target.name.starts_with(prefix.as_str()))
@@ -279,7 +285,8 @@ impl FilelistCheck {
     /// `-source`, the `/usr/src` tree - the canonical location of the
     /// sources such a package ships.
     fn fhs_good_prefix(&self, pkg: &Pkg, path: &str) -> bool {
-        self.good_prefixes
+        self.policy
+            .good_prefixes
             .iter()
             .any(|p| path.starts_with(p.as_str()))
             || cross_sysroot_matches(path)
@@ -335,7 +342,7 @@ impl FilelistCheck {
                 let mut pfx: Option<&str> = None;
                 while !base.is_empty()
                     && !self.fhs_good_prefix(pkg, base)
-                    && !self.restricted_dirs.iter().any(|d| d == base)
+                    && !self.policy.restricted_dirs.iter().any(|d| d == base)
                 {
                     pfx = Some(base);
                     base = base.rsplit_once('/').map(|(b, _)| b).unwrap_or("");
@@ -375,8 +382,9 @@ impl FilelistCheck {
     fn fhs_sanctioned_path(&self, path: &str) -> bool {
         let key = path.trim_end_matches('/');
         let key = if key.is_empty() { "/" } else { key };
-        self.restricted_dirs.iter().any(|d| d == key)
+        self.policy.restricted_dirs.iter().any(|d| d == key)
             || self
+                .policy
                 .good_prefixes
                 .iter()
                 .any(|p| p.trim_end_matches('/') == key)
@@ -428,7 +436,7 @@ impl Check for FilelistCheck {
             return;
         }
 
-        for rule in &self.rules {
+        for rule in &self.policy.rules {
             if let Some(ignore) = rule.ignore_pkg_if
                 && ignore(pkg)
             {
@@ -444,20 +452,17 @@ impl Check for FilelistCheck {
                     continue;
                 }
                 for b in &rule.bad {
-                    if let Some(ignore_file) = rule.ignore_file_if
-                        && ignore_file(pkg, f)
-                    {
+                    // `notsymlink` scans for the first entry with this name.
+                    if !b.matches(f) || rule.ignore_file_if.is_some_and(|ignore| ignore(pkg, f)) {
                         continue;
                     }
                     // The reference emits once per matching pattern; no break.
-                    if b.matches(f) {
-                        if rule.message == "filelist-forbidden-bashcomp-userdirs"
-                            && self.bashcomp_compat_symlink(pkg, pkgfile)
-                        {
-                            add_info(out, Level::Warning, pkg, &rule.message, &[f]);
-                        } else {
-                            add_info(out, Level::Error, pkg, &rule.message, &[f]);
-                        }
+                    if rule.message == "filelist-forbidden-bashcomp-userdirs"
+                        && self.bashcomp_compat_symlink(pkg, pkgfile)
+                    {
+                        add_info(out, Level::Warning, pkg, &rule.message, &[f]);
+                    } else {
+                        add_info(out, Level::Error, pkg, &rule.message, &[f]);
                     }
                 }
             }
@@ -520,6 +525,18 @@ mod tests {
             .filter(|(n, _)| n == name)
             .map(|(_, l)| l.clone())
             .collect()
+    }
+
+    #[test]
+    fn devel_symlink_rule_uses_first_mode_for_duplicate_names() {
+        let mut pkg = pkg_with_files(&["/lib/libx.so", "/lib/libx.so", "/lib/security/pam.so"]);
+        pkg.files[1].mode = 0o120777;
+        pkg.files[2].mode = 0o120777;
+        let config = Config::default();
+        let tag = "filelist-forbidden-devel-in-lib";
+        assert!(lines_for(&run(&config, &pkg), tag).is_empty());
+        pkg.files.swap(0, 1);
+        assert_eq!(lines_for(&run(&config, &pkg), tag).len(), 2);
     }
 
     // Upstream rpmlint#437: obsolete GNOME 1 / KDE 1 MIME dirs.
