@@ -2867,6 +2867,39 @@ impl LddInfo {
     }
 }
 
+/// Closure resolution needs exact names. Direct dependency checks also
+/// accept the bases of versioned names, shared across all consumers.
+#[derive(Default)]
+struct ProviderSymbols {
+    exact: HashSet<String>,
+    versioned_bases: HashSet<String>,
+}
+
+impl ProviderSymbols {
+    fn defines_base(&self, base: &str) -> bool {
+        self.exact.contains(base) || self.versioned_bases.contains(base)
+    }
+}
+
+impl Extend<String> for ProviderSymbols {
+    fn extend<T: IntoIterator<Item = String>>(&mut self, names: T) {
+        self.exact.extend(names.into_iter().inspect(|name| {
+            let base = symbol_base(name);
+            if base.len() != name.len() {
+                self.versioned_bases.insert(base.to_owned());
+            }
+        }));
+    }
+}
+
+impl FromIterator<String> for ProviderSymbols {
+    fn from_iter<T: IntoIterator<Item = String>>(names: T) -> Self {
+        let mut symbols = Self::default();
+        symbols.extend(names);
+        symbols
+    }
+}
+
 /// A library acting as a symbol provider for DT_NEEDED closure
 /// resolution: the dynamic symbols it defines and its own DT_NEEDED
 /// entries. Providers come from the checked package first and from
@@ -2878,7 +2911,7 @@ struct SymbolProvider {
     /// this path's prefix; merged duplicates keep the first file's
     /// path, like its search paths.
     path: PathBuf,
-    defined: HashSet<String>,
+    defined: ProviderSymbols,
     needs: Vec<String>,
     /// The directory the providing object is installed in: the
     /// base for `$ORIGIN` expansion in its search-path entries.
@@ -3302,7 +3335,7 @@ fn package_providers(
         for key in keys {
             let entry = providers.entry(key).or_insert_with(|| SymbolProvider {
                 path: PathBuf::from(&pkgfile.name),
-                defined: HashSet::new(),
+                defined: ProviderSymbols::default(),
                 needs: Vec::new(),
                 origin: installed_dir(&pkgfile.name),
                 rpath: ldd.rpath.clone(),
@@ -3592,14 +3625,10 @@ fn dep_is_unused<'a>(
     undefined_symbols: &'a [String],
     weak_undefined_symbols: &'a [String],
     copy_symbols: &'a [String],
-    provider_defined: &HashSet<String>,
+    provider_defined: &ProviderSymbols,
     consumer_defined: &HashSet<&str>,
     satisfied: &mut HashSet<&'a str>,
 ) -> bool {
-    let defined: HashSet<&str> = provider_defined
-        .iter()
-        .map(|sym| symbol_base(sym))
-        .collect();
     let mut used = false;
     for sym in undefined_symbols
         .iter()
@@ -3609,7 +3638,7 @@ fn dep_is_unused<'a>(
         if consumer_defined.contains(base) || satisfied.contains(base) {
             continue;
         }
-        if defined.contains(base) {
+        if provider_defined.defines_base(base) {
             satisfied.insert(base);
             used = true;
         }
@@ -3626,7 +3655,7 @@ fn dep_is_unused<'a>(
         if satisfied.contains(base) {
             continue;
         }
-        if defined.contains(base) {
+        if provider_defined.defines_base(base) {
             satisfied.insert(base);
             used = true;
         }
@@ -3719,7 +3748,7 @@ fn provided_by_closure(
                     })
                     .or_else(|| system.provider(&soname, is_64));
                 if let Some(provider) = provider {
-                    provided.extend(provider.defined.iter().cloned());
+                    provided.extend(provider.defined.exact.iter().cloned());
                     let child_ctx = SearchContext::for_object(
                         &provider.rpath,
                         &provider.runpath,
@@ -14691,13 +14720,69 @@ description = "explicit priority string bypasses the system crypto policy"
     }
 
     #[test]
+    fn merged_provider_credits_symbol_bases_but_resolves_exact_names() {
+        let files = [
+            syn_file("/usr/bin/tool", "ELF 64-bit executable"),
+            syn_file("/lib64/libfoo.so", "ELF 64-bit shared object"),
+            syn_file("/usr/lib64/libfoo.so", "ELF 64-bit shared object"),
+        ];
+        let mut consumer = syn_ldd();
+        consumer.dependencies.push("libfoo.so".into());
+        consumer.undefined_symbols = vec!["foo".into(), "foo@OLD".into()];
+        let mut first = syn_ldd();
+        first.defined_symbols.push("other@V".into());
+        let mut second = syn_ldd();
+        second.defined_symbols.push("foo@@NEW".into());
+        let mut analyses = [consumer, first, second].map(|ldd| {
+            Some(ElfAnalysis {
+                info: syn_info(),
+                ldd: Some(ldd),
+            })
+        });
+        let owner = ("test".into(), "x86_64".into(), "test.rpm".into());
+        resolve_undefined_symbols(&mut analyses, &files, &SystemLibraries::empty(), &owner);
+        let consumer = analyses[0].as_ref().unwrap().ldd.as_ref().unwrap();
+        assert!(consumer.unused_dependencies.is_empty());
+        assert_eq!(consumer.undefined_symbols, ["foo", "foo@OLD"]);
+    }
+
+    #[test]
+    fn versioned_weak_and_copy_references_credit_only_the_first_provider() {
+        let weak = ["weak@OLD".to_string()];
+        let copy = ["copy@@NEW".to_string()];
+        let own = HashSet::from(["copy"]);
+        let mut satisfied = HashSet::new();
+        let first = ["weak@@NEW".into(), "copy@OLD".into()]
+            .into_iter()
+            .collect();
+        let second = ["weak".into(), "copy".into()].into_iter().collect();
+        assert!(!dep_is_unused(
+            &[],
+            &weak,
+            &copy,
+            &first,
+            &own,
+            &mut satisfied
+        ));
+        assert_eq!(satisfied, HashSet::from(["weak", "copy"]));
+        assert!(dep_is_unused(
+            &[],
+            &weak,
+            &copy,
+            &second,
+            &own,
+            &mut satisfied
+        ));
+    }
+
+    #[test]
     fn dep_is_unused_loader_order_and_self_definition() {
         // DT_NEEDED order: the first provider defining a symbol
         // satisfies it; a later duplicate earns no credit from it.
         let undef: Vec<String> = vec!["shared_sym".to_string()];
         let empty: Vec<String> = Vec::new();
-        let first: HashSet<String> = ["shared_sym".to_string()].into_iter().collect();
-        let second: HashSet<String> = ["shared_sym".to_string()].into_iter().collect();
+        let first: ProviderSymbols = ["shared_sym".to_string()].into_iter().collect();
+        let second: ProviderSymbols = ["shared_sym".to_string()].into_iter().collect();
         let no_self: HashSet<&str> = HashSet::new();
         let mut satisfied: HashSet<&str> = HashSet::new();
         assert!(!dep_is_unused(
@@ -14719,7 +14804,7 @@ description = "explicit priority string bypasses the system crypto policy"
         // Self-definition: a symbol the consumer itself defines
         // never credits a provider that defines it.
         let own_undef: Vec<String> = vec!["own_sym".to_string()];
-        let provider: HashSet<String> = ["own_sym".to_string()].into_iter().collect();
+        let provider: ProviderSymbols = ["own_sym".to_string()].into_iter().collect();
         let self_defined: HashSet<&str> = ["own_sym"].into_iter().collect();
         let mut satisfied: HashSet<&str> = HashSet::new();
         assert!(dep_is_unused(
@@ -14732,8 +14817,8 @@ description = "explicit priority string bypasses the system crypto policy"
         ));
         // COPY credit follows the same order.
         let copied: Vec<String> = vec!["copied_sym".to_string()];
-        let first_copy: HashSet<String> = ["copied_sym".to_string()].into_iter().collect();
-        let second_copy: HashSet<String> = ["copied_sym".to_string()].into_iter().collect();
+        let first_copy: ProviderSymbols = ["copied_sym".to_string()].into_iter().collect();
+        let second_copy: ProviderSymbols = ["copied_sym".to_string()].into_iter().collect();
         let mut satisfied: HashSet<&str> = HashSet::new();
         assert!(!dep_is_unused(
             &empty,
@@ -14785,7 +14870,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn dep_is_unused_set_difference_with_copy_credit() {
-        let defined: HashSet<String> = ["bar_sym".to_string()].into_iter().collect();
+        let defined: ProviderSymbols = ["bar_sym".to_string()].into_iter().collect();
         // Used: an undefined symbol names a defined one.
         assert!(!dep_is_unused(
             &["bar_sym".to_string()],
@@ -14841,7 +14926,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &["bar_sym".to_string()],
             &[],
             &[],
-            &HashSet::new(),
+            &ProviderSymbols::default(),
             &HashSet::new(),
             &mut HashSet::new()
         ));
@@ -15185,7 +15270,7 @@ description = "explicit priority string bypasses the system crypto policy"
             "libfoo.so.1".to_string(),
             SymbolProvider {
                 path: PathBuf::from("/opt/lib/libfoo.so.1"),
-                defined: HashSet::new(),
+                defined: ProviderSymbols::default(),
                 needs: Vec::new(),
                 origin: PathBuf::from("/opt/lib"),
                 rpath: Vec::new(),
@@ -24060,7 +24145,7 @@ description = "explicit priority string bypasses the system crypto policy"
             "libfoo.so.1".to_string(),
             SymbolProvider {
                 path: PathBuf::from("/opt/lib/libfoo.so.1"),
-                defined: HashSet::new(),
+                defined: ProviderSymbols::default(),
                 needs: Vec::new(),
                 origin: PathBuf::from("/opt/lib"),
                 rpath: Vec::new(),
@@ -24073,7 +24158,7 @@ description = "explicit priority string bypasses the system crypto policy"
             "libc.so.6".to_string(),
             SymbolProvider {
                 path: PathBuf::from("/usr/lib64/libc.so.6"),
-                defined: HashSet::new(),
+                defined: ProviderSymbols::default(),
                 needs: Vec::new(),
                 origin: PathBuf::from("/usr/lib64"),
                 rpath: Vec::new(),
