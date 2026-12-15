@@ -898,16 +898,12 @@ fn payload_offset(stream: &mut BufReader<File>) -> Result<u64, ExtractError> {
 /// libmagic's description of `path` — rpmlint's `get_magic` via python-magic's
 /// `from_file`. `file -b` produces the identical string; `''` on failure, as
 /// the reference returns on `ValueError`/`FileNotFoundError`.
-///
-/// This shells out per consulted file rather than calling libmagic in-process
-/// (the reference uses python-magic). Only files with an empty `FILECLASS` reach
-/// it, and `file` is already a dependency (§7.4); a native binding can replace
-/// this later without changing the call site.
 pub fn file_magic(path: &Path) -> String {
     // `LC_ALL=C` so the `cannot open` message below is stable regardless of the
     // ambient locale (libmagic output itself is locale-independent).
     let stdout = match std::process::Command::new("file")
         .arg("-b")
+        .arg("--")
         .arg(path)
         .env("LC_ALL", "C")
         .output()
@@ -915,7 +911,30 @@ pub fn file_magic(path: &Path) -> String {
         Ok(o) if o.status.success() => o.stdout,
         _ => return String::new(),
     };
-    let text = String::from_utf8_lossy(&stdout);
+    magic_description(&stdout)
+}
+
+/// Keep one description per argument, even on older `file` without double `-0`.
+pub(super) fn file_magic_batch(paths: &[&Path]) -> Vec<String> {
+    if paths.len() > 1
+        && let Ok(output) = std::process::Command::new("file")
+            .args(["-b", "-00", "--"])
+            .args(paths)
+            .env("LC_ALL", "C")
+            .output()
+        && output.status.success()
+        && let Some(bytes) = output.stdout.strip_suffix(&[0])
+    {
+        let records = bytes.split(|&b| b == 0);
+        if records.clone().count() == paths.len() {
+            return records.map(magic_description).collect();
+        }
+    }
+    paths.iter().map(|path| file_magic(path)).collect()
+}
+
+fn magic_description(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
     let text = text.trim_end_matches('\n');
     // `file` exits 0 and prints `cannot open \`...' (...)` to stdout for a
     // missing or unreadable path; rpmlint's `get_magic` returns '' there.
@@ -928,6 +947,23 @@ pub fn file_magic(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_magic_batch_matches_single_probes() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("-first:\nsecond");
+        let missing = dir.path().join("not here\n");
+        let binary = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        std::fs::write(&text, "hello\n").unwrap();
+        std::fs::write(&binary, [0, 255, 0, 1]).unwrap();
+        let paths = [text.as_path(), &missing, &binary, &text];
+        let expected = paths.map(file_magic);
+        assert_eq!(expected[1], "");
+        assert_ne!(expected[0], expected[2]);
+        assert_eq!(file_magic_batch(&paths), expected);
+    }
 
     #[test]
     fn file_magic_matches_libmagic() {

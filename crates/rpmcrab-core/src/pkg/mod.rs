@@ -1104,34 +1104,37 @@ fn compressed_magic_re() -> &'static fancy_regex::Regex {
 /// else the directory / symlink / empty branch, else libmagic on the extracted
 /// file (skipped for ghosts); then the compressed-marker filter. The libmagic
 /// time lands in `timers` under `libmagic` (`pkg.py:396-399`).
-fn calc_magic(
-    header_magic: &str,
-    mode: u32,
-    size: u64,
-    linkto: &str,
-    path: &Path,
-    is_ghost: bool,
-    timers: &mut Timers,
-) -> String {
-    let mut m = header_magic.to_string();
-    if m.is_empty() {
-        if pkgfile::is_dir(mode) {
-            m = "directory".to_string();
-        } else if pkgfile::is_symlink(mode) {
-            m = format!("symbolic link to `{linkto}'");
-        } else if size == 0 {
-            m = "empty".to_string();
+fn calc_magic(files: &mut [PkgFile], timers: &mut Timers) {
+    let mut pending = Vec::new();
+    for file in files.iter_mut() {
+        if !file.magic.is_empty() {
+            continue;
+        }
+        if pkgfile::is_dir(file.mode) {
+            file.magic = "directory".to_string();
+        } else if pkgfile::is_symlink(file.mode) {
+            file.magic = format!("symbolic link to `{}'", file.linkto);
+        } else if file.size == Some(0) {
+            file.magic = "empty".to_string();
+        } else if !file.is_ghost() {
+            pending.push(file);
         }
     }
-    if m.is_empty() && !is_ghost {
+    // Bound argv size; oversized batches fall back to individual probes.
+    for batch in pending.chunks_mut(128) {
+        let paths: Vec<_> = batch.iter().map(|f| Path::new(&f.path)).collect();
         let start = Instant::now();
-        m = extract::file_magic(path);
+        let descriptions = extract::file_magic_batch(&paths);
         timers.add(LIBMAGIC, start.elapsed().as_secs_f64());
+        for (file, magic) in batch.iter_mut().zip(descriptions) {
+            file.magic = magic;
+        }
     }
-    if m.is_empty() || compressed_magic_re().is_match(&m).unwrap_or(false) {
-        m.clear();
+    for file in files {
+        if !file.magic.is_empty() && compressed_magic_re().is_match(&file.magic).unwrap_or(false) {
+            file.magic.clear();
+        }
     }
-    m
 }
 
 /// rpmlint's `PkgFile.path`: `normpath(join(dir_name or '/', name.lstrip('/')))`.
@@ -1179,15 +1182,6 @@ fn gather_files(header: &PackageHeader, dir: &Path, timers: &mut Timers) -> Vec<
             normalize_path(linkto_raw)
         };
         let path = file_path(dir, &name);
-        let magic = calc_magic(
-            fileclass.get(i).map(String::as_str).unwrap_or(""),
-            mode,
-            size,
-            &linkto,
-            Path::new(&path),
-            flags.is_ghost(),
-            timers,
-        );
         out.push(PkgFile {
             path,
             name,
@@ -1211,7 +1205,7 @@ fn gather_files(header: &PackageHeader, dir: &Path, timers: &mut Timers) -> Vec<
             rdev: rdevs.get(i).map_or(0, |v| *v as u32),
             inode: inodes.get(i).map_or(0, |v| *v as u32),
             lang: langs.get(i).cloned().unwrap_or_default(),
-            magic,
+            magic: fileclass.get(i).cloned().unwrap_or_default(),
             // rpmlint sets `filecaps` only when the `FILECAPS` tag is present
             // (`if filecaps:`): an absent tag yields `None`, a present-but-empty
             // entry yields `''`.
@@ -1224,6 +1218,7 @@ fn gather_files(header: &PackageHeader, dir: &Path, timers: &mut Timers) -> Vec<
             provides: parse_dep_line(file_provides.get(i).map(String::as_str).unwrap_or("")),
         });
     }
+    calc_magic(&mut out, timers);
     out
 }
 
@@ -1382,39 +1377,34 @@ mod tests {
 
     #[test]
     fn calc_magic_branches_need_no_file() {
-        let none = Path::new("/nonexistent");
         let mut t = Timers::default();
+        let entry = |mode, size, magic: &str, linkto: &str, flags| PkgFile {
+            mode,
+            size: Some(size),
+            magic: magic.into(),
+            linkto: linkto.into(),
+            flags,
+            ..Default::default()
+        };
+        let mut files = [
+            entry(0o040755, 0, "", "", 0),
+            entry(0o120777, 10, "", "../x", 0),
+            entry(0o100644, 0, "", "", 0),
+            entry(0o100755, 9, "ELF 64-bit LSB", "", 0),
+            entry(0o100644, 9, "", "", pkgfile::RPMFILE_GHOST),
+            entry(0o100644, 9, "a (gzip compressed data, from Unix)", "", 0),
+        ];
+        calc_magic(&mut files, &mut t);
         assert_eq!(
-            calc_magic("", 0o040755, 0, "", none, false, &mut t),
-            "directory"
-        );
-        assert_eq!(
-            calc_magic("", 0o120777, 10, "../x", none, false, &mut t),
-            "symbolic link to `../x'"
-        );
-        assert_eq!(
-            calc_magic("", 0o100644, 0, "", none, false, &mut t),
-            "empty"
-        );
-        // A populated FILECLASS wins and needs no file.
-        assert_eq!(
-            calc_magic("ELF 64-bit LSB", 0o100755, 9, "", none, false, &mut t),
-            "ELF 64-bit LSB"
-        );
-        // A ghost never falls through to libmagic.
-        assert_eq!(calc_magic("", 0o100644, 9, "", none, true, &mut t), "");
-        // The compressed-payload marker is stripped.
-        assert_eq!(
-            calc_magic(
-                "a (gzip compressed data, from Unix)",
-                0o100644,
-                9,
+            files.map(|f| f.magic),
+            [
+                "directory",
+                "symbolic link to `../x'",
+                "empty",
+                "ELF 64-bit LSB",
                 "",
-                none,
-                false,
-                &mut t
-            ),
-            ""
+                ""
+            ]
         );
         // None of those touched the filesystem, so nothing is timed.
         assert_eq!(t.get(LIBMAGIC), 0.0);
@@ -1431,7 +1421,22 @@ mod tests {
         // The exact file(1) vocabulary is a libmagic-version detail, so
         // assert the documented property instead of the string (same idiom
         // as the file_magic test in extract.rs).
-        let magic = calc_magic("", 0o100644, 6, "", &p, false, &mut t);
+        let mut files = vec![
+            PkgFile {
+                path: p.to_string_lossy().into_owned(),
+                mode: 0o100644,
+                size: Some(6),
+                ..Default::default()
+            };
+            130
+        ];
+        files[127].path.push_str(".missing");
+        files[128].magic = "header".into();
+        calc_magic(&mut files, &mut t);
+        let magic = &files[0].magic;
+        assert_eq!(files[127].magic, "");
+        assert_eq!(files[128].magic, "header");
+        assert_eq!(&files[129].magic, magic);
         assert!(
             magic.to_lowercase().contains("text"),
             "expected libmagic to describe a text file as text, got {magic:?}"
