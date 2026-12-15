@@ -716,11 +716,7 @@ pub fn run() -> ExitCode {
 
     // `-j` coerces non-positive values to 1 (`rpmlint#1595`).
     let jobs = cli.jobs.max(1) as usize;
-    // Each worker builds its own check set from the same selection. The
-    // config is cloned once here so the factory does not borrow `lint`.
-    let worker_config = lint.config().clone();
-    let selected = cli.checks.clone();
-    let make_checks = move || rpmcrab_core::check::load(&worker_config, selected.as_deref());
+    let selected = cli.checks.as_deref();
 
     // `Lint.validate_files`: expand the arguments, then sort so the output is
     // stable regardless of the order they were given in. Dedupe after
@@ -776,11 +772,11 @@ pub fn run() -> ExitCode {
     // per batch so post checks see a consistent state (`rpmlint#1595`).
     // A fatal per-package error is reported and the run continues, failing
     // with exit code 3 only after everything is reported.
-    lint.check_batch(installed_tasks, jobs, &make_checks, installed_post_checks);
+    lint.check_configured_batch(installed_tasks, jobs, selected, installed_post_checks);
     for fatal in lint.take_fatals() {
         warn!(color, "{fatal}");
     }
-    lint.check_batch(file_tasks, jobs, &make_checks, true);
+    lint.check_configured_batch(file_tasks, jobs, selected, true);
     for fatal in lint.take_fatals() {
         warn!(color, "{fatal}");
     }

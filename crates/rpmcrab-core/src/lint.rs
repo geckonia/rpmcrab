@@ -144,6 +144,30 @@ impl Lint {
         self.finish_batch(results, run_after_checks);
     }
 
+    /// Like [`Self::check_batch`], but stop starting workers once all tasks are claimed.
+    /// Pass the same `selected` used to load the main checks so replay can
+    /// merge each worker's exported state into the corresponding check.
+    pub fn check_configured_batch(
+        &mut self,
+        tasks: Vec<worker::Task>,
+        jobs: usize,
+        selected: Option<&str>,
+        run_after_checks: bool,
+    ) {
+        if tasks.is_empty() {
+            return;
+        }
+        let results = worker::run_tasks_with_startup(
+            tasks,
+            jobs,
+            &self.config,
+            &|| crate::check::load(&self.config, selected),
+            self.color,
+            worker::Startup::WhilePending,
+        );
+        self.finish_batch(results, run_after_checks);
+    }
+
     /// `check_batch` with an explicit worker partition (`#1627`):
     /// each partition's tasks run on their own worker, in order, and
     /// the results replay through the same `replay` + `after_checks`

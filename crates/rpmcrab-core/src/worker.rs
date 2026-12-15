@@ -397,6 +397,22 @@ pub fn run_tasks(
     make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
     color: Color,
 ) -> Vec<TaskResult> {
+    run_tasks_with_startup(tasks, jobs, config, make_checks, color, Startup::All)
+}
+
+pub(crate) enum Startup {
+    All,
+    WhilePending,
+}
+
+pub(crate) fn run_tasks_with_startup(
+    tasks: Vec<Task>,
+    jobs: usize,
+    config: &Config,
+    make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
+    color: Color,
+    startup: Startup,
+) -> Vec<TaskResult> {
     // Never more workers than tasks, and never more than the machine's
     // parallelism: each worker builds a full check set up front, so excess
     // workers only burn memory and startup time, and check work is
@@ -405,6 +421,17 @@ pub fn run_tasks(
         .map(|n| n.get())
         .unwrap_or(usize::MAX);
     let jobs = jobs.max(1).min(tasks.len().max(1)).min(max_parallel);
+    run_clamped(tasks, jobs, config, make_checks, color, startup)
+}
+
+fn run_clamped(
+    tasks: Vec<Task>,
+    jobs: usize,
+    config: &Config,
+    make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
+    color: Color,
+    startup: Startup,
+) -> Vec<TaskResult> {
     // One `info` line per task as its work starts (upstream rpmlint#255).
     // `Copy`, so each worker thread gets its own.
     let progress = Progress::new(tasks.len());
@@ -424,6 +451,13 @@ pub fn run_tasks(
     std::thread::scope(|s| {
         let tasks = &tasks;
         for _ in 0..jobs {
+            // Public factories can have side effects. For configured checks,
+            // peek without reserving work that a ready worker could take.
+            if matches!(startup, Startup::WhilePending)
+                && tasks.lock().unwrap_or_else(|e| e.into_inner()).len() == 0
+            {
+                break;
+            }
             let result_tx = result_tx.clone();
             // Keep the non-Sync factory on the caller, but let ready workers
             // check packages while later check sets are still being built.
@@ -564,6 +598,53 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results[0].display.ends_with("a.spec"));
         assert!(results[1].display.ends_with("b.spec"));
+    }
+
+    #[test]
+    fn exhausted_queue_stops_configured_worker_startup() {
+        struct Drain(mpsc::Receiver<()>, mpsc::Sender<()>);
+        impl Check for Drain {
+            fn name(&self) -> &'static str {
+                "Drain"
+            }
+            fn check_spec(&mut self, _: &SpecPkg, _: &Config, _: &mut Filter) {
+                self.0.recv_timeout(Duration::from_secs(5)).unwrap();
+                self.1.send(()).unwrap();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = ["a.spec", "b.spec", "c.spec"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"Name: test\n").unwrap();
+            Task::File(path)
+        });
+        let (permit, wait) = mpsc::channel();
+        let wait = std::cell::Cell::new(Some(wait));
+        let (tx, rx) = mpsc::channel();
+        let calls = std::cell::Cell::new(0);
+        let results = run_clamped(
+            tasks.into(),
+            3,
+            &Config::default(),
+            &|| {
+                calls.set(calls.get() + 1);
+                if let Some(wait) = wait.take() {
+                    return vec![Box::new(Drain(wait, tx.clone()))];
+                }
+                // Only let the first worker drain the queue once the second starts.
+                for _ in 0..3 {
+                    permit.send(()).unwrap();
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                vec![]
+            },
+            Color::for_tty(false),
+            Startup::WhilePending,
+        );
+        assert_eq!(calls.get(), 2);
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|result| result.fatal.is_none()));
     }
 
     /// A check that sleeps, so wall-clock time proves overlap.
