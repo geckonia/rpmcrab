@@ -1730,9 +1730,13 @@ fn is_ocaml_symbol(name: &str) -> bool {
 fn has_go_buildinfo_magic(data: &[u8]) -> bool {
     const HEADER_LEN: usize = 32;
     let magic = GO_BUILDINFO_MAGIC.as_slice();
-    data.windows(magic.len())
-        .enumerate()
-        .any(|(i, w)| w == magic && data.len() - i >= HEADER_LEN && matches!(data[i + 14], 4 | 8))
+    let Some(start) = memchr::memmem::find(data, magic) else {
+        return false;
+    };
+    // Avoid restarting the search for every malformed header in dense input.
+    data[start..]
+        .windows(HEADER_LEN)
+        .any(|w| w.starts_with(magic) && matches!(w[14], 4 | 8))
 }
 
 /// The byte range a section header claims in the file image. The
@@ -2295,11 +2299,7 @@ fn detect_vendored_c_crates(elf: &goblin::elf::Elf, data: &[u8]) -> Vec<Vendored
         let Some(entry) = map.iter().find(|e| e.name == name) else {
             continue;
         };
-        let witness_present = readonly_ranges.iter().any(|range| {
-            range
-                .windows(entry.witness.len())
-                .any(|w| w == entry.witness.as_bytes())
-        });
+        let witness_present = has_c_witness(&readonly_ranges, &entry.witness);
         // The C version is only worth reading when the code is
         // actually here; a resolved-but-unlinked crate reports none.
         let c_version = if witness_present {
@@ -2478,17 +2478,16 @@ fn detect_bundled_c_witnesses(elf: &goblin::elf::Elf, data: &[u8]) -> Vec<Bundle
         .collect();
     bundled_c_witnesses()
         .iter()
-        .filter(|entry| {
-            readonly_ranges.iter().any(|range| {
-                range
-                    .windows(entry.witness.len())
-                    .any(|w| w == entry.witness.as_bytes())
-            })
-        })
+        .filter(|entry| has_c_witness(&readonly_ranges, &entry.witness))
         .map(|entry| BundledCWitness {
             name: entry.name.clone(),
         })
         .collect()
+}
+
+fn has_c_witness(ranges: &[&[u8]], witness: &str) -> bool {
+    let finder = memchr::memmem::Finder::new(witness.as_bytes());
+    ranges.iter().any(|range| finder.find(range).is_some())
 }
 
 /// The standalone dotted version string in the read-only data
@@ -28044,6 +28043,29 @@ description = "explicit priority string bypasses the system crypto policy"
         // libssh2 names no version source: the detail prescribes no
         // version for it.
         assert!(libssh2.c_version_source.is_none());
+    }
+
+    #[test]
+    fn go_magic_skips_invalid_headers_and_requires_all_32_bytes() {
+        let mut data = GO_BUILDINFO_MAGIC.repeat(4096);
+        let start = data.len();
+        data.extend_from_slice(GO_BUILDINFO_MAGIC.as_slice());
+        data.resize(start + 32, 0);
+        assert!(!has_go_buildinfo_magic(&data));
+        for width in [4, 8] {
+            data[start + 14] = width;
+            assert!(!has_go_buildinfo_magic(&data[..start + 31]));
+            assert!(has_go_buildinfo_magic(&data));
+        }
+    }
+
+    #[test]
+    fn c_witness_must_fit_in_one_section() {
+        let witness = "<jemalloc>: ";
+        let mut data = b"<jemalloc>:".repeat(4096);
+        assert!(!has_c_witness(&[&data, b" "], witness));
+        data.push(b' ');
+        assert!(has_c_witness(&[b"", &data], witness));
     }
 
     #[test]
