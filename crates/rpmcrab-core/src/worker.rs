@@ -623,6 +623,9 @@ mod tests {
         let wait = std::cell::Cell::new(Some(wait));
         let (tx, rx) = mpsc::channel();
         let calls = std::cell::Cell::new(0);
+        // The permit loop drains one task per round, so its count follows the
+        // task list instead of a literal.
+        let task_count = tasks.len();
         let results = run_clamped(
             tasks.into(),
             3,
@@ -633,7 +636,7 @@ mod tests {
                     return vec![Box::new(Drain(wait, tx.clone()))];
                 }
                 // Only let the first worker drain the queue once the second starts.
-                for _ in 0..3 {
+                for _ in 0..task_count {
                     permit.send(()).unwrap();
                     rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
@@ -643,7 +646,7 @@ mod tests {
             Startup::WhilePending,
         );
         assert_eq!(calls.get(), 2);
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), task_count);
         assert!(results.iter().all(|result| result.fatal.is_none()));
     }
 
