@@ -113,6 +113,7 @@ pub struct Worker<'a> {
     color: Color,
     extract_dir: PathBuf,
     installed_db: Option<librpm::db::Db>,
+    spare_decoder: bool,
 }
 
 impl<'a> Worker<'a> {
@@ -123,6 +124,7 @@ impl<'a> Worker<'a> {
             color,
             extract_dir: config.extract_dir(),
             installed_db: None,
+            spare_decoder: false,
         }
     }
 
@@ -225,7 +227,12 @@ impl<'a> Worker<'a> {
                         }
                     }
                 } else {
-                    match Pkg::open(&path, &self.extract_dir, self.suppress_stderr()) {
+                    match Pkg::open_with_decoder(
+                        &path,
+                        &self.extract_dir,
+                        self.suppress_stderr(),
+                        self.spare_decoder,
+                    ) {
                         Ok(pkg) => {
                             let name = pkg.name.clone();
                             let arch = (!pkg.arch.is_empty()).then(|| pkg.arch.clone());
@@ -420,7 +427,7 @@ pub(crate) fn run_tasks_with_startup(
     let max_parallel = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(usize::MAX);
-    let jobs = jobs.max(1).min(tasks.len().max(1)).min(max_parallel);
+    let jobs = jobs.max(1).min(max_parallel);
     run_clamped(tasks, jobs, config, make_checks, color, startup)
 }
 
@@ -435,8 +442,12 @@ fn run_clamped(
     // One `info` line per task as its work starts (upstream rpmlint#255).
     // `Copy`, so each worker thread gets its own.
     let progress = Progress::new(tasks.len());
+    // Reserve decoder slots only from jobs that cannot run another package.
+    let spare = jobs.saturating_sub(tasks.len());
+    let jobs = jobs.min(tasks.len().max(1));
     if jobs == 1 {
         let mut worker = Worker::new(config, make_checks(), color);
+        worker.spare_decoder = spare > 0;
         return tasks
             .into_iter()
             .enumerate()
@@ -450,7 +461,7 @@ fn run_clamped(
     let tasks = Mutex::new(tasks.into_iter().enumerate());
     std::thread::scope(|s| {
         let tasks = &tasks;
-        for _ in 0..jobs {
+        for index in 0..jobs {
             // Public factories can have side effects. For configured checks,
             // peek without reserving work that a ready worker could take.
             if matches!(startup, Startup::WhilePending)
@@ -464,6 +475,7 @@ fn run_clamped(
             let checks = make_checks();
             s.spawn(move || {
                 let mut worker = Worker::new(config, checks, color);
+                worker.spare_decoder = index < spare;
                 // The lock is released before `check_package` runs: a
                 // `while let` scrutinee temporary lives until the end of
                 // the loop body, which would serialize the pool.

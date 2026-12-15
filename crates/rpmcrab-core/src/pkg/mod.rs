@@ -536,8 +536,17 @@ impl Pkg {
     /// mode: pkg.py's `None if verbose else DEVNULL` is dead, overwritten
     /// unconditionally two lines later.)
     pub fn open(path: &Path, extract_dir: &Path, suppress_stderr: bool) -> Result<Self, PkgError> {
+        Self::open_with_decoder(path, extract_dir, suppress_stderr, false)
+    }
+
+    pub(crate) fn open_with_decoder(
+        path: &Path,
+        extract_dir: &Path,
+        _suppress_stderr: bool,
+        spare: bool,
+    ) -> Result<Self, PkgError> {
         init()?;
-        guarded(|| Self::read(path, extract_dir, suppress_stderr))
+        guarded(|| Self::read(path, extract_dir, spare))
     }
 
     /// Open a fixture RPM's header without extracting its payload.
@@ -574,7 +583,7 @@ impl Pkg {
     }
 
     /// The body of [`Pkg::open`], run under [`guarded`].
-    fn read(path: &Path, extract_dir: &Path, suppress_stderr: bool) -> Result<Self, PkgError> {
+    fn read(path: &Path, extract_dir: &Path, spare: bool) -> Result<Self, PkgError> {
         let header = read_header(path)?;
         // rpmlint stores the as-passed path verbatim (`self.filename = filename`)
         // — not the basename. `SignatureCheck` prints it, and it is resolved
@@ -603,7 +612,7 @@ impl Pkg {
         let tempdir = tempfile::Builder::new()
             .prefix(&format!("rpmlint.{base}."))
             .tempdir_in(extract_dir)?;
-        extract::extract(path, tempdir.path(), suppress_stderr)?;
+        extract::extract_inner(path, tempdir.path(), spare)?;
         let extract_secs = start.elapsed().as_secs_f64();
         let dir_name = tempdir.path().to_path_buf();
         let source = PkgSource::Extracted {
