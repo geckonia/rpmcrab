@@ -6896,9 +6896,9 @@ impl BinariesCheck {
                     // contain a listed name (e.g. /usr/bin/ssh-authorized-keys
                     // containing /usr/bin/ssh, or /usr/bin/susedialog containing
                     // /usr/bin/su) at error severity instead of the suggestion.
-                    // `\A`/`\z` rather than `^`/`$`: `$` also matches before a
-                    // trailing newline and `^` goes line-anchored under an embedded
-                    // `(?m)`, neither of which `fullmatch` permits.
+                    // `\A`/`\z` rather than `^`/`$`: `\A` and `\z` always anchor to
+                    // the whole path, regardless of multiline mode. An embedded `(?m)`
+                    // stays scoped to its group and never loosens the anchors.
                     self.pie_exec_patterns
                         .iter()
                         .filter_map(|r| Regex::new(&format!(r"\A(?:{r})\z")).ok())
