@@ -15,7 +15,6 @@ edition = "2024"
 rust-version = "1.89"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/plusky/rpmcrab"
-homepage = "https://github.com/plusky/rpmcrab"
 authors = ["Martin Pluskal <martin@pluskal.org>"]
 
 [workspace.lints.rust]
