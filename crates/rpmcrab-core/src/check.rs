@@ -112,6 +112,14 @@ pub trait Check: Send {
     /// The check's registry name (the Python module name, e.g. `FilesCheck`).
     fn name(&self) -> &'static str;
 
+    /// Whether this check needs libmagic fallback for missing file classes.
+    /// Opt out only if neither source nor binary checks rely on those probes.
+    /// Only configured checks on extracted RPMs may skip them; public factories
+    /// and installed or live-root packages always receive full file metadata.
+    fn needs_file_magic(&self) -> bool {
+        true
+    }
+
     /// The highest severity this check can emit. `--errors-only` drops every
     /// check whose maximum is below `Error`, so post-build runs skip
     /// warning-only checks entirely (upstream rpmlint#134). The default is

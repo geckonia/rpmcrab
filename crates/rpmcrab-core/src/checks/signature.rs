@@ -594,6 +594,11 @@ fn unknown_key_details(parsed: &[Option<SigPacket>]) -> Vec<String> {
 }
 
 impl Check for SignatureCheck {
+    /// Signature verification reads the RPM itself.
+    fn needs_file_magic(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str {
         "SignatureCheck"
     }

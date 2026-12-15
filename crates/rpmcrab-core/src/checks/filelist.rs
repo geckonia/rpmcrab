@@ -427,6 +427,11 @@ impl FilelistCheck {
 }
 
 impl Check for FilelistCheck {
+    /// Policy rules use paths, modes, flags and link targets.
+    fn needs_file_magic(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str {
         "FilelistCheck"
     }
