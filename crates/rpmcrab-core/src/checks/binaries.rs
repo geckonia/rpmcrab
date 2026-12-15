@@ -4701,7 +4701,8 @@ pub struct BinariesCheck {
     ar: Tool,
     system_lib_paths: Vec<String>,
     system_libraries: SystemLibraries,
-    pie_exec_regexes: Vec<Regex>,
+    pie_exec_patterns: Vec<String>,
+    pie_exec_regexes: OnceLock<Vec<Regex>>,
     setgid_call_regex: Regex,
     setuid_call_regex: Regex,
     setgroups_call_regex: Regex,
@@ -6504,19 +6505,6 @@ impl BinariesCheck {
                 })
                 .unwrap_or_default()
         };
-        // The reference matches each PieExecutables pattern with
-        // `regex.fullmatch(bin_name)`, so anchor the compiled patterns:
-        // an unanchored search would also charge paths that merely
-        // contain a listed name (e.g. /usr/bin/ssh-authorized-keys
-        // containing /usr/bin/ssh, or /usr/bin/susedialog containing
-        // /usr/bin/su) at error severity instead of the suggestion.
-        // `\A`/`\z` rather than `^`/`$`: `$` also matches before a
-        // trailing newline and `^` goes line-anchored under an embedded
-        // `(?m)`, neither of which `fullmatch` permits.
-        let pie_exec_regexes: Vec<Regex> = get_strings("PieExecutables")
-            .iter()
-            .filter_map(|r| Regex::new(&format!(r"\A(?:{r})\z")).ok())
-            .collect();
         let (strings, _) = Tool::probe(&source, "strings", &[]);
         let (ar, _) = Tool::probe(&source, "ar", &["--version"]);
         BinariesCheck {
@@ -6525,7 +6513,8 @@ impl BinariesCheck {
             ar,
             system_lib_paths: get_strings("SystemLibPaths"),
             system_libraries: SystemLibraries::system(),
-            pie_exec_regexes,
+            pie_exec_patterns: get_strings("PieExecutables"),
+            pie_exec_regexes: OnceLock::new(),
             // Anchored at the start, like mktemp below: the charged
             // symbol must BE the libc call, not merely contain it --
             // project wrappers such as lttng_ust_after_setuid are
@@ -6900,11 +6889,16 @@ impl BinariesCheck {
         if !self.is_shobj && !self.is_pie_exec {
             if self
                 .pie_exec_regexes
+                .get_or_init(|| {
+                    // Fullmatch must stay absolute even with (?m) or a trailing newline.
+                    self.pie_exec_patterns
+                        .iter()
+                        .filter_map(|r| Regex::new(&format!(r"\A(?:{r})\z")).ok())
+                        .collect()
+                })
                 .iter()
                 .any(|r| r.is_match(bin_name).unwrap_or(false))
             {
-                // the compiled patterns are anchored at construction,
-                // giving the reference's fullmatch semantics
                 add_info(
                     out,
                     Level::Error,
@@ -19290,6 +19284,45 @@ description = "explicit priority string bypasses the system crypto policy"
             !info.ghc_comment,
             "an embedded GHC word is not a version stamp"
         );
+    }
+
+    #[test]
+    fn pie_patterns_wait_for_a_non_pie_candidate() {
+        let config = config_with(r#"PieExecutables = ["[", "/usr/bin/(?!skip).*"]"#);
+        let mut check = BinariesCheck::with_tool_dir(&config, None);
+        let pkg = synthetic_pkg("testpkg", "x86_64", vec![]);
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        check.is_shobj = true;
+        check.check_non_pie(&pkg, "/usr/lib/libfoo.so", None, &mut out);
+        check.is_shobj = false;
+        check.is_pie_exec = true;
+        check.check_non_pie(&pkg, "/usr/bin/pie", None, &mut out);
+        assert!(check.pie_exec_regexes.get().is_none());
+
+        check.is_pie_exec = false;
+        check.check_non_pie(&pkg, "/usr/bin/skip", None, &mut out);
+        assert!(check.pie_exec_regexes.get().is_some());
+        check.check_non_pie(&pkg, "/usr/bin/tool", None, &mut out);
+        let results = out.results().to_vec();
+        let errors = lines_for(&results, "non-position-independent-executable");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("/usr/bin/tool"));
+    }
+
+    #[test]
+    fn pie_patterns_are_local_to_each_check() {
+        let mut config = config_with(r#"PieExecutables = ["/usr/bin/tool"]"#);
+        let listed = BinariesCheck::with_tool_dir(&config, None);
+        config.configuration.remove("PieExecutables");
+        let unlisted = BinariesCheck::with_tool_dir(&config, None);
+        let pkg = synthetic_pkg("testpkg", "x86_64", vec![]);
+        for (check, expected) in [(listed, 1), (unlisted, 0)] {
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            check.check_non_pie(&pkg, "/usr/bin/tool", None, &mut out);
+            let results = out.results().to_vec();
+            let errors = lines_for(&results, "non-position-independent-executable");
+            assert_eq!(errors.len(), expected);
+        }
     }
 
     #[test]

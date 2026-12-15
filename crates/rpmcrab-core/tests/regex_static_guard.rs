@@ -30,11 +30,6 @@ use std::path::PathBuf;
 /// (file, line_substring, reason) for legitimate non-static Regex::new calls.
 const ALLOWLIST: &[(&str, &str, &str)] = &[
     // Config-driven: patterns come from rpmlint configuration.
-    (
-        "binaries.rs",
-        "filter_map(|r| Regex::new(&format!(r\"\\A(?:{r})\\z\")).ok())",
-        "config",
-    ),
     ("files.rs", "Regex::new(path).ok()", "config"),
     ("files.rs", "Regex::new(&games_group)", "config"),
     ("files.rs", "skipdocs_re: Regex::new", "config"),
@@ -429,15 +424,10 @@ fn allowlist_matching_is_token_anchored() {
         "        my_tag_re: Regex::new(r\"x\"),"
     ));
     // Full-call fragments still match as whole tokens.
-    assert!(is_allowlisted(
-        "binaries.rs",
-        "        filter_map(|r| Regex::new(&format!(r\"\\A(?:{r})\\z\")).ok()),"
-    ));
+    let call = "        filter_map(|gp| Regex::new(gp).ok()),";
+    assert!(is_allowlisted("binaries.rs", call));
     // Wrong file never matches.
-    assert!(!is_allowlisted(
-        "files.rs",
-        "        filter_map(|r| Regex::new(&format!(r\"\\A(?:{r})\\z\")).ok()),"
-    ));
+    assert!(!is_allowlisted("files.rs", call));
 }
 
 // Shared liveness predicate for the allowlist: a fragment keeps an entry
