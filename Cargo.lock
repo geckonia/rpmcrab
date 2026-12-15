@@ -2466,6 +2466,7 @@ dependencies = [
  "librpm",
  "log",
  "md-5 0.11.0",
+ "memchr",
  "nix",
  "pep440_rs",
  "quick-xml",
