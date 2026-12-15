@@ -536,17 +536,21 @@ impl Pkg {
     /// mode: pkg.py's `None if verbose else DEVNULL` is dead, overwritten
     /// unconditionally two lines later.)
     pub fn open(path: &Path, extract_dir: &Path, suppress_stderr: bool) -> Result<Self, PkgError> {
-        Self::open_with_decoder(path, extract_dir, suppress_stderr, false)
+        Self::open_with_decoder(path, extract_dir, suppress_stderr, false, true)
     }
 
+    /// Only private extraction trees may skip probes. Keep live-root reads
+    /// consistent with public `installed` and `open` callers, which can inspect
+    /// every file regardless of the configured checks.
     pub(crate) fn open_with_decoder(
         path: &Path,
         extract_dir: &Path,
         _suppress_stderr: bool,
         spare: bool,
+        needs_magic: bool,
     ) -> Result<Self, PkgError> {
         init()?;
-        guarded(|| Self::read(path, extract_dir, spare))
+        guarded(|| Self::read(path, extract_dir, spare, needs_magic))
     }
 
     /// Open a fixture RPM's header without extracting its payload.
@@ -578,12 +582,18 @@ impl Pkg {
                 filename,
                 None,
                 Timers::with_extract(0.0),
+                true,
             ))
         })
     }
 
     /// The body of [`Pkg::open`], run under [`guarded`].
-    fn read(path: &Path, extract_dir: &Path, spare: bool) -> Result<Self, PkgError> {
+    fn read(
+        path: &Path,
+        extract_dir: &Path,
+        spare: bool,
+        needs_magic: bool,
+    ) -> Result<Self, PkgError> {
         let header = read_header(path)?;
         // rpmlint stores the as-passed path verbatim (`self.filename = filename`)
         // — not the basename. `SignatureCheck` prints it, and it is resolved
@@ -600,6 +610,7 @@ impl Pkg {
                 filename,
                 None,
                 Timers::with_extract(0.0),
+                true,
             ));
         }
         // Extraction happens in `Pkg.__init__`: a TemporaryDirectory under the
@@ -625,6 +636,7 @@ impl Pkg {
             filename,
             None,
             Timers::with_extract(extract_secs),
+            needs_magic,
         ))
     }
 
@@ -651,6 +663,7 @@ impl Pkg {
                 filename,
                 Some(false),
                 Timers::with_extract(0.0),
+                true,
             ))
         })
     }
@@ -665,6 +678,7 @@ impl Pkg {
         filename: String,
         is_source: Option<bool>,
         mut timers: Timers,
+        needs_magic: bool,
     ) -> Self {
         let is_source = is_source.unwrap_or_else(|| header.get_owned(Tag::SOURCERPM).is_none());
         let name = tags::str_tag(&header, Tag::NAME).unwrap_or_default();
@@ -720,7 +734,8 @@ impl Pkg {
             .map(|d| d.name.clone())
             .collect::<Vec<_>>();
 
-        let files = gather_files(&header, source.base_dir(), &mut timers);
+        let mut files = gather_files(&header, source.base_dir());
+        calc_magic(&mut files, &mut timers, needs_magic);
         let names = |p: fn(&PkgFile) -> bool| -> Vec<String> {
             files
                 .iter()
@@ -1113,7 +1128,7 @@ fn compressed_magic_re() -> &'static fancy_regex::Regex {
 /// else the directory / symlink / empty branch, else libmagic on the extracted
 /// file (skipped for ghosts); then the compressed-marker filter. The libmagic
 /// time lands in `timers` under `libmagic` (`pkg.py:396-399`).
-fn calc_magic(files: &mut [PkgFile], timers: &mut Timers) {
+fn calc_magic(files: &mut [PkgFile], timers: &mut Timers, needs_magic: bool) {
     let mut pending = Vec::new();
     for file in files.iter_mut() {
         if !file.magic.is_empty() {
@@ -1125,7 +1140,7 @@ fn calc_magic(files: &mut [PkgFile], timers: &mut Timers) {
             file.magic = format!("symbolic link to `{}'", file.linkto);
         } else if file.size == Some(0) {
             file.magic = "empty".to_string();
-        } else if !file.is_ghost() {
+        } else if needs_magic && !file.is_ghost() {
             pending.push(file);
         }
     }
@@ -1168,7 +1183,7 @@ fn join_url(name: &str, linkto: &str) -> String {
 /// Build the file map (rpmlint `_gather_files_info`). Per-file metadata comes
 /// from librpm's `FileEntry`; `inode`/`rdev`/`lang`/`fileclass` are read from
 /// the parallel header arrays (librpm's `FileEntry` does not expose them).
-fn gather_files(header: &PackageHeader, dir: &Path, timers: &mut Timers) -> Vec<PkgFile> {
+fn gather_files(header: &PackageHeader, dir: &Path) -> Vec<PkgFile> {
     let inodes = tags::int32_array(header, Tag::FILEINODES);
     let rdevs = tags::int16_array(header, Tag::FILERDEVS);
     let langs = tags::str_array(header, Tag::FILELANGS);
@@ -1227,7 +1242,6 @@ fn gather_files(header: &PackageHeader, dir: &Path, timers: &mut Timers) -> Vec<
             provides: parse_dep_line(file_provides.get(i).map(String::as_str).unwrap_or("")),
         });
     }
-    calc_magic(&mut out, timers);
     out
 }
 
@@ -1403,7 +1417,12 @@ mod tests {
             entry(0o100644, 9, "", "", pkgfile::RPMFILE_GHOST),
             entry(0o100644, 9, "a (gzip compressed data, from Unix)", "", 0),
         ];
-        calc_magic(&mut files, &mut t);
+        let mut eager = files.clone();
+        calc_magic(&mut eager, &mut t, true);
+        calc_magic(&mut files, &mut t, false);
+        for (file, full) in files.iter().zip(eager) {
+            assert_eq!(file.magic, full.magic);
+        }
         assert_eq!(
             files.map(|f| f.magic),
             [
@@ -1441,7 +1460,7 @@ mod tests {
         ];
         files[127].path.push_str(".missing");
         files[128].magic = "header".into();
-        calc_magic(&mut files, &mut t);
+        calc_magic(&mut files, &mut t, true);
         let magic = &files[0].magic;
         assert_eq!(files[127].magic, "");
         assert_eq!(files[128].magic, "header");
