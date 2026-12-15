@@ -9,7 +9,7 @@
 
 use std::any::Any;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::Instant;
 
 use crate::check::Check;
@@ -405,14 +405,11 @@ pub fn run_tasks(
         .map(|n| n.get())
         .unwrap_or(usize::MAX);
     let jobs = jobs.max(1).min(tasks.len().max(1)).min(max_parallel);
-    // Each worker's check set is built up front; the sets are moved into the
-    // threads, so the factory itself is never shared between threads.
-    let mut check_sets: Vec<Vec<Box<dyn Check>>> = (0..jobs).map(|_| make_checks()).collect();
     // One `info` line per task as its work starts (upstream rpmlint#255).
     // `Copy`, so each worker thread gets its own.
     let progress = Progress::new(tasks.len());
     if jobs == 1 {
-        let mut worker = Worker::new(config, check_sets.pop().expect("one set per worker"), color);
+        let mut worker = Worker::new(config, make_checks(), color);
         return tasks
             .into_iter()
             .enumerate()
@@ -423,20 +420,21 @@ pub fn run_tasks(
             .collect();
     }
     let (result_tx, result_rx) = mpsc::channel::<(usize, TaskResult)>();
+    let tasks = Mutex::new(tasks.into_iter().enumerate());
     std::thread::scope(|s| {
-        let (task_tx, task_rx) = mpsc::channel::<(usize, Task)>();
-        let task_rx = Arc::new(Mutex::new(task_rx));
+        let tasks = &tasks;
         for _ in 0..jobs {
             let result_tx = result_tx.clone();
-            let task_rx = Arc::clone(&task_rx);
-            let checks = check_sets.pop().expect("one set per worker");
+            // Keep the non-Sync factory on the caller, but let ready workers
+            // check packages while later check sets are still being built.
+            let checks = make_checks();
             s.spawn(move || {
                 let mut worker = Worker::new(config, checks, color);
                 // The lock is released before `check_package` runs: a
                 // `while let` scrutinee temporary lives until the end of
                 // the loop body, which would serialize the pool.
                 loop {
-                    let Ok((i, task)) = task_rx.lock().unwrap_or_else(|e| e.into_inner()).recv()
+                    let Some((i, task)) = tasks.lock().unwrap_or_else(|e| e.into_inner()).next()
                     else {
                         break;
                     };
@@ -444,9 +442,6 @@ pub fn run_tasks(
                     let _ = result_tx.send((i, worker.check_package(task)));
                 }
             });
-        }
-        for (i, task) in tasks.into_iter().enumerate() {
-            let _ = task_tx.send((i, task));
         }
     });
     drop(result_tx);
@@ -531,6 +526,44 @@ mod tests {
                 "suppress_config={suppress_config} info={info}"
             );
         }
+    }
+
+    #[test]
+    fn first_worker_can_check_while_second_is_built() {
+        struct Started(mpsc::Sender<()>);
+        impl Check for Started {
+            fn name(&self) -> &'static str {
+                "Started"
+            }
+            fn check_spec(&mut self, _: &SpecPkg, _: &Config, _: &mut Filter) {
+                self.0.send(()).unwrap();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = ["a.spec", "b.spec"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"Name: test\n").unwrap();
+            Task::File(path)
+        });
+        let (tx, rx) = mpsc::channel();
+        let first = std::cell::Cell::new(true);
+        let results = run_tasks(
+            tasks.into(),
+            2,
+            &Config::default(),
+            &|| {
+                if !first.replace(false) {
+                    rx.recv_timeout(Duration::from_secs(5))
+                        .expect("first worker blocked on pool construction");
+                }
+                vec![Box::new(Started(tx.clone()))]
+            },
+            Color::for_tty(false),
+        );
+        assert_eq!(results.len(), 2);
+        assert!(results[0].display.ends_with("a.spec"));
+        assert!(results[1].display.ends_with("b.spec"));
     }
 
     /// A check that sleeps, so wall-clock time proves overlap.
