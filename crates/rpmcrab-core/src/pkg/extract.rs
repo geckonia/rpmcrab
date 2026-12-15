@@ -238,10 +238,10 @@ fn sanitize(name: &[u8]) -> Result<PathBuf, ExtractError> {
 /// chained back in front: the decoders expect the stream from its start.
 #[allow(unreachable_patterns)]
 fn decoder<'a>(
-    stream: impl std::io::BufRead + 'a,
+    stream: impl std::io::BufRead + Send + 'a,
     magic: [u8; 6],
     compressor: &CompressionType,
-) -> Result<Box<dyn Read + 'a>, ExtractError> {
+) -> Result<Box<dyn Read + Send + 'a>, ExtractError> {
     let stream = std::io::Cursor::new(magic).chain(stream);
     let stream = BufReader::with_capacity(1 << 20, stream);
     match compressor {
@@ -798,6 +798,10 @@ impl<'a> Extractor<'a> {
 /// `suppress_stderr` is retained for call-site stability but is now a no-op:
 /// native extraction spawns no child, so there is no stderr to suppress.
 pub fn extract(rpm: &Path, dir: &Path, _suppress_stderr: bool) -> Result<(), ExtractError> {
+    extract_inner(rpm, dir, false)
+}
+
+pub(super) fn extract_inner(rpm: &Path, dir: &Path, spare: bool) -> Result<(), ExtractError> {
     if !dir.is_dir() {
         return Err(ExtractError::BadDir(dir.to_path_buf()));
     }
@@ -806,6 +810,10 @@ pub fn extract(rpm: &Path, dir: &Path, _suppress_stderr: bool) -> Result<(), Ext
         source,
     })?;
     // 1MB buffer: payloads are tens-to-hundreds of MB.
+    let pipeline = spare
+        && file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() >= 16 << 20);
     let mut stream = BufReader::with_capacity(1 << 20, file);
     // Locate the payload structurally, without decoding header strings: the
     // old subprocess path never parsed the header, so a non-UTF-8 tag must
@@ -844,9 +852,108 @@ pub fn extract(rpm: &Path, dir: &Path, _suppress_stderr: bool) -> Result<(), Ext
         None => Vec::new(),
     };
     // The entry magic was consumed; chain it back for read_entry.
-    let mut payload =
-        BufReader::with_capacity(128 * 1024, std::io::Cursor::new(entry_magic).chain(payload));
+    let mut stream = std::io::Cursor::new(entry_magic).chain(payload);
+    if pipeline
+        && let Some(result) = with_pipe(&mut stream, |pipe| materialize(dir, &file_entries, pipe))
+    {
+        return result;
+    }
+    materialize(dir, &file_entries, BufReader::with_capacity(CHUNK, stream))
+}
 
+const CHUNK: usize = 128 * 1024;
+
+struct Pipe {
+    free: std::sync::mpsc::SyncSender<Vec<u8>>,
+    chunks: std::sync::mpsc::Receiver<(Vec<u8>, std::io::Result<usize>)>,
+    buf: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+// Drop both consumer endpoints before joining, even on an early cpio error.
+// Each buffer is in exactly one place, so returning it can never block.
+fn with_pipe<T>(
+    reader: &mut (impl Read + Send),
+    consume: impl FnOnce(&mut Pipe) -> T,
+) -> Option<T> {
+    const DEPTH: usize = 3;
+    std::thread::scope(|scope| {
+        let (free, buffers) = std::sync::mpsc::sync_channel(DEPTH);
+        let (ready, chunks) = std::sync::mpsc::sync_channel(DEPTH);
+        for _ in 0..DEPTH {
+            free.send(vec![0; CHUNK]).ok()?;
+        }
+        std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                while let Ok(mut buf) = buffers.recv() {
+                    let result = reader.read(&mut buf);
+                    let done = match &result {
+                        Ok(n) => *n == 0,
+                        Err(e) => e.kind() != std::io::ErrorKind::Interrupted,
+                    };
+                    if ready.send((buf, result)).is_err() || done {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(consume(&mut Pipe {
+            free,
+            chunks,
+            buf: Vec::new(),
+            pos: 0,
+            end: 0,
+        }))
+    })
+}
+
+impl BufRead for Pipe {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos == self.end {
+            if self.end == 0 && !self.buf.is_empty() {
+                return Ok(&[]);
+            }
+            if !self.buf.is_empty() {
+                let _ = self.free.send(std::mem::take(&mut self.buf));
+            }
+            let (buf, result) = self
+                .chunks
+                .recv()
+                .map_err(|_| std::io::Error::other("decoder stopped"))?;
+            match result {
+                Ok(n) => {
+                    self.buf = buf;
+                    self.pos = 0;
+                    self.end = n;
+                }
+                Err(e) => {
+                    let _ = self.free.send(buf);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(&self.buf[self.pos..self.end])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos += n;
+    }
+}
+
+impl Read for Pipe {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.fill_buf()?.read(out)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+fn materialize(
+    dir: &Path,
+    file_entries: &[FileEntry],
+    mut payload: impl BufRead,
+) -> Result<(), ExtractError> {
     let mut extractor = Extractor {
         dir,
         hardlinks: HashMap::new(),
@@ -856,7 +963,7 @@ pub fn extract(rpm: &Path, dir: &Path, _suppress_stderr: bool) -> Result<(), Ext
         fixup_index: HashMap::with_capacity(file_entries.len()),
         seen: HashSet::new(),
     };
-    while let Some(entry) = read_entry(&mut payload, &file_entries)? {
+    while let Some(entry) = read_entry(&mut payload, file_entries)? {
         extractor.materialize(&mut payload, &entry)?;
     }
     extractor.check_hardlinks()?;
@@ -963,6 +1070,46 @@ fn magic_description(stdout: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_materializes_hardlinks_and_checks_gzip_after_trailer() {
+        let data: Vec<_> = (0..=250u8).cycle().take(4 * CHUNK + 1).collect();
+        let mut archive = newc_bytes(b"alias", S_IFREG, 2, 1, b"");
+        archive.extend(newc_bytes(b"carrier", S_IFREG, 2, 1, &data));
+        archive.extend(newc_bytes(b"TRAILER!!!", 0, 1, 0, b""));
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&archive).unwrap();
+        let mut gzip = encoder.finish().unwrap();
+        let crc = gzip.len() - 8;
+        for corrupt in [false, true] {
+            if corrupt {
+                gzip[crc] ^= 1;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let mut decoder = flate2::bufread::GzDecoder::new(gzip.as_slice());
+            let result =
+                with_pipe(&mut decoder, |pipe| materialize(dir.path(), &[], pipe)).unwrap();
+            if corrupt {
+                assert!(matches!(result, Err(ExtractError::Io(_))));
+            } else {
+                result.unwrap();
+            }
+            let alias = dir.path().join("alias");
+            assert!(same_file(&alias, &dir.path().join("carrier")));
+            assert_eq!(fs::read(alias).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn pipe_stops_read_ahead_on_invalid_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut input = std::io::repeat(0).take(100 * CHUNK as u64);
+        let err = with_pipe(&mut input, |pipe| materialize(dir.path(), &[], pipe))
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, ExtractError::Entry(_)));
+        assert!(input.limit() >= 97 * CHUNK as u64);
+    }
 
     #[cfg(unix)]
     #[test]
