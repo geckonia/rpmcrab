@@ -6890,7 +6890,15 @@ impl BinariesCheck {
             if self
                 .pie_exec_regexes
                 .get_or_init(|| {
-                    // Fullmatch must stay absolute even with (?m) or a trailing newline.
+                    // The reference matches each PieExecutables pattern with
+                    // `regex.fullmatch(bin_name)`, so anchor the compiled patterns:
+                    // an unanchored search would also charge paths that merely
+                    // contain a listed name (e.g. /usr/bin/ssh-authorized-keys
+                    // containing /usr/bin/ssh, or /usr/bin/susedialog containing
+                    // /usr/bin/su) at error severity instead of the suggestion.
+                    // `\A`/`\z` rather than `^`/`$`: `$` also matches before a
+                    // trailing newline and `^` goes line-anchored under an embedded
+                    // `(?m)`, neither of which `fullmatch` permits.
                     self.pie_exec_patterns
                         .iter()
                         .filter_map(|r| Regex::new(&format!(r"\A(?:{r})\z")).ok())
