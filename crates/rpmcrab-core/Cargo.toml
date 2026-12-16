@@ -136,6 +136,14 @@ base64 = "0.23"
 # Apache-2.0 OR BSD-2-Clause, both in deny.toml's allow list.
 pep440_rs = "0.7"
 
+# URL parsing for the `invalid-url` checks (`TagsCheck::check_url`,
+# `SpecCheck::check_invalid_url`) and the Source URL test
+# (`SourceCheck::source_url_files`): the hand-rolled `scheme://netloc`
+# splits are replaced by the `url` crate (WHATWG URL). MIT OR
+# Apache-2.0, both in deny.toml's allow list; its `idna` dependency
+# is MIT OR Apache-2.0 OR Unicode-3.0, also allowed.
+url = "2.5"
+
 [dev-dependencies]
 criterion = "0.8"
 # Tests build a header directly (e.g. `Pkg::installed`); the crate already uses

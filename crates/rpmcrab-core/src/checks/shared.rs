@@ -685,6 +685,127 @@ pub(crate) fn class_header_detail(head: &[u8]) -> Option<String> {
     }
 }
 
+/// The shape of a URL string, parsed by the `url` crate (WHATWG URL).
+///
+/// This is the one URL parser for the checks: `TagsCheck::check_url`,
+/// `SpecCheck::check_invalid_url` and `SourceCheck::source_url_files`
+/// all judge the same parse, instead of each splitting `scheme://netloc`
+/// by hand. The variants name what each check's rule needs:
+///
+/// * `NotAUrl` — no scheme (`RelativeUrlWithoutBase`, or no `://` at
+///   all): a bare filename, not a URL. The spec check skips it, the
+///   source check counts it as local, the tags check warns (a `URL`
+///   tag must be a URL).
+/// * `NoHost` — a scheme is present but no host (`EmptyHost`, or a
+///   parsed URL with an empty host such as `file:///tmp/x`): malformed,
+///   both URL checks warn.
+/// * `WithHost` — parsed with a non-empty host: the scheme and host the
+///   tags check judges (allowlist, dotted host).
+/// * `Malformed` — the scheme parsed but the authority did not (bad
+///   port, bad IPv6 literal, bad domain characters): the tags check
+///   warns (the URL is unusable), the spec check stays silent (its
+///   rule is netloc presence only, and the reference's text netloc is
+///   non-empty there), the source check counts it as a URL.
+///
+/// Deliberate divergences from the old hand-rolled splits, proven
+/// against the old splits over a 46-case matrix and pinned by the
+/// tests below — all on malformed inputs, all in the direction of
+/// warning on a URL no parser accepts:
+/// * `http://example.com:99999/`, `http://example.com:abc/` (bad port)
+///   and `http://exa mple.com/` (space in the host) no longer pass
+///   the tags check silent: the old text netloc carried a dot.
+/// * `http://?x.y/`, `http://#a.b/` no longer pass silent either: the
+///   old text netloc was the query/fragment text itself.
+/// * `http://:80/`, `http://@/`, `http://user@:80/` (authority with
+///   no host) now warn in the spec check: the old text netloc (`:80`,
+///   `@`) was non-empty.
+/// * `http://example%2Ecom/` no longer warns in the tags check: the
+///   percent-decoded host is `example.com`, genuinely dotted.
+/// * `https:example.com/?next=https://other.org/` is not a URL at all:
+///   the `://` must follow the scheme directly, so a nested URL in the
+///   query cannot supply the separator.
+/// * `http:///127.0.0.999/…` (a leading slash after `://` whose parse
+///   fails) is `NoHost`, not `Malformed`: the netloc is empty.
+/// * `http://2130706433/`, `http://0x7f000001/` and
+///   `http://example。com/` pass the tags check: WHATWG normalises
+///   them to dotted hosts (`127.0.0.1`, `example.com`), where the
+///   reference's text netloc carries no dot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UrlShape {
+    NotAUrl,
+    NoHost,
+    WithHost { scheme: String, host: String },
+    Malformed,
+}
+
+/// Parse `url` with the `url` crate, classifying it for the checks
+/// (see [`UrlShape`]). Only `scheme://host` forms are URLs here, and
+/// the `://` must follow the scheme directly: a value without it is a
+/// bare filename even when the crate parses it (`mailto:foo@bar`,
+/// `http:/example.com`), and a nested URL in the query must not supply
+/// it (`https:example.com/?next=https://other.org/` has an empty outer
+/// authority, not `example.com` as host).
+pub(crate) fn url_shape(url: &str) -> UrlShape {
+    let Some(colon) = url.find(':') else {
+        return UrlShape::NotAUrl;
+    };
+    let (scheme, after_scheme) = url.split_at(colon);
+    if !is_valid_scheme(scheme) || !after_scheme.starts_with("://") {
+        return UrlShape::NotAUrl;
+    }
+    // Text after the scheme's `://`, shared by both arms below: the
+    // first `://` is the scheme's own by the check above.
+    let after_sep = &after_scheme[3..];
+    match url::Url::parse(url) {
+        Ok(parsed) => {
+            // WHATWG forgives leading slashes after `://` for special
+            // schemes: `http:///tmp/x` parses with host `tmp`. The
+            // reference's urlparse reads an empty netloc there (the
+            // netloc ends at the first `/`), so the host counts as
+            // absent — this is the `%{_sourcedir}` expansion shape
+            // (`http://` + an absolute path) the spec test pins.
+            if after_sep.starts_with('/') {
+                return UrlShape::NoHost;
+            }
+            let scheme = parsed.scheme().to_string();
+            match parsed.host_str() {
+                Some(host) if !host.is_empty() => UrlShape::WithHost {
+                    scheme,
+                    host: host.to_string(),
+                },
+                _ => UrlShape::NoHost,
+            }
+        }
+        Err(url::ParseError::EmptyHost) => UrlShape::NoHost,
+        Err(url::ParseError::RelativeUrlWithoutBase) => UrlShape::NotAUrl,
+        Err(_) => {
+            // A leading slash after `://` means the authority is empty
+            // even when the parse fails for another reason: WHATWG reads
+            // the first path segment as an IPv4 candidate
+            // (`http:///127.0.0.999/…`) and fails, but urlparse's netloc
+            // is empty there, so the spec rule (netloc presence) warns.
+            // The scheme is valid by construction here: an invalid one
+            // returns NotAUrl above instead of reaching this arm.
+            if after_sep.starts_with('/') {
+                UrlShape::NoHost
+            } else {
+                UrlShape::Malformed
+            }
+        }
+    }
+}
+
+/// Whether `scheme` is a valid URL scheme: an ASCII letter first, then
+/// ASCII letters, digits, `+`, `-` or `.` (WHATWG scheme syntax).
+fn is_valid_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,5 +1418,96 @@ mod sde_tests {
     fn e2_python_str_repr_escapes_newline() {
         // shared.rs:334 delete `'\n'` arm: newline keeps `\n`, not `\x0a`.
         assert_eq!(super::python_str_repr("a\nb"), "'a\\nb'");
+    }
+
+    /// The pinned URL matrix for [`url_shape`]: every case the old
+    /// hand-rolled splits pinned, plus the deliberate divergences
+    /// (see [`UrlShape`]).
+    #[test]
+    fn url_shape_classifies_pinned_cases() {
+        fn shape(url: &str) -> String {
+            match super::url_shape(url) {
+                super::UrlShape::NotAUrl => "not-a-url".to_string(),
+                super::UrlShape::NoHost => "no-host".to_string(),
+                super::UrlShape::WithHost { scheme, host } => {
+                    format!("host:{scheme}:{host}")
+                }
+                super::UrlShape::Malformed => "malformed".to_string(),
+            }
+        }
+        let cases: &[(&str, &str)] = &[
+            // Pinned by the old splits' tests.
+            ("https://example.com/foo.tar.gz", "host:https:example.com"),
+            ("codequery-0.08.tar.gz", "not-a-url"),
+            ("obs://build/foo", "host:obs:build"),
+            ("http://", "no-host"),
+            ("http://?query", "no-host"),
+            ("http://#frag", "no-host"),
+            (
+                "https://example.com/foo-1.0.tar.gz",
+                "host:https:example.com",
+            ),
+            // Scheme case is normalised by the parser.
+            ("HTTP://EXAMPLE.COM/x", "host:http:example.com"),
+            // No `://`: not a URL even when the crate parses it.
+            ("mailto:foo@bar", "not-a-url"),
+            ("http:/example.com", "not-a-url"),
+            // A nested URL in the query must not supply the
+            // separator: the outer authority is empty.
+            ("https:example.com/?next=https://other.org/", "not-a-url"),
+            ("foo:bar://x", "not-a-url"),
+            ("a:b", "not-a-url"),
+            ("", "not-a-url"),
+            ("://foo", "not-a-url"),
+            ("1http://example.com", "not-a-url"),
+            // Empty-host authorities the old split stayed silent on.
+            // `http:///tmp/...` is the `%{_sourcedir}` expansion shape:
+            // WHATWG forgives the leading slashes and reads host `tmp`,
+            // urlparse reads an empty netloc.
+            ("http:///tmp/.tmpABC123/f0.tar.gz", "no-host"),
+            ("http:////tmp/x", "no-host"),
+            // A parse error after `://` with a leading slash still
+            // has an empty netloc: WHATWG fails reading the first
+            // path segment as IPv4.
+            ("http:///127.0.0.999/foo.tar.gz", "no-host"),
+            ("obs:///path", "no-host"),
+            ("file:///tmp/x", "no-host"),
+            ("http://:80/", "no-host"),
+            ("http://@/", "no-host"),
+            ("http://user@:80/", "no-host"),
+            ("http://?x.y/", "no-host"),
+            ("http://#a.b/", "no-host"),
+            // Malformed authorities the old split stayed silent on.
+            ("http://example.com:99999/", "malformed"),
+            ("http://example.com:abc/", "malformed"),
+            ("http://exa mple.com/", "malformed"),
+            ("http://[::1/", "malformed"),
+            ("gopher://example.com:99999/", "malformed"),
+            // Valid hosts, including userinfo, ports, IDNA and IPv6.
+            ("http://user:pass@example.com/", "host:http:example.com"),
+            ("ftp://ftp.example.com/pub/", "host:ftp:ftp.example.com"),
+            ("http://example.com:80/", "host:http:example.com"),
+            ("https://example.com.", "host:https:example.com."),
+            ("https://localhost/x", "host:https:localhost"),
+            ("http://127.0.0.1/", "host:http:127.0.0.1"),
+            ("http://[::1]/", "host:http:[::1]"),
+            ("http://münchen.de/", "host:http:xn--mnchen-3ya.de"),
+            ("http://example%2Ecom/", "host:http:example.com"),
+            // WHATWG normalises numeric/hex IPv4 and the ideographic
+            // full stop to dotted hosts: accepted, deliberately (the
+            // reference's text netloc carries no dot there).
+            ("http://2130706433/", "host:http:127.0.0.1"),
+            ("http://0x7f000001/", "host:http:127.0.0.1"),
+            ("http://example。com/", "host:http:example.com"),
+            ("http://example.com?x", "host:http:example.com"),
+            ("http://example.com#frag", "host:http:example.com"),
+            (
+                "https://example.com:443/path?q=1#f",
+                "host:https:example.com",
+            ),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(shape(url), *expected, "url {url:?}");
+        }
     }
 }

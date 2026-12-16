@@ -77,7 +77,7 @@ use std::process::Stdio;
 use fancy_regex::Regex;
 
 use crate::check::{Check, add_info, spec_add_info};
-use crate::checks::shared::macro_regex;
+use crate::checks::shared::{UrlShape, macro_regex, url_shape};
 use crate::checks::source::prebuilt;
 use crate::config::Config;
 use crate::filter::Filter;
@@ -1199,25 +1199,6 @@ fn buildroot_refs_are_install_assignments(line: &str) -> bool {
         }
     }
     any
-}
-
-/// The `(scheme, netloc)` pair `urllib.parse.urlparse(url)[0:2]` yields, for
-/// the `scheme://netloc` forms this check cares about. Only "both present"
-/// is ever tested, so subtler `urlparse` distinctions do not matter.
-fn url_scheme_netloc(url: &str) -> (Option<&str>, Option<&str>) {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return (None, None);
-    };
-    let mut chars = scheme.chars();
-    let scheme_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    if !scheme_ok {
-        return (None, None);
-    }
-    // The netloc ends at the first `/`, `?` or `#`: `urlparse`
-    // yields an empty netloc for `http://?query` and `http://#frag`.
-    let netloc = rest.split(['/', '?', '#']).next().unwrap_or("");
-    (Some(scheme), (!netloc.is_empty()).then_some(netloc))
 }
 
 /// Per-`%files`-section state for the licence-marking scan (#821),
@@ -3840,16 +3821,20 @@ impl SpecCheck {
             let num = src.num();
             let is_source = src.is_source();
             let tag = format!("{}{num}", if is_source { "Source" } else { "Patch" });
-            let (scheme, netloc) = url_scheme_netloc(url);
-            if scheme.is_none() {
+            match url_shape(url) {
                 // A bare filename is not a URL and is not required to be
                 // one: nothing to validate. Deliberate divergence from the
                 // reference _check_invalid_url (ledgered).
-                continue;
-            }
-            if netloc.is_none() {
-                let tag = format!("{tag}:");
-                self.info(out, pkg, Level::Warning, "invalid-url", &[&tag, url]);
+                UrlShape::NotAUrl => continue,
+                // A scheme with no host is a malformed URL.
+                UrlShape::NoHost => {
+                    let tag = format!("{tag}:");
+                    self.info(out, pkg, Level::Warning, "invalid-url", &[&tag, url]);
+                }
+                // A parsed URL, and one whose authority the parser
+                // rejects but whose text netloc the reference counts
+                // as present: nothing to validate.
+                UrlShape::WithHost { .. } | UrlShape::Malformed => {}
             }
         }
     }
@@ -5020,11 +5005,15 @@ impl SpecCheck {
         // value is judged on its base name only.
         let expanded = expand_patch_macros(value, &self.sc_defines);
         let file = patch_base_name(&expanded).to_string();
-        // URL-ness is judged on the expanded value: a macro-built URL
-        // (`%define dl https://example.com` + `%{dl}/v%{version}/...`)
-        // carries no `://` in the raw value, but the version in its
-        // path still does not rename the downloaded file.
-        let is_url = expanded.contains("://");
+        // URL-ness is judged on the expanded value through the shared
+        // parser: a macro-built URL (`%define dl https://example.com` +
+        // `%{dl}/v%{version}/...`) carries no `://` in the raw value,
+        // but the version in its path still does not rename the
+        // downloaded file. A bare `contains("://")` would let a nested
+        // URL in the query supply the separator
+        // (`https:example.com/?next=https://…`), misjudging a malformed
+        // value as a URL and silencing the finding.
+        let is_url = !matches!(url_shape(&expanded), UrlShape::NotAUrl);
         let versioned = if has_version_macro(&file) {
             Some(file.clone())
         } else if !is_url && has_version_macro(&expanded) {
@@ -11033,6 +11022,9 @@ Requires:       foo<bar\n";
             // A macro-built URL is still a URL, so the version in its
             // path stays quiet -- but a version in the base name fires.
             "%define dl https://example.com\nPatch0: %{dl}/fix-%{version}.patch",
+            // A nested URL in the query does not make the value a URL:
+            // the version in the outer path renames the file.
+            "Patch0: https:example.com/?next=https://other.org/v%{version}/fix.patch",
             // A defined-but-unexpandable macro still resolves the
             // conditional tests: `%{?flag:...}` is live.
             "%define flag a b\nPatch0: fix-%{?flag:%{version}}.patch",
@@ -12385,6 +12377,45 @@ exit 1"#,
                 "expected one invalid-url for {url}: {results:?}"
             );
         }
+        // A leading slash after `://` is an empty netloc even when
+        // the parse fails for another reason (WHATWG reads the first
+        // path segment as IPv4 and fails on 999): warns.
+        let results = run_with(
+            &spec_with("Source0:        http:///127.0.0.999/foo.tar.gz"),
+            &Config::default(),
+        );
+        assert_eq!(
+            lines_for(&results, "invalid-url").len(),
+            1,
+            "expected one invalid-url for http:///127.0.0.999/foo.tar.gz: {results:?}"
+        );
+        // An authority with no host at all warns too, even when the
+        // old text netloc was non-empty (`:80`, `@`): the `url`
+        // crate reports an empty host there.
+        for url in ["http://:80/", "http://@/", "http://user@:80/"] {
+            let results = run_with(
+                &spec_with(&format!("Source0:        {url}")),
+                &Config::default(),
+            );
+            assert_eq!(
+                lines_for(&results, "invalid-url").len(),
+                1,
+                "expected one invalid-url for {url}: {results:?}"
+            );
+        }
+        // An authority the parser rejects (bad port, unterminated
+        // IPv6) stays silent here: the spec rule is netloc presence
+        // only, and the reference's text netloc is non-empty.
+        for url in ["http://example.com:99999/", "http://[::1/"] {
+            let results = run_with(
+                &spec_with(&format!("Source0:        {url}")),
+                &Config::default(),
+            );
+            assert!(
+                lines_for(&results, "invalid-url").is_empty(),
+                "malformed authority must stay silent in the spec check for {url}: {results:?}"
+            );
+        }
         // The malformed-URL rule is not Source-only: Patch warns too.
         let results = run_with(&spec_with("Patch0:         http://"), &Config::default());
         let invalid = lines_for(&results, "invalid-url");
@@ -12397,19 +12428,6 @@ exit 1"#,
             invalid[0].contains("W: invalid-url Patch0: http://"),
             "line: {}",
             invalid[0]
-        );
-    }
-
-    #[test]
-    fn url_scheme_netloc_splits_scheme_correctly() {
-        assert_eq!(
-            url_scheme_netloc("https://example.com/foo.tar.gz"),
-            (Some("https"), Some("example.com"))
-        );
-        assert_eq!(url_scheme_netloc("codequery-0.08.tar.gz"), (None, None));
-        assert_eq!(
-            url_scheme_netloc("obs://build/foo"),
-            (Some("obs"), Some("build"))
         );
     }
 

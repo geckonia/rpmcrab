@@ -29,7 +29,9 @@ use crate::pkg::pkgfile::{PkgFile, is_reg};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-use crate::checks::shared::{binary_source_key, is_ghost_file, source_package_keys};
+use crate::checks::shared::{
+    UrlShape, binary_source_key, is_ghost_file, source_package_keys, url_shape,
+};
 
 pub struct SourceCheck {
     compress_ext: String,
@@ -849,21 +851,12 @@ fn source_url_files(pkg: &Pkg) -> std::collections::HashSet<String> {
     std::collections::HashSet::new()
 }
 
-/// Whether `s` starts with a URI scheme (`scheme://`): the scheme is
-/// an ASCII letter followed by ASCII alphanumerics, `+`, `-` or `.`.
+/// Whether `s` starts with a URI scheme (`scheme://`): judged by
+/// the `url` crate (see [`UrlShape`]) instead of a hand-rolled scheme
+/// scan. A bare filename has no scheme; a URL with an empty host or
+/// a rejected authority still has one.
 fn has_url_scheme(s: &str) -> bool {
-    let Some(idx) = s.find("://") else {
-        return false;
-    };
-    let scheme = &s[..idx];
-    !scheme.is_empty()
-        && scheme
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    !matches!(url_shape(s), UrlShape::NotAUrl)
 }
 
 /// Prebuilt-binary detection inside source archives (issue #150).

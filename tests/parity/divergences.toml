@@ -4519,6 +4519,13 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "invalid-url"
+kind = "behaviour"
+reason = "The spec URL rule judges the WHATWG parse (UrlShape in checks/shared.rs), not the reference's text netloc (SpecCheck.py::_check_invalid_url): an authority with no host warns even when the old text netloc was non-empty (`http://:80/`, `http://@/`, `http://user@:80/`), and a leading slash after `://` warns even when the parse fails for another reason (`http:///127.0.0.999/foo.tar.gz`, where WHATWG fails reading the first path segment as IPv4). A malformed authority with a non-empty text netloc stays silent (`http://example.com:99999/`, `http://[::1/`), matching the reference. Pinned by invalid_url_only_fires_for_malformed_urls."
+since = "0.4.7"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."
@@ -5242,6 +5249,13 @@ check = "isa-qualified-dependency"
 kind = "behaviour"
 reason = "The reference has no check for an ISA qualifier in Requires:/Supplements: -- neither in `descriptions/` nor in `TagsCheck.py`: its only `_isa` mention matches the expanded `(x86-64)`/`(x86-32)` suffix when checking a -devel package's dependency on its base library. rpmcrab flags Requires:/Supplements: entries carrying an ISA qualifier (`%{?_isa}` in the spec, `(x86-64)` in the built package), exempting a `MozillaFirefox` dependency, whose `%{?_isa}` the packaging skill mandates for Firefox add-ons and the translations packages. Measured on the Factory corpus (Tumbleweed repo/oss primary.xml, repomd 2026-12-02T08:48:01Z, 52,709 packages): the finding fires 229 times in 195 packages once the two exempt `MozillaFirefox` theme-package firings are set aside; the -devel self-require pattern (`Requires: libfoo(x86-64) = %{version}` on `libfoo-devel`) is 59 of those (25.8%), all exact pins, concentrated in the GHC devel packages (42) and the ROCm family (8); -devel packages overall carry 115 (50.2%). The -devel self-require share is accepted noise: the pattern is the guideline-sanctioned form. The tightened matcher silences exactly one firing, the non-ISA `pkgconfig(libpcre2-32)` on rizin-devel. Pinned by emission-path tests in tags.rs."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "invalid-url"
+kind = "behaviour"
+reason = "The tags URL rule judges the WHATWG parse (UrlShape in checks/shared.rs), not the reference's text netloc (TagsCheck.py): a bad port or a space in the host warns where the reference stays silent on the dotted text netloc (`http://example.com:99999/`, `http://example.com:abc/`, `http://exa mple.com/`, `http://?x.y/`, `http://#a.b/`), while a percent-decoded dotted host passes where the reference rejects it (`http://example%2Ecom/`), and WHATWG-normalised hosts pass where the reference's netloc carries no dot (`http://2130706433/` and `http://0x7f000001/` normalise to 127.0.0.1, `http://example。com/` to example.com). Pinned by url_tag_validity_pins_malformed_urls and url_shape_classifies_pinned_cases."
+since = "0.4.7"
 
 [[divergence]]
 case = "global"
