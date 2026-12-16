@@ -484,6 +484,16 @@ impl PythonCheck {
     /// extra marker never holds here.
     fn marker_holds(marker: &str, python_version: &str) -> bool {
         let marker = marker.trim();
+        // A `;` outside quotes never occurs in a valid marker (see
+        // `marker_holds_leftover`): the egg-info section synthesis
+        // stores a `;`-joined remainder verbatim, and the reference
+        // drops it as InvalidRequirement. Without this the evaluator
+        // would cherry-pick one comparison out of the joined string
+        // and ignore the rest. A `;` inside a quoted value
+        // (`sys_platform != 'a;b'`) is just a value, not a separator.
+        if Self::strip_quoted_spans(marker).contains(';') {
+            return false;
+        }
         // `extra == "..."` means an optional dependency: skip it.
         // The reference skips any requirement whose marker mentions `extra`.
         if marker.contains("extra") {
@@ -523,30 +533,226 @@ impl PythonCheck {
         depth != 0 || in_quote.is_some()
     }
 
-    /// Evaluate a single non-boolean marker comparison (no `and`/`or`/`not`).
-    /// The reference evaluates markers with the full PEP 508 environment,
-    /// pinning `os_name='posix'` and `platform_system='Linux'`
+    /// Evaluate a single non-boolean marker comparison (no `and`/`or`/`not`),
+    /// failing closed on an invalid one (see [`Self::marker_atom_holds_opt`]).
+    /// Test-only: production evaluation goes through [`Self::eval_marker_expr`].
+    #[cfg(test)]
+    fn marker_atom_holds(atom: &str, python_version: &str, extra: &str) -> bool {
+        Self::marker_atom_holds_opt(atom, python_version, extra).unwrap_or(false)
+    }
+
+    /// The tri-state form of the single-comparison evaluator: `None` when the atom
+    /// is invalid — a malformed marker, or a `python_version` comparison whose
+    /// quoted operand is not a PEP 440 version — so `not` and the boolean
+    /// connectives propagate the invalidity instead of negating or joining a
+    /// fail-closed `false`. The reference evaluates markers with the full PEP
+    /// 508 environment, pinning `os_name='posix'` and `platform_system='Linux'`
     /// (`PythonCheck.py:139-143`); the port mirrors that for the keys it
     /// knows and fails closed for the remaining `default_environment()`
     /// keys (ledgered in divergences.toml). A variable that is not a PEP
-    /// 508 environment key is still treated as holding. Malformed markers
-    /// are fail-closed (false), matching `packaging`.
-    fn marker_atom_holds(atom: &str, python_version: &str, extra: &str) -> bool {
+    /// 508 environment key is still treated as holding.
+    fn marker_atom_holds_opt(atom: &str, python_version: &str, extra: &str) -> Option<bool> {
         let atom = atom.trim();
         if Self::is_malformed_marker(atom) {
-            return false;
+            return None;
+        }
+        // An atom must be exactly one comparison, `operand op operand`
+        // with bare-variable or quoted-string operands: anything else
+        // (a `not(` glued to its operand, a trailing word after a
+        // complete comparison, a bare variable, an empty side of `and`
+        // / `or`) is not a PEP 508 comparison at all — `packaging`
+        // rejects the whole marker there. The evaluators below search
+        // their patterns as substrings, so without this gate they
+        // would cherry-pick the embedded comparison out of the
+        // malformed atom and return a definite value for it.
+        static ATOM_SHAPE_RE: OnceLock<Regex> = OnceLock::new();
+        let atom_shape_re = ATOM_SHAPE_RE.get_or_init(|| {
+            Regex::new(
+                r#"^\s*(?:[A-Za-z_][A-Za-z0-9_.]*|"[^"]*"|'[^']*')\s*(===|~=|==|!=|<=|>=|<|>|\bin\b|not\s+in)\s*(?:[A-Za-z_][A-Za-z0-9_.]*|"[^"]*"|'[^']*')\s*$"#,
+            )
+            .expect("static regex")
+        });
+        if !atom_shape_re.is_match(atom).unwrap_or(false) {
+            return None;
+        }
+        // `not` / `and` / `or` / `in` are operators, not operands: an
+        // atom leading or trailing with one (`not in 'x'`, `x == and`)
+        // is not a comparison either.
+        if matches!(
+            atom.split([' ', '\t']).next(),
+            Some("not" | "and" | "or" | "in")
+        ) || matches!(
+            atom.rsplit([' ', '\t']).next(),
+            Some("not" | "and" | "or" | "in")
+        ) {
+            return None;
         }
         // python_version comparisons, e.g. `python_version < "3.10"`.
         static PV_RE: OnceLock<Regex> = OnceLock::new();
         let pv_re = PV_RE.get_or_init(|| {
-            Regex::new(r#"python_version\s*(==|!=|<=|>=|<|>)\s*["']([\d.]+)["']"#)
+            Regex::new(r#"^python_version\s*(===|~=|==|!=|<=|>=|<|>)\s*["']([^"']*)["']"#)
                 .expect("static regex")
         });
         if let Some(caps) = pv_re.captures(atom).ok().flatten() {
             let op = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let want = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let cmp = compare_versions(python_version, want);
-            return match op {
+            // PEP 440 specifier semantics: the operator and the
+            // operand are evaluated together. `==` / `!=` take a `.*`
+            // prefix operand (`python_version == '3.*'` holds on
+            // 3.12, `!= '2.*'` too); `~=` is a compatible release
+            // (`~= '3.10'` is `>= 3.10, == 3.*`); `===` is raw
+            // string equality. An operand that is not a valid
+            // specifier for the operator (a `.*` operand for an
+            // ordering operator, a local segment, a non-version)
+            // falls back to `packaging`'s `_operators` table (see
+            // below), not to invalidity — only `~=` has no entry
+            // there, so only `~=` fails closed.
+            if op == "~=" {
+                return Self::compatible_release_holds(python_version, want);
+            }
+            if op == "===" {
+                return Some(python_version == want);
+            }
+            if let Some(prefix) = want.strip_suffix(".*") {
+                if op != "==" && op != "!=" {
+                    // An ordering operator with a `.*` operand is not
+                    // a valid specifier: `packaging`'s `_operators`
+                    // fall-through gives string equality for `<=` /
+                    // `>=` and a definite false for `<` / `>` — and
+                    // the operand cannot equal the environment value
+                    // (a valid version), so both are false here.
+                    return Some(match op {
+                        "<=" | ">=" => python_version == want,
+                        _ => false,
+                    });
+                }
+                // An unparsable candidate is a definite false — but
+                // only for a VALID prefix specifier. For an invalid
+                // prefix (`'garbage.*'`, `'.*'`, `'3.12a1.*'`,
+                // `'3.12.post1.*'`, `'3.12+foo.*'`) the specifier is
+                // invalid, so `packaging` falls back to the string
+                // operators (`!=` holds at env `garbage`). The env
+                // check is a full parse: a two-`+` env is not a
+                // version either. Only the `==` / `!=` prefix path
+                // reaches here — ordering operators with a `.*`
+                // operand returned above, and their string fallback
+                // already gives false.
+                if pep440_prefix_is_valid(prefix)
+                    && pep440_parse_with_local(python_version).is_none()
+                {
+                    return Some(false);
+                }
+                if let Some(holds) = Self::version_prefix_holds(python_version, prefix) {
+                    return Some(if op == "==" { holds } else { !holds });
+                }
+                // Not a valid prefix specifier (an empty prefix, a
+                // local segment, a non-version prefix): `packaging`
+                // falls back to the string operators — `==` / `!=`
+                // compare the strings as written (`!= '.*'` holds,
+                // `== '.*'` does not).
+                return Some(if op == "==" {
+                    python_version == want
+                } else {
+                    python_version != want
+                });
+            }
+            // A local segment (`'3.12+foo'`) or a non-version operand
+            // (`'3.x'`, `'garbage'`, `'3.'`) is not a valid specifier
+            // for this operator, so `packaging` falls back to its
+            // `_operators` table — string equality for `==` / `<=` /
+            // `>=`, string inequality for `!=`, and a definite false
+            // for `<` / `>`. (An ordering specifier with a local
+            // version is invalid, so the ordering ops with a local
+            // operand fall back to the string operators; `==` / `!=`
+            // with a local operand are valid specifiers, so they
+            // compare with the local segment kept below —
+            // `== '3.12+foo'` holds at env `3.12.0+foo`.) Returning
+            // the definite value rather
+            // than `None` matters: an invalid specifier must not
+            // poison an `or` / `and` branch that holds
+            // (`python_version > '3.*' or python_version == '3.12'`
+            // holds in `packaging`). `~=` has no `_operators`
+            // entry, so it stays invalid (`None`) above. The `+`
+            // guard is needed because `compare_versions` strips
+            // local segments (`#1024`), which is right for the
+            // reversed form but wrong here.
+            // PEP 440 exclusion, forward form: the candidate here is
+            // the environment value, which is not always a plain
+            // release — `marker_python_version()` takes it verbatim
+            // from config / the `python(abi)` version / the sitelib
+            // path, with no plain-release validation. `<V` excludes
+            // pre-releases of V itself and `>V` excludes
+            // post-releases of V itself, so `python_version < '3.12'`
+            // is false at env `3.12a1` and `python_version > '3.12'`
+            // is false at env `3.12.post1`. `<=` / `>=` include them.
+            // The bound must itself be a plain release: `packaging`
+            // 26.3 carves out V's family only for a plain V —
+            // `python_version > '3.12a1'` holds at env `3.12.post1`.
+            if (op == "<" || op == ">")
+                && let (Some(env_v), Some(want_v)) =
+                    (pep440_parse(python_version), pep440_parse(want))
+                && pep440_same_public(&env_v, &want_v)
+                && want_v.pre().is_none()
+                && want_v.post().is_none()
+                && want_v.dev().is_none()
+                && ((op == "<" && (env_v.pre().is_some() || env_v.dev().is_some()))
+                    || (op == ">" && env_v.post().is_some()))
+            {
+                return Some(false);
+            }
+            // An unparsable candidate with a parseable operand is
+            // a definite false: `Specifier.contains` is false for a
+            // candidate that is not a version, so `!=` is false too
+            // (the string fallback below would say true). The string
+            // fallback stays for an operand that is also unparsable
+            // (`!= '3.x'` holds at env `garbage` — the specifier is
+            // invalid there, so `packaging` compares the strings).
+            // Both checks are full parses: a two-`+` env is not a
+            // version, and the operand check is strict
+            // (`pep440_parse_strict`) — `'3.12_1'` is not a valid
+            // specifier for `packaging` even though the port's lenient
+            // parse accepts it, so the string fallback is correct
+            // there too.
+            if pep440_parse_with_local(python_version).is_none()
+                && pep440_parse_strict(want).is_some()
+            {
+                return Some(false);
+            }
+            // The lenient comparison below must not run when the
+            // environment value is not a version at all (a two-`+`
+            // value): `packaging` rejects the candidate outright, so
+            // the string fallback applies — the lenient parse would
+            // compare the stripped env against a `_`-normalised
+            // operand and return a version-based True where both
+            // oracles say False (`< '3.12_1'` at env `3.12+foo+bar`).
+            // The strictly-valid-operand case already returned
+            // `Some(false)` above.
+            let env_parses = pep440_parse_with_local(python_version).is_some();
+            let cmp = match compare_versions(python_version, want) {
+                Some(cmp) if !want.contains('+') && env_parses => cmp,
+                _ => {
+                    // `==` / `!=` with a local operand compare with
+                    // the local segment kept (zero-padded):
+                    // `== '3.12+foo'` holds at env `3.12.0+foo`.
+                    // The ordering ops with a local operand keep the
+                    // string fallback (an ordering specifier with a
+                    // local version is invalid), and so does an
+                    // `==` / `!=` whose local-aware comparison fails
+                    // (an unparsable side).
+                    if (op == "==" || op == "!=")
+                        && want.contains('+')
+                        && let Some(cmp) = compare_versions_with_local(python_version, want)
+                    {
+                        return Some(if op == "==" { cmp == 0 } else { cmp != 0 });
+                    }
+                    return Some(match op {
+                        "==" | "<=" | ">=" => python_version == want,
+                        "!=" => python_version != want,
+                        _ => false,
+                    });
+                }
+            };
+            return Some(match op {
                 "==" => cmp == 0,
                 "!=" => cmp != 0,
                 "<" => cmp < 0,
@@ -554,7 +760,7 @@ impl PythonCheck {
                 ">" => cmp > 0,
                 ">=" => cmp >= 0,
                 _ => true,
-            };
+            });
         }
         // Reversed form, e.g. `"3.10" == python_version`: the
         // ordering operators flip (`"3.10" < python_version`
@@ -564,14 +770,153 @@ impl PythonCheck {
         // is wrongly treated as holding.
         static PV_REV_RE: OnceLock<Regex> = OnceLock::new();
         let pv_rev_re = PV_REV_RE.get_or_init(|| {
-            Regex::new(r#"["']([\d.]+)["']\s*(==|!=|<=|>=|<|>)\s*python_version"#)
+            Regex::new(r#"^["']([^"']*)["']\s*(===|~=|==|!=|<=|>=|<|>)\s*(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])"#)
                 .expect("static regex")
         });
         if let Some(caps) = pv_rev_re.captures(atom).ok().flatten() {
             let want = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let op = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let cmp = compare_versions(python_version, want);
-            return match op {
+            // The environment value is the specifier here, so when
+            // it is not a version at all the specifier is invalid
+            // and `packaging` falls back to its `_operators` table:
+            // string equality for `==` / `<=` / `>=`, string
+            // inequality for `!=`, a definite false for `<` / `>`.
+            // `~=` has no entry there, so it stays invalid (`None`).
+            // (`"garbage" == python_version` holds at env `garbage`.)
+            // This runs before the unparsable-candidate guard below:
+            // an invalid specifier falls back to the strings even
+            // when the candidate is not a version either.
+            if op != "===" && pep440_parse(python_version).is_none() {
+                if op == "~=" {
+                    return None;
+                }
+                return Some(match op {
+                    "==" | "<=" | ">=" => want == python_version,
+                    "!=" => want != python_version,
+                    _ => false,
+                });
+            }
+            // The environment value is the specifier here, so its
+            // validity is decided FIRST: a local segment in it makes
+            // the specifier invalid for `~=` and the ordering ops,
+            // and for `==` / `!=` unless the env parses fully with
+            // its local segment kept (a single `+`). When the
+            // specifier is invalid, `packaging` never reaches
+            // `contains()` — it falls back to the string operators
+            // (`~=` has none, so it stays invalid). The candidate
+            // guard below may fire only when the specifier IS valid:
+            // with a local env and an unparsable candidate, `~=` in
+            // an `or` branch must stay invalid, and a two-`+` env
+            // falls back to string equality. `===` is raw string
+            // equality and is unaffected.
+            if python_version.contains('+') && op != "===" {
+                if op == "~=" {
+                    return None;
+                }
+                if op == "==" || op == "!=" {
+                    if pep440_parse_with_local(python_version).is_none() {
+                        // Two `+` segments (or another local shape
+                        // that is not a version): the specifier is
+                        // invalid, string fallback.
+                        return Some(if op == "==" {
+                            python_version == want
+                        } else {
+                            python_version != want
+                        });
+                    }
+                    // Single-`+` env: the specifier is valid — fall
+                    // through to the candidate guard, then the
+                    // local-aware compare below.
+                } else {
+                    return Some(match op {
+                        "<=" | ">=" => want == python_version,
+                        _ => false,
+                    });
+                }
+            }
+            // `~=` needs a specifier with at least two release
+            // segments: the specifier is built from the environment
+            // value, and `~=3` is invalid in `packaging`, so the atom
+            // is invalid (`None`) — the candidate guard below must
+            // not turn it into a definite false. (A single-segment
+            // env with a parseable candidate already returns `None`
+            // from `reversed_compatible_release_holds`; this guard
+            // covers the unparsable candidate, where the candidate
+            // guard would otherwise fire first.)
+            if op == "~=" {
+                let ok = matches!(pep440_parse(python_version), Some(v) if v.release().len() >= 2);
+                if !ok {
+                    return None;
+                }
+            }
+            // The quoted value is the candidate here: if it is not
+            // a version at all, `Specifier.contains` is a definite
+            // false — `packaging` never raises for an unparsable
+            // candidate, it just does not satisfy the specifier.
+            // (`"garbage" == python_version` is false at env 3.12,
+            // and so is `"garbage" != python_version`: the `!=`
+            // specifier does not contain it either.) Returning the
+            // definite false rather than `None` matters: an invalid
+            // candidate must not poison an `or` branch that holds
+            // (`"garbage" == python_version or python_version ==
+            // '3.12'` holds). `===` is raw string equality and is
+            // unaffected, and `in` / `not in` never reach this branch.
+            // This runs after the specifier-validity check above: with
+            // a local env that makes the specifier invalid, that check
+            // already returned (None for `~=`, string fallback else).
+            if op != "===" && pep440_parse_with_local(want).is_none() {
+                return Some(false);
+            }
+            // `==` / `!=` with a local env that parses: compare with
+            // the local segment kept (the specifier is valid here, and
+            // the candidate parses — the guard above returned
+            // otherwise). A candidate without the local segment never
+            // matches `==`.
+            if python_version.contains('+') && (op == "==" || op == "!=") {
+                let cmp = compare_versions_with_local(python_version, want)?;
+                return Some(if op == "==" { cmp == 0 } else { cmp != 0 });
+            }
+            // The specifier is built from the environment value here:
+            // `"3.12" ~= python_version` asks whether the quoted
+            // version satisfies `~= <env>`, and `===` is raw string
+            // equality. A `.*` operand never parses as a version, so
+            // a reversed prefix comparison fails closed (`packaging`
+            // drops the requirement there).
+            if op == "~=" {
+                return Self::reversed_compatible_release_holds(python_version, want);
+            }
+            if op == "===" {
+                return Some(want == python_version);
+            }
+            // PEP 440 exclusion: `<V` excludes pre-releases of V
+            // itself and `>V` excludes post-releases of V itself —
+            // `Specifier('<3.12').contains('3.12a1')` is false even
+            // though `3.12a1 < 3.12`, and
+            // `Specifier('>3.12').contains('3.12.post1')` is false.
+            // `<=` / `>=` include them, and a pre/post-release of a
+            // different version (`"3.11a1" < python_version`) is
+            // unaffected. The forward form has the mirror guard: the
+            // environment value is not always a plain release either.
+            // The bound here is the environment value, so it must
+            // itself be plain: `"3.12a1" < python_version` holds at
+            // env `3.12.post1` (`packaging` 26.3 carves out V's
+            // family only for a plain V).
+            if (op == "<" || op == ">")
+                && let (Some(want_v), Some(env_v)) =
+                    (pep440_parse(want), pep440_parse(python_version))
+                && pep440_same_public(&want_v, &env_v)
+                && env_v.pre().is_none()
+                && env_v.post().is_none()
+                && env_v.dev().is_none()
+                && ((op == "<" && (want_v.pre().is_some() || want_v.dev().is_some()))
+                    || (op == ">" && want_v.post().is_some()))
+            {
+                return Some(false);
+            }
+            // A malformed marker version fails closed: the atom
+            // does not hold.
+            let cmp = compare_versions(python_version, want)?;
+            return Some(match op {
                 "==" => cmp == 0,
                 "!=" => cmp != 0,
                 "<" => cmp > 0,
@@ -579,92 +924,340 @@ impl PythonCheck {
                 ">" => cmp < 0,
                 ">=" => cmp <= 0,
                 _ => true,
-            };
+            });
         }
         // `python_version in "..."` / `not in`: `packaging` does a string
         // containment check, e.g. `python_version in "2.6 2.7"` is false on
         // 3.13.
         static PV_IN_RE: OnceLock<Regex> = OnceLock::new();
         let pv_in_re = PV_IN_RE.get_or_init(|| {
-            Regex::new(r#"python_version\s+(not\s+in|in)\s+["']([^"']*)["']"#)
+            Regex::new(r#"^python_version\s+(not\s+in|in)\s+["']([^"']*)["']"#)
                 .expect("static regex")
         });
         if let Some(caps) = pv_in_re.captures(atom).ok().flatten() {
             let op = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let want = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             let contains = want.contains(python_version);
-            return if op.starts_with("not") {
+            return Some(if op.starts_with("not") {
                 !contains
             } else {
                 contains
-            };
+            });
+        }
+        // Reversed `in`, e.g. `"3.9" in python_version`: `packaging`
+        // does a string containment check with the operands as written,
+        // mirroring the forward form above. Without this the atom falls
+        // through to the fail-closed backstop below, which would call a
+        // holding containment false.
+        static PV_IN_REV_RE: OnceLock<Regex> = OnceLock::new();
+        let pv_in_rev_re = PV_IN_REV_RE.get_or_init(|| {
+            Regex::new(r#"^["']([^"']*)["']\s+(not\s+in|in)\s*(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])"#)
+                .expect("static regex")
+        });
+        if let Some(caps) = pv_in_rev_re.captures(atom).ok().flatten() {
+            let want = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let op = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let contains = python_version.contains(want);
+            return Some(if op.starts_with("not") {
+                !contains
+            } else {
+                contains
+            });
         }
         // `extra` is the requested extra, or `""` when none is
         // requested: `packaging` evaluates markers with `extra == ""`,
         // so only `extra == ""` holds in the default environment.
         if let Some(holds) = Self::string_marker_holds(atom, "extra", extra) {
-            return holds;
+            return Some(holds);
         }
         // sys_platform: we are always on Linux here, mirroring the
         // reference's environment. Evaluate properly instead of the old
         // win32-only heuristic, which wrongly treated
         // `sys_platform == "darwin"` as holding.
         if let Some(holds) = Self::string_marker_holds(atom, "sys_platform", "linux") {
-            return holds;
+            return Some(holds);
         }
         // The port only ever runs on Linux, mirroring the reference's
         // pinned environment.
         if let Some(holds) = Self::string_marker_holds(atom, "os_name", "posix") {
-            return holds;
+            return Some(holds);
         }
         if let Some(holds) = Self::string_marker_holds(atom, "platform_system", "Linux") {
-            return holds;
+            return Some(holds);
         }
         // platform_machine: pinned to x86_64, mirroring the reference's
         // build environment (the audit's python3-cffi FP came from failing
         // closed on `platform_machine != 'aarch64'`).
         if let Some(holds) = Self::string_marker_holds(atom, "platform_machine", "x86_64") {
-            return holds;
+            return Some(holds);
         }
         // platform_python_implementation: pinned to CPython, mirroring the
         // reference environment.
         if let Some(holds) =
             Self::string_marker_holds(atom, "platform_python_implementation", "CPython")
         {
-            return holds;
+            return Some(holds);
         }
         // implementation_name: pinned to `cpython`, the PEP 508 value of
         // `sys.implementation.name` for the CPython interpreter the
         // `platform_python_implementation` pin above already assumes.
         if let Some(holds) = Self::string_marker_holds(atom, "implementation_name", "cpython") {
-            return holds;
+            return Some(holds);
         }
-        // The remaining `default_environment()` keys are not evaluated:
-        // fail closed rather than guess.
-        // The pinned keys stay in the fail-closed loop as a backstop:
-        // `string_marker_holds` above handles the valid comparison forms,
-        // anything else mentioning these keys (e.g. a reversed `in`)
-        // fails closed rather than falling through to `true`.
-        for key in [
+        // A comparison the evaluators above did not match: if it
+        // mentions a variable the port evaluates, the form is not one
+        // the port understands — an unquoted operand, an unknown
+        // operator, a bare variable — so the atom is invalid, not
+        // false. `packaging` rejects the whole marker there, and a
+        // definite `false` would let `not` / `or` turn it into a
+        // holding value (`not python_version == 3.12`,
+        // `python_version >= '3.9' or python_version == 3.12`).
+        for var in [
+            "extra",
             "implementation_name",
-            "implementation_version",
+            "os_name",
             "platform_machine",
             "platform_python_implementation",
+            "platform_system",
+            "python_version",
+            "sys_platform",
+        ] {
+            if Self::mentions_var_outside_quotes(atom, var) {
+                return None;
+            }
+        }
+        // A lookalike variable (`xpython_version`, `myextra`) is not
+        // the key it resembles: the var regexes above are anchored, so
+        // they no longer evaluate it as that key — and it is invalid,
+        // not holding, because `packaging` rejects the unknown key
+        // outright. (A genuinely unknown variable such as `foo` still
+        // holds by the policy below: it resembles no known key.)
+        if Self::mentions_lookalike_var(atom) {
+            return None;
+        }
+        // The remaining `default_environment()` keys are not evaluated:
+        // fail closed rather than guess. The match is on the bare word
+        // outside quotes, not a substring: a quoted value naming a key
+        // (`foo == 'platform_release'`) is a value, not the variable,
+        // so the unknown variable holds by the policy below.
+        for key in [
+            "implementation_version",
             "platform_release",
             "platform_version",
             "python_full_version",
         ] {
-            if atom.contains(key) {
-                return false;
+            if Self::mentions_var_outside_quotes(atom, key) {
+                return Some(false);
             }
         }
-        true
+        // A comparison with no bare-variable operand (`"a" == "b"`,
+        // `"python_version" == "3.12"`) names no environment key at
+        // all: `packaging` rejects it (UndefinedEnvironmentName), so
+        // it is invalid, not holding.
+        if !Self::atom_has_bare_variable_operand(atom) {
+            return None;
+        }
+        Some(true)
+    }
+
+    /// Whether `version`'s release starts with `prefix`'s release
+    /// (zero-padded, so `3.12` matches prefix `3.12.0`): the PEP 440
+    /// prefix match behind `== '3.*'`. `None` when either side is not
+    /// a PEP 440 version, or the prefix is not a plain release (a
+    /// pre-release prefix such as `3.13a.*` is not a prefix
+    /// specifier); an empty prefix (`== '.*'`) never parses either,
+    /// so the caller falls back to the string operators rather than
+    /// matching everything. A differing epoch is a definite false
+    /// (the prefix cannot match), not `None`.
+    fn version_prefix_holds(version: &str, prefix: &str) -> Option<bool> {
+        // A local segment is not part of a prefix specifier:
+        // `packaging` rejects `== '3.12+foo.*'` outright.
+        if prefix.contains('+') {
+            return None;
+        }
+        let current = pep440_parse(version)?;
+        let want = pep440_parse(prefix)?;
+        // The prefix match requires the same epoch: `== '1!3.*'`
+        // holds at env `1!3.12` and fails at env `3.12`. A differing
+        // epoch is a definite false, not invalidity (the string
+        // fallback would give the same answer, but the definite value
+        // must not poison an `or` branch).
+        if current.epoch() != want.epoch() {
+            return Some(false);
+        }
+        if want.pre().is_some() || want.post().is_some() || want.dev().is_some() {
+            return None;
+        }
+        let (cur, pre) = (current.release(), want.release());
+        Some((0..pre.len()).all(|i| cur.get(i).copied().unwrap_or(0) == pre[i]))
+    }
+
+    /// Whether `version` satisfies the compatible-release specifier
+    /// `~= operand`: `>= operand` and a prefix match on the operand
+    /// with its last release segment dropped (`~= '3.10'` is `>= 3.10,
+    /// == 3.*`, so `3.12` holds and `4.0` does not). `None` when the
+    /// operand is not a valid specifier — a single-segment operand
+    /// (`~= '3'`) is invalid in PEP 440, and a `.*` operand never
+    /// parses as a version.
+    fn compatible_release_holds(version: &str, operand: &str) -> Option<bool> {
+        // A local segment is not part of a compatible-release
+        // specifier: `packaging` rejects `~= '3.10+local'`.
+        if operand.contains('+') {
+            return None;
+        }
+        let want = pep440_parse(operand)?;
+        // A compatible-release specifier needs at least two release
+        // segments (`~= '3'` is invalid): this runs before the
+        // candidate and epoch checks below, so an invalid operand
+        // stays invalid (`None`) even when the candidate is
+        // unparsable — the candidate check must not answer
+        // `Some(false)` for a specifier `packaging` rejects.
+        if want.release().len() < 2 {
+            return None;
+        }
+        // The candidate here is the environment value: if the operand
+        // parses but the candidate does not, `Specifier.contains`
+        // is a definite false (an unparsable candidate never
+        // satisfies a specifier), not invalidity — `~=` must not
+        // poison an `or` branch (`python_version ~= '3.10' or
+        // sys_platform == 'linux'` holds at env `garbage`). The
+        // operand is checked first: an invalid operand stays `None`
+        // (`~=` has no `_operators` entry, so `packaging` raises
+        // there and the whole marker is invalid). The candidate must
+        // parse fully (local segment kept): a two-`+` value is not a
+        // version, so `~=` is a definite false there too.
+        let current = match pep440_parse_with_local(version) {
+            Some(v) => v,
+            None => return Some(false),
+        };
+        // The compatible release is `>= operand, == <prefix>.*`, and
+        // the prefix match requires the same epoch: `~= '3.10'` does
+        // not contain `1!3.12`.
+        if current.epoch() != want.epoch() {
+            return Some(false);
+        }
+        let release = want.release();
+        if compare_versions(version, operand)? < 0 {
+            return Some(false);
+        }
+        let prefix = &release[..release.len() - 1];
+        Some((0..prefix.len()).all(|i| current.release().get(i).copied().unwrap_or(0) == prefix[i]))
+    }
+
+    /// Whether the quoted `want` satisfies `~= <env>`: the reversed
+    /// compatible release (`"3.12" ~= python_version` holds on 3.12,
+    /// `"3.10" ~= python_version` does not — the specifier is built
+    /// from the environment value). A local segment on the candidate
+    /// is compared away (`"3.12+foo" ~= python_version` holds).
+    /// `None` when `want` is not a version, or the environment value
+    /// has fewer than two release segments.
+    fn reversed_compatible_release_holds(env: &str, want: &str) -> Option<bool> {
+        // No local check here: the specifier is built from the
+        // environment value (`~= <env>`), and the quoted `want` is
+        // the candidate — `packaging` holds `"3.12+foo" ~=
+        // python_version` (Specifier('~=3.12').contains('3.12+foo')).
+        // The `+` rejection belongs to the forward form only, where
+        // the operand IS the specifier.
+        let env_version = pep440_parse(env)?;
+        let release = env_version.release();
+        if release.len() < 2 {
+            return None;
+        }
+        let want_version = pep440_parse(want)?;
+        // Same epoch requirement as the forward form: `"1!3.12" ~=
+        // python_version` does not hold on 3.12.
+        if want_version.epoch() != env_version.epoch() {
+            return Some(false);
+        }
+        if compare_versions(want, env)? < 0 {
+            return Some(false);
+        }
+        let prefix = &release[..release.len() - 1];
+        Some(
+            (0..prefix.len())
+                .all(|i| want_version.release().get(i).copied().unwrap_or(0) == prefix[i]),
+        )
+    }
+
+    /// The text with quoted spans removed, so checks for variable
+    /// names and `;` see only the comparison structure, never a quoted
+    /// value that happens to mention one (`sys_platform != 'a;b'` has
+    /// no `;` outside quotes; `sys_platform == "python_version"`
+    /// mentions no variable).
+    fn strip_quoted_spans(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut in_quote: Option<char> = None;
+        for c in text.chars() {
+            match in_quote {
+                Some(q) => {
+                    if c == q {
+                        in_quote = None;
+                    }
+                }
+                None => match c {
+                    '"' | '\'' => in_quote = Some(c),
+                    _ => out.push(c),
+                },
+            }
+        }
+        out
+    }
+
+    /// Whether `atom` mentions `var` as a bare word outside any quoted
+    /// string. A quoted occurrence (`sys_platform == "python_version"`)
+    /// does not count: the variable is a value there, not the
+    /// comparison subject.
+    fn mentions_var_outside_quotes(atom: &str, var: &str) -> bool {
+        Self::strip_quoted_spans(atom)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .any(|token| token == var)
+    }
+
+    /// Whether `atom` has a bare-word operand that contains a known
+    /// marker key as a substring without being that key
+    /// (`xpython_version`, `myextra`): a lookalike, not the key.
+    /// Quoted values never count (see [`Self::strip_quoted_spans`]).
+    fn mentions_lookalike_var(atom: &str) -> bool {
+        const KNOWN_VARS: [&str; 12] = [
+            "extra",
+            "implementation_name",
+            "implementation_version",
+            "os_name",
+            "platform_machine",
+            "platform_python_implementation",
+            "platform_release",
+            "platform_system",
+            "platform_version",
+            "python_full_version",
+            "python_version",
+            "sys_platform",
+        ];
+        Self::strip_quoted_spans(atom)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .any(|token| {
+                !token.is_empty()
+                    && KNOWN_VARS
+                        .iter()
+                        .any(|var| token != *var && token.contains(var))
+            })
+    }
+
+    /// Whether `atom` — already validated as a single comparison by
+    /// the shape gate — has a bare-variable operand, i.e. a word
+    /// outside any quoted string other than the `in` / `not in`
+    /// operator words. Quoted strings are values, not variables.
+    fn atom_has_bare_variable_operand(atom: &str) -> bool {
+        Self::strip_quoted_spans(atom)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .any(|token| !matches!(token, "" | "in" | "not"))
     }
 
     /// Evaluate a `var == "value"` / `var != "value"` / `var in "value"` /
     /// `var not in "value"` comparison against a pinned value. Also handles
     /// the reversed `"value" == var` / `"value" != var` form (`==`/`!=` are
-    /// symmetric). Returns `None` when the atom is not such a comparison.
+    /// symmetric) and the reversed `"value" in var` / `"value" not in var`
+    /// form (containment with the operands as written). Returns `None`
+    /// when the atom is not such a comparison.
     fn string_marker_holds(atom: &str, var: &str, pinned: &str) -> Option<bool> {
         // Per-`var` cached regexes: the pattern varies only with `var`,
         // which comes from a small fixed set of call sites.
@@ -678,9 +1271,13 @@ impl PythonCheck {
             ("sys_platform", OnceLock::new()),
         ];
         // Reversed-operand patterns for `"literal" == var` /
-        // `"literal" != var`. Only `==`/`!=` are symmetric; a reversed `in`
-        // is left unmatched so the fail-closed backstop in
-        // `marker_atom_holds` handles it.
+        // `"literal" != var` / `"literal" in var` /
+        // `"literal" not in var`. `==`/`!=` are symmetric; `in` is
+        // containment with the operands as written (`"win32" in
+        // sys_platform` is false on Linux). A reversed `in` must be
+        // matched here: the fail-closed backstop in
+        // `marker_atom_holds_opt` only covers some of these keys, and
+        // the rest would fall through to holding.
         static STRING_MARKER_REV_RES: [(&str, OnceLock<Regex>); 7] = [
             ("extra", OnceLock::new()),
             ("implementation_name", OnceLock::new()),
@@ -702,7 +1299,7 @@ impl PythonCheck {
         // Var on the left: `var == "value"`.
         let re = cell.get_or_init(|| {
             Regex::new(&format!(
-                r#"{var}\s*(==|!=|\bin\b|not\s+in)\s*["']([^"']*)["']"#
+                r#"^{var}\s*(==|!=|\bin\b|not\s+in)\s*["']([^"']*)["']"#
             ))
             .expect("static regex")
         });
@@ -725,14 +1322,21 @@ impl PythonCheck {
             .find(|(v, _)| *v == var)
             .map(|(_, cell)| cell)?;
         let rev_re = rev_cell.get_or_init(|| {
-            Regex::new(&format!(r#"["']([^"']*)["']\s*(==|!=)\s*{var}\b"#)).expect("static regex")
+            Regex::new(&format!(
+                r#"^["']([^"']*)["']\s*(==|!=|\bin\b|not\s+in)\s*(?<![A-Za-z0-9_.]){var}(?![A-Za-z0-9_.])"#
+            ))
+            .expect("static regex")
         });
         let caps = rev_re.captures(atom).ok().flatten()?;
         let want = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let op = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-        match op {
+        // Normalize the operator (e.g. "not  in" -> "not in").
+        let op_norm: String = op.split_whitespace().collect::<Vec<_>>().join(" ");
+        match op_norm.as_str() {
             "==" => Some(want == pinned),
             "!=" => Some(want != pinned),
+            "in" => Some(pinned.contains(want)),
+            "not in" => Some(!pinned.contains(want)),
             _ => None,
         }
     }
@@ -761,13 +1365,14 @@ impl PythonCheck {
     /// `%check`). Deliberate divergence from the reference, ledgered in
     /// `data/divergences/PythonCheck.toml`.
     fn marker_holds_leftover(marker: &str, python_version: &str) -> bool {
-        // A `;` never occurs in a valid marker (see
+        // A `;` outside quotes never occurs in a valid marker (see
         // `extra_names_in_marker`): the egg-info section synthesis
         // stores a `;`-joined remainder verbatim, and the reference
         // drops it as InvalidRequirement. Without this the evaluator's
         // first-matching-key-wins would cherry-pick one comparison out
-        // of the joined string and ignore the rest.
-        if marker.contains(';') {
+        // of the joined string and ignore the rest. A `;` inside a
+        // quoted value is just a value, not a separator.
+        if Self::strip_quoted_spans(marker).contains(';') {
             return false;
         }
         Self::eval_marker_expr(marker, python_version, "")
@@ -779,6 +1384,13 @@ impl PythonCheck {
     /// hold as a whole, so `python_version >= "3.15" and extra ==
     /// "client"` does not count on 3.13 even with the extra requested.
     fn marker_holds_leftover_with_extra(marker: &str, python_version: &str, extra: &str) -> bool {
+        // Same `;` guard as `marker_holds_leftover`: the only caller
+        // passes markers whose extra names came from
+        // `extra_names_in_marker` (empty for `;` markers), so this is
+        // defence in depth against a future caller passing one.
+        if Self::strip_quoted_spans(marker).contains(';') {
+            return false;
+        }
         Self::eval_marker_expr(marker, python_version, extra)
     }
 
@@ -789,14 +1401,15 @@ impl PythonCheck {
     /// requirement declared under an extra counts as declared once that
     /// extra is requested.
     fn extra_names_in_marker(marker: &str) -> Vec<String> {
-        // A `;` never occurs in a valid marker: it separates the
-        // requirement from its marker, and only the egg-info section
-        // synthesis stores a `;`-joined remainder verbatim
-        // (`sys_platform == "win32"; extra == "test"`). The reference
-        // drops that string as InvalidRequirement, so the extra half
-        // must not make the whole marker hold while the other half is
-        // ignored — no names, no extra binding.
-        if marker.contains(';') {
+        // A `;` outside quotes never occurs in a valid marker: it
+        // separates the requirement from its marker, and only the
+        // egg-info section synthesis stores a `;`-joined remainder
+        // verbatim (`sys_platform == "win32"; extra == "test"`). The
+        // reference drops that string as InvalidRequirement, so the
+        // extra half must not make the whole marker hold while the
+        // other half is ignored — no names, no extra binding. A `;`
+        // inside a quoted value (`extra == 'a;b'`) is just a value.
+        if Self::strip_quoted_spans(marker).contains(';') {
             return Vec::new();
         }
         static EXTRA_EQ_RE: OnceLock<Regex> = OnceLock::new();
@@ -860,41 +1473,63 @@ impl PythonCheck {
     }
 
     /// Evaluate a boolean marker expression with `and`/`or`/`not` over the
-    /// single comparisons [`Self::marker_atom_holds`] understands.
+    /// single comparisons [`Self::marker_atom_holds_opt`] understands, failing
+    /// closed on an invalid one (see [`Self::eval_marker_expr_opt`]).
     fn eval_marker_expr(expr: &str, python_version: &str, extra: &str) -> bool {
+        Self::eval_marker_expr_opt(expr, python_version, extra).unwrap_or(false)
+    }
+
+    /// The tri-state form of [`Self::eval_marker_expr`]: `None` when any
+    /// part of the expression is invalid, so `not` cannot negate an
+    /// invalid atom into holding and the connectives cannot join one
+    /// into a verdict — `packaging` rejects the whole marker there, and
+    /// the requirement is dropped.
+    fn eval_marker_expr_opt(expr: &str, python_version: &str, extra: &str) -> Option<bool> {
         let expr = expr.trim();
         // Fail-closed on malformed markers, matching `packaging`.
         if Self::is_malformed_marker(expr) {
-            return false;
+            return None;
         }
         // Strip one layer of outer parentheses, but only when the `(` at
         // index 0 is matched by the final `)`. A bare first/last-character
         // check mangles `(a) or (b)` into `a) or (b)`.
         if let Some(inner) = Self::strip_outer_parens(expr) {
-            return Self::eval_marker_expr(inner, python_version, extra);
+            return Self::eval_marker_expr_opt(inner, python_version, extra);
         }
         // `or` binds loosest.
         if let Some(idx) = find_top_level(expr, "or") {
-            return Self::eval_marker_expr(&expr[..idx], python_version, extra)
-                || Self::eval_marker_expr(&expr[idx + 2..], python_version, extra);
+            let left = Self::eval_marker_expr_opt(&expr[..idx], python_version, extra)?;
+            let right = Self::eval_marker_expr_opt(&expr[idx + 2..], python_version, extra)?;
+            return Some(left || right);
         }
         // Then `and`.
         if let Some(idx) = find_top_level(expr, "and") {
-            return Self::eval_marker_expr(&expr[..idx], python_version, extra)
-                && Self::eval_marker_expr(&expr[idx + 3..], python_version, extra);
+            let left = Self::eval_marker_expr_opt(&expr[..idx], python_version, extra)?;
+            let right = Self::eval_marker_expr_opt(&expr[idx + 3..], python_version, extra)?;
+            return Some(left && right);
         }
-        // `not` prefix.
+        // `not` prefix: invalidity propagates before negation.
         if let Some(rest) = expr.strip_prefix("not ") {
-            return !Self::eval_marker_expr(rest, python_version, extra);
+            return Self::eval_marker_expr_opt(rest, python_version, extra).map(|holds| !holds);
+        }
+        // `not(` — the parenthesis may glue to the operator. The
+        // port's unary `not` is an extension of PEP 508 (which has no
+        // unary `not`); the glued form negates the parenthesised
+        // operand exactly like the spaced form, rather than falling
+        // through to the atom evaluator and matching the comparison
+        // inside it.
+        if expr.starts_with("not(") {
+            return Self::eval_marker_expr_opt(&expr[3..], python_version, extra)
+                .map(|holds| !holds);
         }
         let expr = expr.trim();
         if expr == "true" {
-            return true;
+            return Some(true);
         }
         if expr == "false" {
-            return false;
+            return Some(false);
         }
-        Self::marker_atom_holds(expr, python_version, extra)
+        Self::marker_atom_holds_opt(expr, python_version, extra)
     }
 
     /// The `python_version` marker environment, mirroring the reference:
@@ -962,18 +1597,76 @@ impl PythonCheck {
     }
 }
 
-/// Compare dotted versions: -1, 0, 1.
-fn compare_versions(a: &str, b: &str) -> i32 {
-    let pa: Vec<u64> = a.split('.').filter_map(|p| p.parse().ok()).collect();
-    let pb: Vec<u64> = b.split('.').filter_map(|p| p.parse().ok()).collect();
-    for i in 0..pa.len().max(pb.len()) {
-        let x = pa.get(i).copied().unwrap_or(0);
-        let y = pb.get(i).copied().unwrap_or(0);
-        if x != y {
-            return if x < y { -1 } else { 1 };
-        }
+/// Compare dotted versions: -1, 0, 1; `None` when either side is
+/// not a PEP 440 version. Delegates to pep440_rs (the same parser the
+/// #1024 comparisons use); the hand-rolled segment splitter it
+/// replaces silently dropped non-numeric segments, so a malformed
+/// marker version compared as if its bad segments did not exist.
+/// Callers fail closed on `None`, matching the malformed-marker
+/// policy (`packaging` rejects the version outright).
+fn compare_versions(a: &str, b: &str) -> Option<i32> {
+    let (va, vb) = (pep440_parse(a)?, pep440_parse(b)?);
+    Some(match va.cmp(&vb) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
+}
+
+/// Parse a PEP 440 version string keeping its local segment;
+/// `None` when it is not one. `pep440_parse` drops the local
+/// segment (`#1024`); this one does not, for comparisons where the
+/// local segment matters — a `==` / `!=` specifier built from a
+/// local environment value (`"3.12" == python_version` at env
+/// `3.12+foo` is false, not a match on the stripped `3.12`).
+fn pep440_parse_with_local(text: &str) -> Option<Pep440Version> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
     }
-    0
+    text.replace('_', ".").parse().ok()
+}
+
+/// Parse a PEP 440 version string strictly: no `_` normalisation
+/// and no local-segment stripping — this is `packaging`'s validity,
+/// not the port's lenient one. Used only to decide whether an
+/// operand is a valid specifier for `packaging` (the guards), never
+/// for the comparison itself, where the lenient parse is deliberate
+/// (`1.0_1` is real in the wild; see `pep440_parse`).
+fn pep440_parse_strict(text: &str) -> Option<Pep440Version> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Whether `prefix` is a valid prefix specifier for `==` / `!=`
+/// `.*`: parses strictly as a plain release — no pre/post/dev
+/// segment, no local segment, non-empty. (`== '3.12a1.*'`,
+/// `== '3.12.post1.*'` and `== '3.12+foo.*'` are invalid specifiers
+/// in `packaging`, so the string operators apply there, not the
+/// prefix match.)
+fn pep440_prefix_is_valid(prefix: &str) -> bool {
+    if prefix.contains('+') {
+        return false;
+    }
+    match pep440_parse_strict(prefix) {
+        Some(v) => v.pre().is_none() && v.post().is_none() && v.dev().is_none(),
+        None => false,
+    }
+}
+
+/// Compare two PEP 440 versions keeping their local segments;
+/// `None` when either side is not one. `compare_versions` strips
+/// locals; this one does not.
+fn compare_versions_with_local(a: &str, b: &str) -> Option<i32> {
+    let (va, vb) = (pep440_parse_with_local(a)?, pep440_parse_with_local(b)?);
+    Some(match va.cmp(&vb) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
 }
 
 /// Parse a PEP 440 version string; `None` when it is not one.
@@ -991,6 +1684,19 @@ fn pep440_parse(text: &str) -> Option<Pep440Version> {
     }
     let text = text.split('+').next().unwrap_or("");
     text.replace('_', ".").parse().ok()
+}
+
+/// Whether two PEP 440 versions share the same public version:
+/// same epoch and the same release segments, zero-padded (`3.12`
+/// and `3.12.0` are the same public version; `3.12a1` and
+/// `3.12.post1` are pre/post-releases OF `3.12`, not of `3.11`).
+fn pep440_same_public(a: &Pep440Version, b: &Pep440Version) -> bool {
+    if a.epoch() != b.epoch() {
+        return false;
+    }
+    let (ra, rb) = (a.release(), b.release());
+    let len = ra.len().max(rb.len());
+    (0..len).all(|i| ra.get(i).copied().unwrap_or(0) == rb.get(i).copied().unwrap_or(0))
 }
 
 /// Whether a PEP 440 version is exactly zero: epoch 0, an all-zero
@@ -3041,6 +3747,1253 @@ mod tests {
             "3.12",
             ""
         ));
+    }
+
+    #[test]
+    fn marker_malformed_version_fails_closed() {
+        // `3.` is not a PEP 440 version: the old segment splitter
+        // compared it as `3`, so `python_version > "3."` held on
+        // 3.12. A malformed marker version is a definite false for
+        // every operator except `!=` (see
+        // `marker_invalid_specifier_falls_back_to_string_operators`:
+        // `packaging` falls back to string inequality there, so
+        // `!= "3."` and `!= "3.x"` hold).
+        for atom in [
+            "python_version == \"3.\"",
+            "python_version < \"3.\"",
+            "python_version <= \"3.\"",
+            "python_version > \"3.\"",
+            "python_version >= \"3.\"",
+        ] {
+            assert!(
+                !PythonCheck::marker_atom_holds(atom, "3.12", ""),
+                "{atom} must fail closed"
+            );
+        }
+        // The complete quoted operand reaches PEP 440 in both orders:
+        // a non-version fails closed, a pre-release compares as one.
+        // (`!= "3.x"` is the string-fallback exception above.)
+        for atom in [
+            "python_version == \"3.x\"",
+            "\"3.x\" == python_version",
+            "\"3.x\" != python_version",
+            "python_version >= \"3.13a1\"",
+            "\"3.13a1\" <= python_version",
+        ] {
+            assert!(
+                !PythonCheck::marker_atom_holds(atom, "3.12", ""),
+                "{atom} must fail closed"
+            );
+        }
+        // A well-formed pre-release compares, not fails closed.
+        assert!(PythonCheck::marker_atom_holds(
+            "python_version < \"3.13a1\"",
+            "3.12",
+            ""
+        ));
+        // An unquoted operand is not a PEP 508 comparison at all:
+        // fail closed rather than falling through to holding.
+        assert!(!PythonCheck::marker_atom_holds(
+            "python_version == 3.12",
+            "3.12",
+            ""
+        ));
+        // Well-formed versions still compare.
+        assert!(PythonCheck::marker_atom_holds(
+            "python_version > \"3.10\"",
+            "3.12",
+            ""
+        ));
+        assert!(!PythonCheck::marker_atom_holds(
+            "python_version > \"3.12\"",
+            "3.12",
+            ""
+        ));
+    }
+
+    #[test]
+    fn marker_not_propagates_invalidity() {
+        // `not` negates a holding value; it must not negate an
+        // invalid one into holding: malformed expressions fail closed
+        // before negation, matching `packaging` (the whole marker is
+        // invalid there). The atoms below stay invalid (`None`) — an
+        // unquoted operand, and `~=` with an invalid specifier
+        // (`~=` has no `_operators` entry, so `packaging` raises
+        // UndefinedComparison). A merely false atom negates to true
+        // (see `marker_invalid_specifier_falls_back_to_string_operators`).
+        assert!(!PythonCheck::eval_marker_expr(
+            "not python_version == 3.12",
+            "3.12",
+            ""
+        ));
+        assert!(!PythonCheck::eval_marker_expr(
+            "not python_version ~= '3.10.*'",
+            "3.12",
+            ""
+        ));
+        // A genuinely false comparison still negates to true.
+        assert!(PythonCheck::eval_marker_expr(
+            "not python_version < \"3.9\"",
+            "3.12",
+            ""
+        ));
+        // Invalidity propagates through `and`/`or` as well.
+        assert!(!PythonCheck::eval_marker_expr(
+            "python_version >= \"3.9\" and not python_version ~= '3.10.*'",
+            "3.12",
+            ""
+        ));
+        assert!(!PythonCheck::eval_marker_expr(
+            "python_version < \"3.9\" or python_version == 3.12",
+            "3.12",
+            ""
+        ));
+    }
+
+    #[test]
+    fn marker_plusky_five_inline_cases() {
+        // plusky CR 6392750065: the five inline cases, in order,
+        // against Python `packaging` on 3.12 (packaging 26.3,
+        // python_version pinned to 3.12). The probe failed on
+        // b7b2d431 as [false, false, false, true, true].
+        let cases = [
+            "python_version == '3.*'",
+            "python_version != '2.*'",
+            "python_version ~= '3.10'",
+            "not python_version == 3.12",
+            "python_version >= '3.9' or python_version == 3.12",
+        ];
+        let got: Vec<bool> = cases
+            .iter()
+            .map(|m| PythonCheck::marker_holds(m, "3.12"))
+            .collect();
+        assert_eq!(got, vec![true, true, true, false, false]);
+    }
+
+    #[test]
+    fn marker_specifier_prefix_matching() {
+        // plusky CR 6392750065 comment 1: `==` / `!=` with a `.*`
+        // operand are PEP 440 prefix matches, evaluated with the
+        // operator and operand together — not standalone-version
+        // comparisons. Expected values verified against
+        // `packaging.markers` (26.3, python_version pinned to 3.12).
+        for (marker, expected) in [
+            ("python_version == '3.*'", true),
+            ("python_version != '2.*'", true),
+            ("python_version == '2.*'", false),
+            ("python_version != '3.*'", false),
+            ("python_version == '3.12.*'", true),
+            ("python_version == '3.1.*'", false),
+            ("python_version != '3.1.*'", true),
+            // Zero-padded: `3.12` is `3.12.0` under PEP 440.
+            ("python_version == '3.12.0.*'", true),
+            // A `.*` alone is not a prefix: `packaging` falls back
+            // to the string operators, so `==` is false and `!=` is
+            // true (see
+            // `marker_invalid_specifier_falls_back_to_string_operators`).
+            ("python_version == '.*'", false),
+            ("python_version != '.*'", true),
+            // An ordering operator with a `.*` operand is not a valid
+            // specifier: it fails closed (`packaging` 26.3 agrees).
+            ("python_version > '3.*'", false),
+            ("python_version < '3.*'", false),
+            ("python_version >= '3.*'", false),
+            ("python_version <= '3.*'", false),
+            // A pre-release prefix is not a prefix specifier.
+            ("python_version == '3.13a.*'", false),
+            // Reversed prefix operands never parse as versions.
+            ("\"3.*\" == python_version", false),
+            ("\"2.*\" != python_version", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                expected,
+                "marker: {marker}"
+            );
+        }
+        // OCR pass 5, finding 3: a prefix match requires the same
+        // epoch — `== '1!3.*'` holds at env `1!3.12` and fails at
+        // env `3.12`. All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version == '1!3.*'", "1!3.12", true),
+            ("python_version == '1!3.12.*'", "1!3.12", true),
+            ("python_version != '1!3.*'", "1!3.12", false),
+            ("python_version != '1!3.12.*'", "1!3.12", false),
+            ("python_version == '1!3.*'", "3.12", false),
+            ("python_version != '1!3.*'", "3.12", true),
+            ("python_version == '3.*'", "1!3.12", false),
+            ("python_version != '3.*'", "1!3.12", true),
+            ("python_version == '0!3.*'", "1!3.12", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_compatible_release() {
+        // plusky CR 6392750065 comment 2: `~=` is evaluated before
+        // the fail-closed fallback — `~= '3.10'` is `>= 3.10, == 3.*`.
+        // Both the matching case and the upper bound are pinned.
+        for (marker, expected) in [
+            ("python_version ~= '3.10'", true),
+            ("python_version ~= '3.9'", true),
+            ("python_version ~= '3.12'", true),
+            ("python_version ~= '3.13'", false),
+            ("python_version ~= '4.0'", false),
+            ("python_version ~= '3.12.1'", false),
+            ("python_version ~= '3.10.2'", false),
+            ("python_version ~= '2.7'", false),
+            // A single-segment operand is not a valid `~=` specifier.
+            ("python_version ~= '3'", false),
+            // A `.*` operand never parses as a version.
+            ("python_version ~= '3.12.*'", false),
+            // Reversed: the specifier is built from the environment.
+            ("\"3.12\" ~= python_version", true),
+            ("\"3.13\" ~= python_version", true),
+            ("\"3.10\" ~= python_version", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                expected,
+                "marker: {marker}"
+            );
+        }
+        // The upper bound is on the version, not the marker:
+        // `~= '3.10'` stops holding at 4.0 but holds at 3.15.
+        assert!(!PythonCheck::marker_holds(
+            "python_version ~= '3.10'",
+            "4.0"
+        ));
+        assert!(PythonCheck::marker_holds(
+            "python_version ~= '3.10'",
+            "3.15"
+        ));
+        // OCR pass 5, finding 2: the compatible release is
+        // `>= operand, == <prefix>.*`, and the prefix match requires
+        // the same epoch — `~= '3.10'` does not contain `1!3.12`.
+        // All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version ~= '3.10'", "1!3.12", false),
+            ("python_version ~= '3.12'", "1!3.12", false),
+            ("python_version ~= '1!3.10'", "1!3.12", true),
+            ("\"1!3.12\" ~= python_version", "3.12", false),
+            ("\"1!3.10\" ~= python_version", "3.12", false),
+            ("\"3.12.post1\" ~= python_version", "3.12", true),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_triple_equals_is_raw_string_equality() {
+        // `===` is a PEP 440 specifier operator too: arbitrary
+        // equality with no normalisation (`3.12` is not `3.12.0` as
+        // a string, though `==` equates them as versions).
+        for (marker, expected) in [
+            ("python_version === '3.12'", true),
+            ("python_version === '3.13'", false),
+            ("python_version === '3.12.0'", false),
+            ("\"3.12\" === python_version", true),
+            ("\"3.13\" === python_version", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                expected,
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_unquoted_operand_is_invalid_not_false() {
+        // plusky CR 6392750065 comment 3: an unquoted version is
+        // invalid, not a definite false — invalidity propagates
+        // through `not` and `or` instead of negating or joining a
+        // fail-closed `false` into holding. Expected values verified
+        // against `packaging.markers` (26.3): both markers raise
+        // InvalidMarker there.
+        assert!(!PythonCheck::marker_holds(
+            "not python_version == 3.12",
+            "3.12"
+        ));
+        assert!(!PythonCheck::marker_holds(
+            "python_version >= '3.9' or python_version == 3.12",
+            "3.12"
+        ));
+        // The true-left `or` case: a holding left side must not
+        // rescue an invalid right side.
+        assert!(!PythonCheck::eval_marker_expr(
+            "python_version >= '3.9' or python_version == 3.12",
+            "3.12",
+            ""
+        ));
+        // The same invalidity at the atom level, every operator shape.
+        for atom in [
+            "python_version == 3.12",
+            "python_version != 3.12",
+            "python_version < 3.12",
+            "python_version >= 3.12",
+            "python_version in 3.12",
+            "python_version not in 3.12",
+            "python_version",
+            "python_version = '3.12'",
+            "sys_platform == win32",
+            "os_name == posix",
+            "extra == test",
+        ] {
+            assert!(
+                !PythonCheck::marker_atom_holds(atom, "3.12", ""),
+                "{atom} must fail closed"
+            );
+        }
+        // A quoted operand still compares: the control case.
+        assert!(PythonCheck::marker_atom_holds(
+            "\"3.12\" == python_version",
+            "3.12",
+            ""
+        ));
+    }
+
+    #[test]
+    fn marker_malformed_atoms_fail_closed() {
+        // Siblings of the unquoted-operand finding, same evaluator:
+        // a malformed atom must be invalid, never a definite value
+        // the connectives can flip or join into holding. `packaging`
+        // raises InvalidMarker for each of these.
+        for marker in [
+            // Trailing word after a complete comparison.
+            "sys_platform == 'linux' junk",
+            "python_version == '3.12' garbage",
+            // Trailing operator: the empty side is not an atom.
+            "python_version == '3.12' and",
+            "python_version == '3.12' or",
+            // Bare variable, single `=` (not a PEP 508 operator).
+            "python_version",
+            "python_version = '3.12'",
+        ] {
+            assert!(
+                !PythonCheck::eval_marker_expr(marker, "3.12", ""),
+                "{marker} must fail closed"
+            );
+        }
+        // `not(` glued to its operand negates the parenthesised
+        // comparison, like the spaced form (the port's unary `not`
+        // is an extension of PEP 508, which has no unary `not`).
+        assert!(!PythonCheck::eval_marker_expr(
+            "not(python_version == '3.12')",
+            "3.12",
+            ""
+        ));
+        assert!(PythonCheck::eval_marker_expr(
+            "not(python_version == '3.11')",
+            "3.12",
+            ""
+        ));
+        // A `;` never occurs in a valid marker: the
+        // missing-requirements path drops the whole marker, like the
+        // leftover path already does.
+        assert!(!PythonCheck::marker_holds(
+            "python_version >= '3.9'; sys_platform == 'win32'",
+            "3.12"
+        ));
+    }
+
+    #[test]
+    fn marker_reversed_in_evaluates() {
+        // A reversed `in` / `not in` is containment with the operands
+        // as written. The old code left it unmatched: the fail-closed
+        // backstop answered false for the pinned keys (dropping a
+        // holding containment) and the fall-through answered true for
+        // the rest (activating a non-holding one).
+        for (marker, expected) in [
+            ("\"linux\" in sys_platform", true),
+            ("\"win32\" in sys_platform", false),
+            ("\"linux\" not in sys_platform", false),
+            ("\"win32\" not in sys_platform", true),
+            ("\"x86_64\" in platform_machine", true),
+            ("\"aarch64\" in platform_machine", false),
+            ("\"CPython\" in platform_python_implementation", true),
+            ("\"posix\" in os_name", true),
+            ("\"Linux\" in platform_system", true),
+            ("\"\" in extra", true),
+            ("\"x\" in extra", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds(marker, "3.12", ""),
+                expected,
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_zero_variable_atoms_are_invalid() {
+        // OCR pass 1 low (python.rs:783): a comparison with no
+        // bare-variable operand (`"a" == "b"`,
+        // `"python_version" == "3.12"`) names no environment key:
+        // `packaging` rejects it (UndefinedEnvironmentName, probed on
+        // 26.3), so it is invalid — the old fall-through `Some(true)`
+        // treated the requirement as applicable. Same error kind as
+        // the unquoted-operand finding, in the same helper, and it
+        // activates directly, without needing `not` / `or`.
+        for marker in [
+            "\"a\" == \"b\"",
+            "\"a\" != \"b\"",
+            "\"a\" == \"a\"",
+            "\"a\" in \"b\"",
+            "\"a\" not in \"b\"",
+            "\"python_version\" == \"3.12\"",
+            "\"3.12\" == \"3.12\"",
+        ] {
+            assert!(
+                !PythonCheck::marker_holds(marker, "3.12"),
+                "{marker} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_quoted_semicolon_is_a_value() {
+        // OCR pass 1 nit: the `;` guard is about a `;` outside
+        // quotes — `packaging` accepts `;` inside a quoted value.
+        assert!(PythonCheck::marker_holds("sys_platform != 'a;b'", "3.12"));
+        assert!(!PythonCheck::marker_holds("sys_platform == 'a;b'", "3.12"));
+        assert!(PythonCheck::marker_holds_leftover_with_extra(
+            "extra == 'a;b'",
+            "3.12",
+            "a;b"
+        ));
+        assert_eq!(
+            PythonCheck::extra_names_in_marker("extra == 'a;b'"),
+            vec!["a;b".to_string()]
+        );
+        // A real `;` separator still drops the whole marker.
+        assert!(!PythonCheck::marker_holds(
+            "python_version >= '3.9'; sys_platform == 'win32'",
+            "3.12"
+        ));
+    }
+
+    #[test]
+    fn marker_local_version_specifiers_are_invalid() {
+        // OCR pass 2, finding 3 (and finding 1): a local segment in
+        // the operand. Forward, the specifier is built from the
+        // operand: an ordering specifier with a local version is not
+        // valid in `packaging` (Specifier('<=3.12+foo') raises
+        // InvalidSpecifier), and `== '3.12+foo'` never matches a
+        // candidate without the local segment — so every forward
+        // ordering op and `==` are false, `!=` is true, and `~=`
+        // raises (invalid). Reversed, the specifier is built from
+        // the environment value, so the candidate's local segment is
+        // compared away (`"3.12+foo" == python_version` holds,
+        // `"3.12+foo" ~= python_version` holds). All rows probed
+        // against packaging 26.3 with python_version pinned to 3.12.
+        for (marker, holds) in [
+            ("python_version == '3.12+foo'", false),
+            ("python_version != '3.12+foo'", true),
+            ("python_version < '3.13+foo'", false),
+            ("python_version <= '3.12+foo'", false),
+            ("python_version > '3.11+foo'", false),
+            ("python_version >= '3.12+foo'", false),
+            ("python_version ~= '3.12+foo'", false),
+            ("python_version === '3.12+foo'", false),
+            ("\"3.12+foo\" == python_version", true),
+            ("\"3.12+foo\" != python_version", false),
+            ("\"3.11+foo\" < python_version", true),
+            ("\"3.12+foo\" <= python_version", true),
+            ("\"3.13+foo\" > python_version", true),
+            ("\"3.12+foo\" >= python_version", true),
+            ("\"3.12+foo\" ~= python_version", true),
+            ("\"3.13+foo\" ~= python_version", true),
+            ("\"3.10+foo\" ~= python_version", false),
+            ("\"3.12+foo\" === python_version", false),
+        ] {
+            assert_eq!(PythonCheck::marker_holds(marker, "3.12"), holds, "{marker}");
+        }
+        // A local segment in a prefix specifier is still invalid
+        // forward (`== '3.12+foo.*'` is false, not a prefix match).
+        assert!(!PythonCheck::marker_holds(
+            "python_version == '3.12+foo.*'",
+            "3.12"
+        ));
+        assert!(!PythonCheck::marker_holds(
+            "python_version ~= '3.10+local'",
+            "3.12"
+        ));
+    }
+
+    #[test]
+    fn marker_reversed_local_env_specifier_from_env() {
+        // OCR pass 5, finding 1: in reversed form `packaging` builds
+        // the specifier FROM the environment value, so a local segment
+        // in the env makes ordering specifiers invalid (the
+        // `_operators` fall-through: string equality for `<=` / `>=`,
+        // definite false for `<` / `>`), makes `==` / `!=`
+        // local-sensitive, and makes `~=` invalid. The port stripped
+        // the local and compared as if the env were plain `3.12`.
+        // All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("\"3.12\" == python_version", "3.12+foo", false),
+            ("\"3.12\" != python_version", "3.12+foo", true),
+            ("\"3.12\" < python_version", "3.12+foo", false),
+            ("\"3.12\" <= python_version", "3.12+foo", false),
+            ("\"3.12\" > python_version", "3.12+foo", false),
+            ("\"3.12\" >= python_version", "3.12+foo", false),
+            ("\"3.12\" ~= python_version", "3.12+foo", false),
+            ("\"3.12\" === python_version", "3.12+foo", false),
+            ("\"3.12+foo\" == python_version", "3.12+foo", true),
+            ("\"3.12.0+foo\" == python_version", "3.12+foo", true),
+            ("\"3.12+bar\" == python_version", "3.12+foo", false),
+            ("\"3.12+foo\" != python_version", "3.12+foo", false),
+            ("\"3.13\" < python_version", "3.12+foo", false),
+            ("\"3.11\" > python_version", "3.12+foo", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_reversed_unparsable_candidate_is_definite_false() {
+        // OCR pass 6, finding 1: in reversed form the quoted value is
+        // the candidate, and `Specifier.contains` is a definite false
+        // for a candidate that is not a version — never an error.
+        // The port returned `None` (via `compare_versions`), which
+        // poisoned `or` branches that hold (`"garbage" ==
+        // python_version or python_version == '3.12'` holds in
+        // `packaging`). `!=` is false too: the `!=` specifier does
+        // not contain an unparsable candidate either. All rows
+        // probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("\"garbage\" == python_version", "3.12", false),
+            ("\"garbage\" != python_version", "3.12", false),
+            ("\"3.*\" == python_version", "3.12", false),
+            ("\"garbage\" < python_version", "3.12", false),
+            ("\"garbage\" ~= python_version", "3.12", false),
+            (
+                "\"garbage\" == python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+            (
+                "\"garbage\" != python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+            (
+                "\"3.*\" == python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+            (
+                "\"garbage\" < python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+            (
+                "\"garbage\" ~= python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+            // The local-env variant: the specifier is built from a
+            // local env, but the candidate still does not satisfy it.
+            (
+                "\"garbage\" == python_version or python_version == '3.12'",
+                "3.12+foo",
+                true,
+            ),
+            (
+                "\"garbage\" != python_version or python_version == '3.12'",
+                "3.12+foo",
+                true,
+            ),
+            ("\"garbage\" == python_version", "3.12+foo", false),
+            ("\"garbage\" != python_version", "3.12+foo", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_unparsable_env_is_definite_false() {
+        // OCR pass 6, finding 2: the environment value is the
+        // candidate in forward form, and `Specifier.contains` is a
+        // definite false for a candidate that is not a version. The
+        // port fell through to the string operators, which said
+        // `!=` holds at env `garbage`, and returned `None` for `~=`,
+        // poisoning an `or` branch that holds. The string fallback
+        // stays only when the operand is also unparsable (`!= '3.x'`
+        // holds at env `garbage` — the specifier is invalid there, so
+        // `packaging` compares the strings). All rows probed against
+        // packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version != '3.12'", "garbage", false),
+            ("python_version != '3.*'", "garbage", false),
+            ("python_version == '3.12'", "garbage", false),
+            ("python_version ~= '3.10'", "garbage", false),
+            (
+                "python_version ~= '3.10' or sys_platform == 'linux'",
+                "garbage",
+                true,
+            ),
+            (
+                "python_version != '3.12' or sys_platform == 'linux'",
+                "garbage",
+                true,
+            ),
+            // Operand unparsable too: the string fallback is kept.
+            ("python_version != '3.x'", "garbage", true),
+            ("python_version == '3.x'", "garbage", false),
+            ("python_version < '3.12'", "garbage", false),
+            ("python_version <= '3.12'", "garbage", false),
+            ("python_version > '3.12'", "garbage", false),
+            ("python_version >= '3.12'", "garbage", false),
+            ("python_version === '3.12'", "garbage", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_reversed_unparsable_env_falls_back_to_string_operators() {
+        // OCR pass 6, finding 3: in reversed form the specifier is
+        // built FROM the environment value, so an environment value
+        // that is not a version makes the specifier invalid and
+        // `packaging` falls back to its `_operators` table — string
+        // equality for `==` / `<=` / `>=`, string inequality for
+        // `!=`, a definite false for `<` / `>`. `~=` has no entry
+        // there, so it stays invalid (and the whole marker is
+        // invalid, i.e. false). The port returned `None` for the
+        // unparsable env, dropping a requirement `packaging` holds
+        // (`"garbage" == python_version` holds at env `garbage`).
+        // All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("\"garbage\" == python_version", "garbage", true),
+            ("\"garbage\" <= python_version", "garbage", true),
+            ("\"garbage\" >= python_version", "garbage", true),
+            ("\"garbage\" < python_version", "garbage", false),
+            ("\"garbage\" > python_version", "garbage", false),
+            ("\"garbage\" ~= python_version", "garbage", false),
+            ("\"garbage\" === python_version", "garbage", true),
+            ("\"3.12\" != python_version", "garbage", true),
+            ("\"3.12\" == python_version", "garbage", false),
+            ("\"other\" == python_version", "garbage", false),
+            ("\"other\" != python_version", "garbage", true),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_invalid_prefix_at_unparsable_env_falls_back() {
+        // OCR pass 7, finding 1: the forward prefix guard returned a
+        // definite false for an unparsable env before checking whether
+        // the `.*` operand is a valid prefix specifier at all. For an
+        // invalid prefix the specifier is invalid, so `packaging`
+        // falls back to the string operators — `!=` holds at env
+        // `garbage`. The same strict-validity point applies to the
+        // non-prefix guard (`!= '3.12_1'` holds at env `garbage`:
+        // `'3.12_1'` is not a valid specifier for `packaging`). All
+        // rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version != 'garbage.*'", "garbage", true),
+            ("python_version != 'garbage.*'", "garbage+foo", true),
+            ("python_version != 'garbage.*'", "", true),
+            ("python_version != '.*'", "garbage", true),
+            ("python_version != '.*'", "garbage+foo", true),
+            ("python_version != '.*'", "", true),
+            ("python_version != '3.12a1.*'", "garbage", true),
+            ("python_version != '3.12.post1.*'", "garbage", true),
+            ("python_version != '3.12+foo.*'", "garbage", true),
+            ("python_version != '3.12_1.*'", "garbage", true),
+            ("python_version == 'garbage.*'", "garbage", false),
+            ("python_version == '.*'", "garbage", false),
+            (
+                "python_version != 'garbage.*' or python_version == '3.12'",
+                "garbage",
+                true,
+            ),
+            ("python_version != '3.12_1'", "garbage", true),
+            ("python_version != '3.12_1'", "garbage+foo", true),
+            ("python_version != '3.12_1'", "", true),
+            // A valid prefix still takes the definite-false guard.
+            ("python_version != '3.*'", "garbage", false),
+            ("python_version == '3.*'", "garbage", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_reversed_local_env_specifier_validity_first() {
+        // OCR pass 7, finding 2: the reversed candidate guard ran
+        // before the local-env specifier-validity check, but
+        // `packaging` builds the specifier FROM the env first: when
+        // the env's local segment makes that specifier invalid,
+        // `contains()` is never reached — `~=` raises (the whole
+        // marker is invalid, so an `or` branch must not hold) and
+        // the ordering ops fall back to the string operators. For
+        // `==` / `!=` with a single-`+` local env the specifier IS
+        // valid, so the candidate guard still applies there
+        // (`"garbage" != python_version` is false at env `3.12+foo`).
+        // All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            (
+                "\"garbage\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            (
+                "\"3.*\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            (
+                "\"3.x\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            (
+                "\"garbage.*\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            (
+                "\"\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            (
+                "\".*\" ~= python_version or python_version == '3.12'",
+                "3.12+foo",
+                false,
+            ),
+            ("\"3.12+foo+bar\" <= python_version", "3.12+foo+bar", true),
+            ("\"3.12+foo+bar\" >= python_version", "3.12+foo+bar", true),
+            ("\"3.12+foo+bar\" == python_version", "3.12+foo+bar", true),
+            ("\"garbage\" != python_version", "3.12+foo+bar", true),
+            ("\"garbage\" != python_version", "3.12+foo", false),
+            ("\"garbage\" == python_version", "3.12+foo", false),
+            ("\"3.12\" == python_version", "3.12+foo", false),
+            ("\"3.12+foo\" == python_version", "3.12+foo", true),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_exclusion_requires_plain_bound() {
+        // OCR pass 7, finding 3: both pre/post exclusion guards were
+        // over-broad under packaging 26.3 — they fired whenever env
+        // and bound shared a public release, but 26.3 carves out V's
+        // family only when the bound itself is a plain release (no
+        // pre/post/dev). With a pre/post/dev-carrying bound the
+        // comparison is direct. All rows probed against packaging
+        // 26.3 (including the 256-row </> matrix).
+        for (marker, env, holds) in [
+            ("python_version > '3.12a1'", "3.12.post1", true),
+            ("python_version < '3.12.post1'", "3.12a1", true),
+            ("python_version > '3.12a2'", "3.12.post2", true),
+            ("python_version < '3.12.post2'", "3.12a2", true),
+            ("python_version > '3.12.dev1'", "3.12.post1", true),
+            ("python_version < '3.12b1'", "3.12a1", true),
+            ("python_version > '3.12rc1'", "3.12.post1", true),
+            ("python_version < '3.12a1'", "3.12.dev1", true),
+            ("python_version > '3.12a1'", "3.12", true),
+            ("python_version < '3.12.post1'", "3.12", true),
+            ("python_version > '3.12.post1'", "3.12.post2", true),
+            ("\"3.12a1\" < python_version", "3.12.post1", true),
+            ("\"3.12.post1\" > python_version", "3.12a1", true),
+            ("\"3.12.post1\" > python_version", "3.12a2", true),
+            // Plain-bound pins: the exclusion still applies.
+            ("python_version < '3.12'", "3.12a1", false),
+            ("python_version > '3.12'", "3.12.post1", false),
+            ("python_version < '3.12'", "3.12.dev1", false),
+            ("python_version > '3.12'", "3.12a1", false),
+            ("\"3.12a1\" < python_version", "3.12", false),
+            ("\"3.12.post1\" > python_version", "3.12", false),
+            ("\"3.12.dev1\" < python_version", "3.12", false),
+            ("\"3.12.post1\" > python_version", "3.12.post2", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_two_plus_env_is_unparsable() {
+        // OCR pass 7, finding 4: the forward branch treated a
+        // two-`+` environment value as parseable — `pep440_parse`
+        // strips at the first `+`, so `3.12+foo+bar` passed every
+        // forward "env parses" gate and compared as plain `3.12`,
+        // while `packaging` rejects the env as a candidate outright
+        // (`contains()` is false). The gates now use a full parse;
+        // the local-stripping COMPARISON is kept for single-`+`
+        // envs. All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version == '3.12'", "3.12+foo+bar", false),
+            ("python_version <= '3.12'", "3.12+foo+bar", false),
+            ("python_version >= '3.12'", "3.12+foo+bar", false),
+            ("python_version != '3.12'", "3.12+foo+bar", false),
+            ("python_version > '3.12'", "3.12+foo+bar", false),
+            ("python_version < '3.12'", "3.12+foo+bar", false),
+            ("python_version ~= '3.10'", "3.12+foo+bar", false),
+            ("python_version == '3.*'", "3.12+foo+bar", false),
+            ("python_version != '3.12+foo'", "3.12+foo+bar", false),
+            // Operand unparsable too: the string fallback is kept.
+            ("python_version != '3.x'", "3.12+foo+bar", true),
+            // Single-`+` envs are unaffected.
+            ("python_version == '3.12'", "3.12+foo", true),
+            ("python_version > '3.12'", "3.12+foo", false),
+            ("python_version ~= '3.10'", "3.12+foo", true),
+            ("python_version == '3.*'", "3.12+foo", true),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_compatible_release_validates_operand_first() {
+        // OCR pass 8, finding A: in `compatible_release_holds` the
+        // candidate and epoch checks ran before the operand-validity
+        // check, so a single-segment operand (`~= '3'`) with an
+        // unparsable candidate returned `Some(false)` where
+        // `packaging` raises (the specifier is invalid, so the whole
+        // marker is invalid). That definite false held an `or` branch
+        // and flipped under `not`. The operand is now validated
+        // fully (parse, no `+`, >= 2 segments) before the candidate.
+        // All rows probed against packaging 26.3; the `not (...)`
+        // rows use the port's documented unary-`not` extension
+        // (invalid stays invalid, i.e. false).
+        for (marker, env, holds) in [
+            ("python_version ~= '3'", "3.12+foo+bar", false),
+            ("not (python_version ~= '3')", "3.12+foo+bar", false),
+            (
+                "python_version ~= '3' or sys_platform == 'linux'",
+                "3.12+foo+bar",
+                false,
+            ),
+            (
+                "python_version ~= '3' or python_version == '3.12+foo+bar'",
+                "3.12+foo+bar",
+                false,
+            ),
+            ("not (python_version ~= '0')", "garbage", false),
+            (
+                "python_version ~= '3' or python_version == '1!3.12'",
+                "1!3.12",
+                false,
+            ),
+            (
+                "python_version ~= '3' or sys_platform == 'linux'",
+                "garbage",
+                false,
+            ),
+            ("python_version ~= '3'", "3.12", false),
+            ("python_version ~= '3'", "", false),
+            (
+                "python_version ~= '0' or sys_platform == 'linux'",
+                "3.12+foo+bar",
+                false,
+            ),
+            // Controls: a valid operand with an unparsable candidate
+            // is a definite false, so the `or` branch holds.
+            (
+                "python_version ~= '3.10' or sys_platform == 'linux'",
+                "3.12+foo+bar",
+                true,
+            ),
+            ("python_version ~= '3.10'", "3.12", true),
+            (
+                "python_version ~= '3.10' or sys_platform == 'linux'",
+                "garbage",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_underscore_operand_at_unparsable_env_falls_back() {
+        // OCR pass 8, finding B: the forward non-prefix guard
+        // requires a strictly-valid operand, so for an `_` operand
+        // it did not fire at an unparsable env — and the code fell
+        // through to the lenient comparison, which normalised `_`
+        // to `.` and compared the two-`+` env as plain `3.12`,
+        // returning True where both the raw oracle (invalid
+        // specifier, string operators) and the normalised oracle
+        // (unparsable candidate, `contains` is false) say False.
+        // The lenient comparison never runs at an unparsable env
+        // now. All rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version < '3.12_1'", "3.12+foo+bar", false),
+            ("python_version < '3.12_1'", "3.12+foo+bar+baz", false),
+            ("python_version <= '3.12_1'", "3.12+foo+bar", false),
+            ("python_version <= '3.12_1'", "3.12+foo+bar+baz", false),
+            ("python_version == '3_12'", "3.12+foo+bar", false),
+            ("python_version == '3_12'", "3.12+foo+bar+baz", false),
+            ("python_version <= '3_12'", "3.12+foo+bar", false),
+            ("python_version <= '3_12'", "3.12+foo+bar+baz", false),
+            ("python_version >= '3_12'", "3.12+foo+bar", false),
+            ("python_version >= '3_12'", "3.12+foo+bar+baz", false),
+            ("python_version != '3.12_1'", "3.12+foo+bar", true),
+            ("python_version != '3.12_1'", "3.12+foo+bar+baz", true),
+            ("not (python_version == '3_12')", "3.12+foo+bar", true),
+            (
+                "python_version == '3_12' and sys_platform == 'linux'",
+                "3.12+foo+bar",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_forward_local_operand_compares_with_local_kept() {
+        // OCR pass 8, finding C: the forward branch used raw string
+        // equality for `==` / `!=` with a local operand, missing PEP
+        // 440 zero-padding (`== '3.12+foo'` holds at env `3.12.0+foo`
+        // — the specifier is valid, so `packaging` uses `contains()`).
+        // `==` / `!=` with a local operand now use the local-aware
+        // comparison, as the reversed branch already does; the
+        // ordering ops keep the string fallback (an ordering
+        // specifier with a local version is invalid). All rows probed
+        // against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version == '3.12+foo'", "3.12.0+foo", true),
+            ("python_version != '3.12+foo'", "3.12.0+foo", false),
+            ("python_version == '3.12.0+foo'", "3.12+foo", true),
+            ("python_version != '3.12.0+foo'", "3.12+foo", false),
+            ("python_version == '3.12+foo'", "3.12+foo", true),
+            ("python_version <= '3.12+foo'", "3.12.0+foo", false),
+            ("python_version >= '3.12+foo'", "3.12.0+foo", false),
+            ("python_version < '3.12+foo'", "3.12.0+foo", false),
+            ("python_version == '3.12+foo'", "3.12", false),
+            ("python_version != '3.12+foo'", "3.12", true),
+            ("python_version == '3.12+foo'", "3.12+bar", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_reversed_compatible_release_validates_env_segments_first() {
+        // OCR pass 8, finding D: the reversed candidate guard fired
+        // for `~=` before the env segment-count validity check, so
+        // `"X" ~= python_version` at a single-segment env (`'3'`,
+        // `'0'`) returned a definite false where `packaging` raises
+        // (`~=3` is an invalid specifier, so the whole marker is
+        // invalid). The `~=` specifier validity (env parses with >=
+        // 2 release segments) is now decided before the candidate
+        // guard. All rows probed against packaging 26.3; the
+        // `not (...)` rows use the port's documented unary-`not`
+        // extension (invalid stays invalid, i.e. false).
+        for (marker, env, holds) in [
+            (
+                "\"3.*\" ~= python_version or python_version == '3'",
+                "3",
+                false,
+            ),
+            (
+                "\"garbage\" ~= python_version or sys_platform == 'linux'",
+                "3",
+                false,
+            ),
+            ("not (\"garbage\" ~= python_version)", "3", false),
+            (
+                "\"3.*\" ~= python_version or sys_platform == 'linux'",
+                "0",
+                false,
+            ),
+            ("not (\"3.*\" ~= python_version)", "0", false),
+            // Controls: a parseable candidate at a single-segment env
+            // is invalid, and an unparsable candidate at a valid
+            // multi-segment env is a definite false.
+            ("\"3.10\" ~= python_version", "3", false),
+            ("\"3.12\" ~= python_version", "3", false),
+            ("\"garbage\" ~= python_version", "3.12", false),
+            (
+                "\"garbage\" ~= python_version or python_version == '3.12'",
+                "3.12",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_invalid_specifier_falls_back_to_string_operators() {
+        // OCR pass 2, finding 4: when the operand is not a valid
+        // specifier for the operator, `packaging` falls back to its
+        // `_operators` table (read from packaging 26.3's markers.py)
+        // — string equality for `==` / `<=` / `>=`, string
+        // inequality for `!=`, and a definite false for `<` / `>`.
+        // The atom is a definite value, not invalid: returning
+        // `None` here poisoned `or` / `and` branches that hold
+        // (`python_version > '3.*' or python_version == '3.12'`
+        // holds in `packaging`). `~=` has no `_operators` entry,
+        // so it stays invalid (see `marker_not_propagates_invalidity`).
+        // This supersedes the round-1 fail-closed pin for
+        // `!= '3.x'`: the fail-closed `None` was the poison.
+        for (marker, holds) in [
+            ("python_version == '3.*'", true),
+            ("python_version == '4.*'", false),
+            ("python_version == '.*'", false),
+            ("python_version == '3.x'", false),
+            ("python_version == 'garbage'", false),
+            ("python_version != '3.*'", false),
+            ("python_version != '.*'", true),
+            ("python_version != '3.x'", true),
+            ("python_version != '3.'", true),
+            ("python_version != 'garbage'", true),
+            ("python_version < '3.*'", false),
+            ("python_version <= '3.*'", false),
+            ("python_version > '3.*'", false),
+            ("python_version >= '3.*'", false),
+            ("python_version < 'garbage'", false),
+            ("python_version > '3.x'", false),
+        ] {
+            assert_eq!(PythonCheck::marker_holds(marker, "3.12"), holds, "{marker}");
+        }
+        // The `or` cases from the OCR finding: the invalid-specifier
+        // branch no longer poisons the holding branch.
+        for marker in [
+            "python_version > '3.*' or python_version == '3.12'",
+            "python_version < '3.*' or python_version == '3.12'",
+            "python_version >= '3.*' or python_version == '3.12'",
+            "python_version <= '3.*' or python_version == '3.12'",
+            "python_version != '.*' or python_version == '3.12'",
+            "python_version > '3.x' or python_version == '3.12'",
+            "python_version != '3.x' or python_version == '3.12'",
+            "python_version == '3.x' or python_version == '3.12'",
+        ] {
+            assert!(PythonCheck::marker_holds(marker, "3.12"), "{marker}");
+        }
+        // A definite false still negates to true under the port's
+        // unary-`not` extension (packaging itself rejects bare `not`).
+        assert!(PythonCheck::eval_marker_expr(
+            "not python_version > '3.*'",
+            "3.12",
+            ""
+        ));
+        assert!(PythonCheck::eval_marker_expr(
+            "not python_version == '3.x'",
+            "3.12",
+            ""
+        ));
+    }
+
+    #[test]
+    fn marker_lookalike_variables_are_invalid() {
+        // OCR pass 1 nit: the var regexes are anchored, so a
+        // lookalike is no longer evaluated as the key it resembles —
+        // and it is invalid, not holding, because `packaging`
+        // rejects the unknown key outright.
+        for atom in [
+            "xpython_version == '3.12'",
+            "xpython_version != '3.12'",
+            "myextra == 'test'",
+            "xplatform_release == '6.1.0'",
+        ] {
+            assert!(
+                !PythonCheck::marker_atom_holds(atom, "3.12", ""),
+                "{atom} must fail closed"
+            );
+        }
+        // The unevaluated keys still fail closed on their own name.
+        assert!(!PythonCheck::marker_atom_holds(
+            "platform_release == '6.1.0'",
+            "3.12",
+            ""
+        ));
+        // A quoted value naming a key is a value, not the variable:
+        // the unknown variable holds by policy — and `not` of it is
+        // false, matching `packaging`'s rejection outcome.
+        assert!(PythonCheck::marker_atom_holds(
+            "foo == 'platform_release'",
+            "3.12",
+            ""
+        ));
+        assert!(!PythonCheck::eval_marker_expr(
+            "not foo == 'platform_release'",
+            "3.12",
+            ""
+        ));
+    }
+
+    #[test]
+    fn marker_reversed_variable_suffix_is_invalid() {
+        // OCR pass 2, finding 2: the reversed regexes had no
+        // trailing guard, so `'3.12' == python_versionx` was
+        // evaluated as `python_version` — `packaging` rejects the
+        // unknown key outright (InvalidMarker, probed on 26.3). The
+        // guard is a negative lookahead, not just `\b`: a dotted
+        // suffix (`python_version.foo`) passes `\b` but is equally
+        // invalid (the string reversed regex had the same hole).
+        // Forward lookalikes are covered by
+        // `marker_lookalike_variables_are_invalid`.
+        for atom in [
+            "'3.12' == python_versionx",
+            "'3.1' in python_versionx",
+            "'3.12' ~= python_versionx",
+            "'3.12' == python_version.foo",
+            "'linux' == sys_platform.foo",
+            "'3.12' == sys_platformx",
+        ] {
+            assert!(
+                !PythonCheck::marker_atom_holds(atom, "3.12", ""),
+                "{atom} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_reversed_pre_post_release_of_bound_excluded() {
+        // OCR pass 3, low: PEP 440 excludes pre-releases of the
+        // bound from `<` and post-releases of the bound from `>` —
+        // `Specifier('<3.12').contains('3.12a1')` is false even
+        // though `3.12a1 < 3.12`. The reversed branch flips
+        // `compare_versions`, which does not know the exclusion.
+        // `<=` / `>=` include them, and a pre/post-release of a
+        // different version is unaffected. All rows probed against
+        // packaging 26.3 with python_version pinned to 3.12.
+        for (marker, holds) in [
+            ("\"3.12a1\" < python_version", false),
+            ("\"3.12.dev1\" < python_version", false),
+            ("\"3.12.0a1\" < python_version", false),
+            ("\"3.12b2\" < python_version", false),
+            ("\"3.12rc1\" < python_version", false),
+            ("\"3.12.post1\" > python_version", false),
+            ("\"3.11a1\" < python_version", true),
+            ("\"3.11.dev1\" < python_version", true),
+            ("\"3.13.post1\" > python_version", true),
+            ("\"3.13a1\" > python_version", true),
+            ("\"3.12a1\" <= python_version", true),
+            ("\"3.12.post1\" >= python_version", true),
+            ("\"3.12a1\" == python_version", false),
+            ("\"3.12.post1\" != python_version", true),
+        ] {
+            assert_eq!(PythonCheck::marker_holds(marker, "3.12"), holds, "{marker}");
+        }
+    }
+
+    #[test]
+    fn marker_forward_pre_post_release_env_excluded() {
+        // OCR pass 4, low: the same PEP 440 exclusion, forward form.
+        // The candidate here is the environment value, which is not
+        // always a plain release — `marker_python_version()` takes it
+        // verbatim from config / the `python(abi)` version / the
+        // sitelib path, with no plain-release validation. `<V`
+        // excludes pre-releases of V itself and `>V` excludes
+        // post-releases of V itself, so `python_version < '3.12'` is
+        // false at env `3.12a1` and `python_version > '3.12'` is
+        // false at env `3.12.post1`. `<=` / `>=` include them. All
+        // rows probed against packaging 26.3.
+        for (marker, env, holds) in [
+            ("python_version < '3.12'", "3.12a1", false),
+            ("python_version < '3.12'", "3.12.dev1", false),
+            ("python_version < '3.12'", "3.12.0a1", false),
+            ("python_version > '3.12'", "3.12.post1", false),
+            ("python_version < '3.12'", "3.11a1", true),
+            ("python_version > '3.12'", "3.13.post1", true),
+            ("python_version <= '3.12'", "3.12a1", true),
+            ("python_version >= '3.12'", "3.12.post1", true),
+            ("python_version == '3.12'", "3.12a1", false),
+            ("python_version != '3.12'", "3.12.post1", true),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, env),
+                holds,
+                "{marker} @ {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_missing_require_emission_pins() {
+        // Emission path for both halves of the finding: a valid
+        // dependency gated on a prefix / `~=` marker is wanted, so
+        // its absence fires `python-missing-require`; a malformed
+        // marker drops the requirement, so nothing fires.
+        let config = Config::default();
+        for marker in [
+            "python_version == '3.*'",
+            "python_version != '2.*'",
+            "python_version ~= '3.10'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert_eq!(findings.len(), 1, "marker {marker}: {findings:?}");
+            assert_eq!(findings[0].0, "python-missing-require");
+        }
+        for marker in [
+            "not python_version == 3.12",
+            "python_version >= '3.9' or python_version == 3.12",
+            "sys_platform == win32; extra == 'test'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert!(findings.is_empty(), "marker {marker}: {findings:?}");
+        }
     }
 
     #[test]

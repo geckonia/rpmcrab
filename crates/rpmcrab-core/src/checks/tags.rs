@@ -23,8 +23,9 @@ use librpm::Tag;
 
 use super::is_match;
 use super::shared::{
-    binary_source_key, devel_infix_regex, devel_regex, devel_underscore_regex,
+    UrlShape, binary_source_key, devel_infix_regex, devel_regex, devel_underscore_regex,
     explicit_lib_package_regex, is_ghost_file, macro_regex, source_package_keys, source_pkg_name,
+    url_shape,
 };
 use super::spdx::suggest_licenses;
 use crate::check::{Check, add_info, make_finding};
@@ -1900,12 +1901,7 @@ impl TagsCheck {
             let url = pkg.tag_str(tag).unwrap_or_default();
             self.unexpanded_macros(out, pkg, tagname, std::slice::from_ref(&url), true);
             if !url.is_empty() {
-                let (scheme, netloc) = split_url(&url);
-                let bad_scheme = !["http", "https", "ftp", "obs"].contains(&scheme.as_str());
-                if scheme.is_empty()
-                    || netloc.is_empty()
-                    || !netloc.contains('.')
-                    || bad_scheme
+                if !url_tag_is_valid(&url)
                     || self
                         .invalid_url_regex
                         .as_ref()
@@ -2264,16 +2260,18 @@ fn has_forbidden_controlchars(s: &str) -> Option<&str> {
     }
 }
 
-/// Split a URL into `(scheme, netloc)`, lowercasing the scheme.
-fn split_url(url: &str) -> (String, String) {
-    match url.find("://") {
-        Some(i) => {
-            let scheme = url[..i].to_lowercase();
-            let rest = &url[i + 3..];
-            let netloc = rest.split('/').next().unwrap_or("").to_string();
-            (scheme, netloc)
+/// Whether a `URL`/`DistURL`/`BugURL` tag value is valid: it parses
+/// (see [`UrlShape`]) with a non-empty dotted host and a scheme the
+/// reference allows (`http`, `https`, `ftp`, `obs`). Anything the
+/// `url` crate rejects — a bad port, a space in the host, an empty
+/// host — warns now, where the old text split stayed silent on the
+/// raw netloc (see [`UrlShape`] for the enumerated cases).
+fn url_tag_is_valid(url: &str) -> bool {
+    match url_shape(url) {
+        UrlShape::WithHost { scheme, host } => {
+            ["http", "https", "ftp", "obs"].contains(&scheme.as_str()) && host.contains('.')
         }
-        None => (String::new(), String::new()),
+        _ => false,
     }
 }
 
@@ -2285,19 +2283,23 @@ fn changelog_in_future(changelog_time: i64, now: i64) -> bool {
 }
 
 /// Format a Unix timestamp as `YYYY-MM-DD` (UTC).
+///
+/// The civil conversion is the `time` crate's
+/// (`OffsetDateTime::from_unix_timestamp`); the hand-rolled Howard
+/// Hinnant implementation it replaces is deleted. `time` covers years
+/// 0..=9999 — every timestamp in the pinned matrix and every real RPM
+/// changelog time. A crafted header outside that range renders as the
+/// raw timestamp instead of panicking.
 fn format_date(ts: i64) -> String {
-    // Days since epoch, Howard Hinnant's algorithm.
-    let days = ts.div_euclid(86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{:02}-{:02}", y + if m <= 2 { 1 } else { 0 }, m, d)
+    match time::OffsetDateTime::from_unix_timestamp(ts) {
+        Ok(dt) => format!(
+            "{:04}-{:02}-{:02}",
+            dt.year(),
+            u8::from(dt.month()),
+            dt.day()
+        ),
+        Err(_) => ts.to_string(),
+    }
 }
 
 impl Check for TagsCheck {
@@ -3084,8 +3086,9 @@ mod tests {
         }
     }
 
-    /// Date boundaries for [`format_date`] (Howard Hinnant's algorithm):
-    /// epoch, pre-epoch negatives, leap days, month/year wraps, far future.
+    /// Date boundaries for [`format_date`] (the `time` crate's civil
+    /// conversion): epoch, pre-epoch negatives, leap days, month/year
+    /// wraps, far future.
     #[test]
     fn format_date_boundaries() {
         let cases: &[(i64, &str)] = &[
@@ -3105,6 +3108,64 @@ mod tests {
         ];
         for (ts, expected) in cases {
             assert_eq!(&format_date(*ts), expected, "ts {ts}");
+        }
+    }
+
+    /// The tags URL rule over the `url`-crate parse: the pinned
+    /// matrix plus the deliberate divergences (see [`UrlShape`]).
+    #[test]
+    fn url_tag_validity_pins_malformed_urls() {
+        // Valid: allowed scheme, dotted host.
+        for url in [
+            "https://example.com/foo.tar.gz",
+            "http://example.com:80/",
+            "http://user:pass@example.com/",
+            "ftp://ftp.example.com/pub/",
+            "http://127.0.0.1/",
+            "http://example.com?x",
+            "HTTP://EXAMPLE.COM/x",
+        ] {
+            assert!(super::url_tag_is_valid(url), "{url} must be valid");
+        }
+        // Invalid: no URL, no host, undotted host, disallowed scheme.
+        for url in [
+            "codequery-0.08.tar.gz",
+            "http://",
+            "http://?query",
+            "http://#frag",
+            "https://localhost/x",
+            "obs://build/foo",
+            "gopher://example.com/",
+            "mailto:foo@bar",
+            "file:///tmp/x",
+            "http://[::1/",
+            "https:example.com/?next=https://other.org/",
+        ] {
+            assert!(!super::url_tag_is_valid(url), "{url} must be invalid");
+        }
+        // Deliberate divergences: malformed URLs the old text split
+        // stayed silent on now warn.
+        for url in [
+            "http://example.com:99999/",
+            "http://example.com:abc/",
+            "http://exa mple.com/",
+            "http://?x.y/",
+            "http://#a.b/",
+        ] {
+            assert!(!super::url_tag_is_valid(url), "{url} must be invalid");
+        }
+        // Percent-decoded host is genuinely dotted: quiet now.
+        assert!(super::url_tag_is_valid("http://example%2Ecom/"));
+        // WHATWG-normalised hosts are accepted, deliberately:
+        // numeric and hex IPv4 and the ideographic full stop
+        // normalise to dotted hosts (ledgered in
+        // data/divergences/TagsCheck.toml).
+        for url in [
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://example。com/",
+        ] {
+            assert!(super::url_tag_is_valid(url), "{url} must be valid");
         }
     }
 
