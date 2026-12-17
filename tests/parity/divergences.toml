@@ -5254,7 +5254,7 @@ since = "0.4.5"
 case = "global"
 check = "invalid-url"
 kind = "behaviour"
-reason = "The tags URL rule judges the WHATWG parse (UrlShape in checks/shared.rs), not the reference's text netloc (TagsCheck.py): a bad port or a space in the host warns where the reference stays silent on the dotted text netloc (`http://example.com:99999/`, `http://example.com:abc/`, `http://exa mple.com/`, `http://?x.y/`, `http://#a.b/`), while a percent-decoded dotted host passes where the reference rejects it (`http://example%2Ecom/`), and WHATWG-normalised hosts pass where the reference's netloc carries no dot (`http://2130706433/` and `http://0x7f000001/` normalise to 127.0.0.1, `http://example。com/` to example.com). Pinned by url_tag_validity_pins_malformed_urls and url_shape_classifies_pinned_cases."
+reason = "The tags URL rule judges the WHATWG parse (UrlShape in checks/shared.rs), not the reference's text netloc (TagsCheck.py): a bad port or a space in the host warns where the reference stays silent on the dotted text netloc (`http://example.com:99999/`, `http://example.com:abc/`, `http://exa mple.com/`), while a percent-decoded dotted host passes where the reference rejects it (`http://example%2Ecom/`), and WHATWG-normalised hosts pass where the reference's netloc carries no dot (`http://2130706433/` and `http://0x7f000001/` normalise to 127.0.0.1, `http://example。com/` to example.com). Pinned by url_tag_validity_pins_malformed_urls and url_shape_classifies_pinned_cases."
 since = "0.4.7"
 
 [[divergence]]
