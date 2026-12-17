@@ -552,7 +552,9 @@ impl PythonCheck {
     /// (`PythonCheck.py:139-143`); the port mirrors that for the keys it
     /// knows and fails closed for the remaining `default_environment()`
     /// keys (ledgered in divergences.toml). A variable that is not a PEP
-    /// 508 environment key is still treated as holding.
+    /// 508 environment key is invalid, not holding: `packaging` rejects
+    /// the marker outright (UndefinedEnvironmentName), so the atom
+    /// returns `None` (see [`Self::bare_var_operands_are_recognized`]).
     fn marker_atom_holds_opt(atom: &str, python_version: &str, extra: &str) -> Option<bool> {
         let atom = atom.trim();
         // Normalize `packaging`'s legacy variable spellings to their
@@ -594,6 +596,17 @@ impl PythonCheck {
             atom.rsplit([' ', '\t']).next(),
             Some("not" | "and" | "or" | "in")
         ) {
+            return None;
+        }
+        // Reject unrecognized bare names: after alias normalization
+        // every bare-variable operand must be a PEP 508 environment
+        // key — `packaging` rejects an unknown name outright
+        // (UndefinedEnvironmentName), so the atom is invalid, not
+        // holding (plusky CR 6401833728 comment 2). This runs before
+        // the dispatchers and before the fail-closed loop below, so
+        // an unrecognized name is invalid even beside an unevaluated
+        // key (`python_full_version == foo`).
+        if !Self::bare_var_operands_are_recognized(atom) {
             return None;
         }
         // python_version comparisons, e.g. `python_version < "3.10"`.
@@ -1147,16 +1160,19 @@ impl PythonCheck {
         // the key it resembles: the var regexes above are anchored, so
         // they no longer evaluate it as that key — and it is invalid,
         // not holding, because `packaging` rejects the unknown key
-        // outright. (A genuinely unknown variable such as `foo` still
-        // holds by the policy below: it resembles no known key.)
+        // outright. (A genuinely unknown variable such as `foo` is
+        // invalid too — the unrecognized-name check above rejects it
+        // before this point; this check stays as the named guard for
+        // names that embed a known key.)
         if Self::mentions_lookalike_var(atom) {
             return None;
         }
         // The remaining `default_environment()` keys are not evaluated:
         // fail closed rather than guess. The match is on the bare word
         // outside quotes, not a substring: a quoted value naming a key
-        // (`foo == 'platform_release'`) is a value, not the variable,
-        // so the unknown variable holds by the policy below.
+        // (`foo == 'platform_release'`) is a value, not the variable
+        // (the bare `foo` is unrecognized and rejected by the check
+        // above, so this loop never sees it as a variable).
         for key in [
             "implementation_version",
             "platform_release",
@@ -1174,7 +1190,13 @@ impl PythonCheck {
         if !Self::atom_has_bare_variable_operand(atom) {
             return None;
         }
-        Some(true)
+        // Unreachable in practice: every bare operand that reaches
+        // here is a recognized key (the unrecognized-name check above
+        // rejects the rest), and a recognized key is caught by the
+        // evaluated-var guard or the fail-closed loop above. Invalid
+        // rather than holding, so the fallthrough can never resurrect
+        // an unknown variable if those guards ever change.
+        None
     }
 
     /// Whether `version`'s release starts with `prefix`'s release
@@ -1429,7 +1451,12 @@ impl PythonCheck {
     /// or an unknown word (`python_version == foo`) stays invalid
     /// (the guard below), and `~=` (always) / `===` on a
     /// non-version key are UndefinedComparison there, so they stay
-    /// invalid too. Without this the guard returned `None` for the
+    /// invalid too. A known but unevaluated left-hand variable
+    /// (`python_full_version`, `platform_release`, ...) is false,
+    /// not invalid, per the fail-closed policy for those keys — so a
+    /// valid sibling in an `or` still counts (plusky CR 6401833728
+    /// comment 1); `~=` stays invalid there as well, because the
+    /// right-hand NAME is not a version specifier. Without this the guard returned `None` for the
     /// right branch and poisoned the whole `or`
     /// (`python_version == '3.12' or python_version ==
     /// python_version` lost its warning; plusky CR 6400524969
@@ -1469,10 +1496,36 @@ impl PythonCheck {
         let var1 = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let op = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         let var2 = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-        let lhs_value = evaluated.iter().find(|(v, _)| *v == var1)?.1;
+        // Validate both variable names first: an unknown word on
+        // either side is not a var==var comparison (the guard in
+        // `marker_atom_holds_opt` decides it). A known but
+        // unevaluated left-hand variable keeps its `None` marker for
+        // the fail-closed branch below instead of bailing with `?`.
+        let lhs_value = match evaluated.iter().find(|(v, _)| *v == var1) {
+            Some((_, value)) => Some(*value),
+            None if KNOWN_UNEVALUATED.contains(&var1) => None,
+            None => return None,
+        };
         if !evaluated.iter().any(|(v, _)| *v == var2) && !KNOWN_UNEVALUATED.contains(&var2) {
             return None;
         }
+        // A known but unevaluated left-hand variable: the comparison
+        // is false per the fail-closed policy for those keys (see the
+        // unevaluated-keys loop in `marker_atom_holds_opt`), not
+        // invalid — so a valid sibling in an `or` still counts
+        // (plusky CR 6401833728 comment 1). `~=` is the exception:
+        // `packaging` raises UndefinedComparison there because the
+        // right-hand NAME is not a version specifier, so it stays
+        // invalid.
+        let lhs_value = match lhs_value {
+            Some(value) => value,
+            None => {
+                if op.trim() == "~=" {
+                    return None;
+                }
+                return Some(false);
+            }
+        };
         // `packaging`'s `_operators` table: `<` / `>` are always
         // false, `<=` / `>=` are string equality; `==` / `!=` are
         // string equality / inequality; `in` / `not in` are string
@@ -1513,28 +1566,29 @@ impl PythonCheck {
     /// (`xpython_version`, `myextra`): a lookalike, not the key.
     /// Quoted values never count (see [`Self::strip_quoted_spans`]).
     fn mentions_lookalike_var(atom: &str) -> bool {
-        const KNOWN_VARS: [&str; 12] = [
-            "extra",
-            "implementation_name",
-            "implementation_version",
-            "os_name",
-            "platform_machine",
-            "platform_python_implementation",
-            "platform_release",
-            "platform_system",
-            "platform_version",
-            "python_full_version",
-            "python_version",
-            "sys_platform",
-        ];
         Self::strip_quoted_spans(atom)
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
             .any(|token| {
                 !token.is_empty()
-                    && KNOWN_VARS
+                    && KNOWN_MARKER_VARS
                         .iter()
                         .any(|var| token != *var && token.contains(var))
             })
+    }
+
+    /// Whether every bare-variable operand in `atom` — a word outside
+    /// any quoted string, other than the `in` / `not in` operator words
+    /// — is a recognized PEP 508 environment key. An unrecognized bare
+    /// name (`python_verison`, `sys_platfrom`, `foo`, `PYTHON_VERSION`)
+    /// is not an environment key at all: `packaging` rejects the marker
+    /// outright (UndefinedEnvironmentName), so the atom is invalid, not
+    /// holding (plusky CR 6401833728 comment 2). Runs after alias
+    /// normalization, so `sys.platform` counts as `sys_platform`.
+    fn bare_var_operands_are_recognized(atom: &str) -> bool {
+        Self::strip_quoted_spans(atom)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .filter(|token| !matches!(*token, "" | "in" | "not"))
+            .all(|token| KNOWN_MARKER_VARS.contains(&token))
     }
 
     /// Whether `atom` — already validated as a single comparison by
@@ -1965,6 +2019,24 @@ fn pep440_parse_strict(text: &str) -> Option<Pep440Version> {
     }
     text.parse().ok()
 }
+
+/// The PEP 508 `default_environment()` keys: the only bare-variable
+/// names a marker may use. Anything else is not an environment key —
+/// `packaging` rejects it outright (UndefinedEnvironmentName).
+const KNOWN_MARKER_VARS: [&str; 12] = [
+    "extra",
+    "implementation_name",
+    "implementation_version",
+    "os_name",
+    "platform_machine",
+    "platform_python_implementation",
+    "platform_release",
+    "platform_system",
+    "platform_version",
+    "python_full_version",
+    "python_version",
+    "sys_platform",
+];
 
 /// A quoted string through its matching delimiter (`"..."` or
 /// `'...'`). The regex engine has no backreferences in the patterns
@@ -4629,6 +4701,145 @@ mod tests {
     }
 
     #[test]
+    fn marker_plusky_cr_6401833728_cases() {
+        // plusky CR 6401833728: two missed and two spurious
+        // `python-missing-require` findings, reproduced with
+        // `Requires-Dist: w6marker; <marker>` and only python3-other
+        // provided, against packaging 26.0 on Linux with
+        // python_version=3.12. All rows probed against
+        // `packaging.markers` 26.3 (26.0 and 26.3 agree on these
+        // markers).
+        for (marker, holds) in [
+            // Missed (comment 1): the unevaluated left-hand
+            // variable is false, not invalid, so the holding
+            // sibling counts.
+            (
+                "python_version == '3.12' or python_full_version == python_version",
+                true,
+            ),
+            (
+                "python_version == '3.12' or platform_release == sys_platform",
+                true,
+            ),
+            // Spurious (comment 2): a misspelled variable is not
+            // an environment key — `packaging` rejects the marker
+            // outright.
+            ("python_verison == '3.9'", false),
+            ("sys_platfrom == 'win32'", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                holds,
+                "marker: {marker}"
+            );
+        }
+        // Invalidity, not mere falsity: an invalid atom poisons
+        // the whole `or` — a holding sibling must not rescue it.
+        for marker in [
+            "python_version == '3.12' or python_verison == '3.9'",
+            "python_version == '3.12' or sys_platfrom == 'win32'",
+            "python_version == '3.12' or foo == 'platform_release'",
+        ] {
+            assert!(
+                !PythonCheck::marker_holds(marker, "3.12"),
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6401833728_siblings() {
+        // Sibling shapes around CR 6401833728, same shared-layer
+        // fixes: unevaluated left-hand variables in var==var
+        // comparisons, and unrecognized bare names. All rows probed
+        // against `packaging.markers` 26.3 (python_version pinned to
+        // 3.12), except the `!=` / `not in` rows, which the port
+        // fails closed per the ledgered policy for unevaluated keys
+        // (`packaging` evaluates the real value there).
+        for (marker, holds) in [
+            // Unevaluated LHS, other keys (comment 1).
+            (
+                "python_version == '3.12' or implementation_version == python_version",
+                true,
+            ),
+            (
+                "python_version == '3.12' or platform_version == sys_platform",
+                true,
+            ),
+            ("python_full_version == python_version", false),
+            ("platform_release == sys_platform", false),
+            ("implementation_version == python_version", false),
+            ("platform_version == sys_platform", false),
+            // `~=` with a variable-name operand is
+            // UndefinedComparison in `packaging` — it stays invalid,
+            // not false, even beside a holding sibling.
+            ("python_full_version ~= python_version", false),
+            ("platform_release ~= sys_platform", false),
+            (
+                "python_version == '3.12' or python_full_version ~= python_version",
+                false,
+            ),
+            // `===` with an unevaluated LHS is a definite false
+            // (the value is version-like in the real environment).
+            ("python_full_version === python_version", false),
+            // `!=` / `not in` with an unevaluated LHS: `packaging`
+            // evaluates the real value (true here); the port fails
+            // closed per the ledgered unevaluated-keys policy.
+            ("python_full_version != python_version", false),
+            ("python_full_version not in python_version", false),
+            // Unrecognized bare names (comment 2): misspellings of
+            // every shape, a case-mismatched key, and a wholly
+            // unknown name — all invalid, never holding.
+            ("python_versoin == '3.9'", false),
+            ("python_versionn == '3.9'", false),
+            ("sys_platformd == 'win32'", false),
+            ("PYTHON_VERSION == '3.12'", false),
+            ("foo == 'platform_release'", false),
+            ("foo == 'bar'", false),
+            // An unrecognized name stays invalid even beside an
+            // unevaluated key — the fail-closed `false` for the known
+            // key must not mask it.
+            ("python_full_version == foo", false),
+            ("foo == python_full_version", false),
+            (
+                "python_version == '3.12' or python_full_version == foo",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                holds,
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6401833728_emission() {
+        // plusky CR 6401833728, emission level: `Requires-Dist:
+        // w6marker; <marker>` with only python3-other provided.
+        // The two missed markers hold, so their absence fires; the
+        // two spurious ones are invalid, so nothing fires.
+        let config = Config::default();
+        for marker in [
+            "python_version == '3.12' or python_full_version == python_version",
+            "python_version == '3.12' or platform_release == sys_platform",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert_eq!(findings.len(), 1, "marker {marker}: {findings:?}");
+            assert_eq!(findings[0].0, "python-missing-require");
+        }
+        for marker in ["python_verison == '3.9'", "sys_platfrom == 'win32'"] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert!(findings.is_empty(), "marker {marker}: {findings:?}");
+        }
+    }
+
+    #[test]
     fn marker_specifier_prefix_matching() {
         // plusky CR 6392750065 comment 1: `==` / `!=` with a `.*`
         // operand are PEP 440 prefix matches, evaluated with the
@@ -5627,10 +5838,13 @@ mod tests {
             "3.12",
             ""
         ));
-        // A quoted value naming a key is a value, not the variable:
-        // the unknown variable holds by policy — and `not` of it is
-        // false, matching `packaging`'s rejection outcome.
-        assert!(PythonCheck::marker_atom_holds(
+        // A quoted value naming a key is a value, not the variable
+        // — but the bare name is unrecognized, so the atom is
+        // invalid, not holding (plusky CR 6401833728 comment 2:
+        // unrecognized bare names are rejected after alias
+        // normalization). `not` of it stays false: the invalid atom
+        // fails closed instead of negating into holding.
+        assert!(!PythonCheck::marker_atom_holds(
             "foo == 'platform_release'",
             "3.12",
             ""
