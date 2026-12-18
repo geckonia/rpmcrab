@@ -2490,6 +2490,10 @@ pub struct FilesCheck {
     python_default_version: String,
     /// Probed `gzip`, `bzip2`, `xz`, `zstd`, in that order.
     decompressors: [Tool; 4],
+    /// Per-decompressor need, in the same order: checked input
+    /// actually reached that decompressor (`check-skipped` gate).
+    /// `Cell` because the decompression paths take `&self`.
+    decompressors_needed: [std::cell::Cell<bool>; 4],
     /// Session state for `dangling-relative-symlink` (issue #547): the
     /// file names shipped by every package seen since the last export,
     /// and the relative links no single package resolved. The finding
@@ -2661,6 +2665,7 @@ impl FilesCheck {
             python_default_version: get_str("PythonDefaultVersion"),
             decompressors: ["gzip", "bzip2", "xz", "zstd"]
                 .map(|name| Tool::probe(&source, name, &[]).0),
+            decompressors_needed: [const { std::cell::Cell::new(false) }; 4],
             session_files: HashSet::new(),
             session_non_ghost_files: HashSet::new(),
             session_regular_files: HashSet::new(),
@@ -2895,7 +2900,9 @@ impl Check for FilesCheck {
     fn skipped(&self) -> Vec<String> {
         self.decompressors
             .iter()
-            .filter(|tool| !tool.is_present())
+            .zip(&self.decompressors_needed)
+            .filter(|(tool, needed)| needed.get() && !tool.is_present())
+            .map(|(tool, _)| tool)
             .map(|tool| {
                 format!(
                     "{} not found: compressed-file contents not checked",
@@ -6336,7 +6343,14 @@ impl FilesCheck {
         } else {
             return None;
         };
-        self.decompressors.iter().find(|t| t.name() == name)
+        let tool = self.decompressors.iter().find(|t| t.name() == name)?;
+        // Every caller reaches this only for input whose contents
+        // are judged through the decompressor (a compressed man
+        // page), so the lookup itself records the need.
+        if let Some(index) = self.decompressors.iter().position(|t| t.name() == name) {
+            self.decompressors_needed[index].set(true);
+        }
+        Some(tool)
     }
 
     /// The decompressed bytes of `path` through `fname`'s decompressor.

@@ -81,9 +81,10 @@ pub struct Lint {
     /// The last processed package's audit context (`_last_pkg`): name, arch,
     /// whether it is a spec.
     last_pkg: Option<(String, Option<String>, bool)>,
-    /// Run-level skipped reasons that belong to no check (the pkg
-    /// layer's libmagic probe), reported with the checks' own.
-    extra_skipped: Vec<String>,
+    /// `check-skipped` details collected from worker results, in
+    /// replay order, duplicates included; reported deduplicated by
+    /// [`Lint::report_skipped_checks`].
+    collected_skipped: Vec<String>,
 }
 
 impl Lint {
@@ -116,7 +117,7 @@ impl Lint {
             had_fatal_error: false,
             fatals: Vec::new(),
             last_pkg: None,
-            extra_skipped: Vec::new(),
+            collected_skipped: Vec::new(),
         })
     }
 
@@ -220,6 +221,7 @@ impl Lint {
             self.had_fatal_error = true;
         }
         self.filter.merge_from(result.filter);
+        self.collected_skipped.extend(result.skipped);
         for (name, state) in result.states {
             if let Some(check) = self.checks.iter_mut().find(|c| c.name() == name) {
                 check.import_state(state);
@@ -324,19 +326,14 @@ impl Lint {
         }
     }
 
-    /// Record a run-level skipped reason that belongs to no check
-    /// (the pkg layer's libmagic probe: its absence degrades every
-    /// magic-gated sub-check at once). Reported by
-    /// [`Lint::report_skipped_checks`] with the checks' own reasons.
-    pub fn add_skipped_reason(&mut self, reason: String) {
-        self.extra_skipped.push(reason);
-    }
-
-    /// Every sub-check that could not run because an external input
-    /// (tool, dictionary) is absent becomes a `check-skipped` warning,
-    /// once per reason, on the last processed package. Without this a
-    /// clean result is indistinguishable from a check that never ran
-    /// (#1753). The reference crashes on some absent tools and is
+    /// Every sub-check that could not run on checked input because
+    /// an external input (tool, dictionary) it needed is absent
+    /// becomes a `check-skipped` warning, once per reason, on the
+    /// last processed package. Reasons are collected from the worker
+    /// instances that checked each package, so a reason exists only
+    /// where the input actually needed the absent tool. Without this
+    /// a clean result is indistinguishable from a check that never
+    /// ran (#1753). The reference crashes on some absent tools and is
     /// silent on others; the warning is a deliberate divergence
     /// (ledgered in `tests/parity/divergences.toml`). It is a warning,
     /// not an error: the package is not at fault for the environment,
@@ -346,14 +343,10 @@ impl Lint {
         let Some((pkg_name, arch, is_spec)) = self.last_pkg.clone() else {
             return;
         };
-        let mut seen: Vec<String> = self.extra_skipped.clone();
-        for check in &self.checks {
-            for reason in check.skipped() {
-                let detail = format!("{}: {reason}", check.name());
-                if seen.contains(&detail) {
-                    continue;
-                }
-                seen.push(detail);
+        let mut seen: Vec<String> = Vec::new();
+        for detail in &self.collected_skipped {
+            if !seen.contains(detail) {
+                seen.push(detail.clone());
             }
         }
         for detail in seen {

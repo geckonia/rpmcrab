@@ -376,6 +376,13 @@ pub struct Pkg {
     /// Per-phase wall-clock timings, accumulated in seconds and reported by
     /// `-t` (`pkg.py:534`).
     pub timers: Timers,
+    /// Whether building the file list actually needed libmagic
+    /// classification (a non-ghost regular file with no header
+    /// `FILECLASS`, on a run whose checks need magic). The worker
+    /// reports an absent `file` tool as `check-skipped` only then:
+    /// a package whose files all classify from the header, or a run
+    /// whose checks opt out of magic, never needed the tool.
+    pub(crate) magic_probe_needed: bool,
     header: PackageHeader,
 }
 
@@ -735,7 +742,7 @@ impl Pkg {
             .collect::<Vec<_>>();
 
         let mut files = gather_files(&header, source.base_dir());
-        calc_magic(&mut files, &mut timers, needs_magic);
+        let magic_probe_needed = calc_magic(&mut files, &mut timers, needs_magic);
         let names = |p: fn(&PkgFile) -> bool| -> Vec<String> {
             files
                 .iter()
@@ -783,6 +790,7 @@ impl Pkg {
             missingok_files,
             source,
             timers,
+            magic_probe_needed,
             header,
         }
     }
@@ -1127,8 +1135,9 @@ fn compressed_magic_re() -> &'static fancy_regex::Regex {
 /// rpmlint `AbstractPkg._calc_magic`: the header's `FILECLASS` if present,
 /// else the directory / symlink / empty branch, else libmagic on the extracted
 /// file (skipped for ghosts); then the compressed-marker filter. The libmagic
-/// time lands in `timers` under `libmagic` (`pkg.py:396-399`).
-fn calc_magic(files: &mut [PkgFile], timers: &mut Timers, needs_magic: bool) {
+/// time lands in `timers` under `libmagic` (`pkg.py:396-399`). Returns
+/// whether libmagic classification was actually needed for any file.
+fn calc_magic(files: &mut [PkgFile], timers: &mut Timers, needs_magic: bool) -> bool {
     let mut pending = Vec::new();
     for file in files.iter_mut() {
         if !file.magic.is_empty() {
@@ -1144,6 +1153,7 @@ fn calc_magic(files: &mut [PkgFile], timers: &mut Timers, needs_magic: bool) {
             pending.push(file);
         }
     }
+    let probe_needed = !pending.is_empty();
     // Bound argv size; oversized batches fall back to individual probes.
     for batch in pending.chunks_mut(128) {
         let paths: Vec<_> = batch.iter().map(|f| Path::new(&f.path)).collect();
@@ -1159,6 +1169,7 @@ fn calc_magic(files: &mut [PkgFile], timers: &mut Timers, needs_magic: bool) {
             file.magic.clear();
         }
     }
+    probe_needed
 }
 
 /// rpmlint's `PkgFile.path`: `normpath(join(dir_name or '/', name.lstrip('/')))`.
@@ -1418,8 +1429,8 @@ mod tests {
             entry(0o100644, 9, "a (gzip compressed data, from Unix)", "", 0),
         ];
         let mut eager = files.clone();
-        calc_magic(&mut eager, &mut t, true);
-        calc_magic(&mut files, &mut t, false);
+        assert!(!calc_magic(&mut eager, &mut t, true));
+        assert!(!calc_magic(&mut files, &mut t, false));
         for (file, full) in files.iter().zip(eager) {
             assert_eq!(file.magic, full.magic);
         }
@@ -1460,7 +1471,7 @@ mod tests {
         ];
         files[127].path.push_str(".missing");
         files[128].magic = "header".into();
-        calc_magic(&mut files, &mut t, true);
+        assert!(calc_magic(&mut files, &mut t, true));
         let magic = &files[0].magic;
         assert_eq!(files[127].magic, "");
         assert_eq!(files[128].magic, "header");

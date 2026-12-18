@@ -93,6 +93,12 @@ pub struct TaskResult {
     pub checked_files: Vec<(String, usize)>,
     /// Exported cross-package state, per check name.
     pub states: Vec<(String, Box<dyn Any + Send>)>,
+    /// `check-skipped` details for this package: sub-checks that
+    /// could not run because an external input the checked input
+    /// needed is absent, each already prefixed with its check name
+    /// (the pkg layer's libmagic reason carries no prefix). The run
+    /// deduplicates and reports each once.
+    pub skipped: Vec<String>,
     /// Package name for the unused-rpmlintrc audit: the header name when the
     /// package opened, the path as passed when it did not (`_last_pkg`).
     pub pkg_name: String,
@@ -115,6 +121,9 @@ pub struct Worker<'a> {
     installed_db: Option<librpm::db::Db>,
     spare_decoder: bool,
     needs_magic: bool,
+    /// Cached `file`-tool presence, probed only when a package
+    /// actually needed libmagic classification.
+    file_tool_present: Option<bool>,
 }
 
 impl<'a> Worker<'a> {
@@ -127,6 +136,7 @@ impl<'a> Worker<'a> {
             installed_db: None,
             spare_decoder: false,
             needs_magic: true,
+            file_tool_present: None,
         }
     }
 
@@ -196,6 +206,29 @@ impl<'a> Worker<'a> {
         // The main filter already validated the patterns at startup, so this
         // cannot fail on the same configuration.
         Filter::new(self.config, self.color).expect("filter patterns validated at startup")
+    }
+
+    /// `check-skipped` details for one checked package, collected
+    /// from the worker instances that actually checked it: a reason
+    /// exists only where checked input needed an absent external
+    /// input. The pkg layer's libmagic probe belongs to no check; it
+    /// is reported only when classification was needed.
+    fn collect_skipped(&mut self, package: &Package) -> Vec<String> {
+        let mut skipped = Vec::new();
+        if let Package::Rpm(pkg) = package
+            && pkg.magic_probe_needed
+            && !*self
+                .file_tool_present
+                .get_or_insert_with(crate::pkg::extract::file_tool_present)
+        {
+            skipped.push("file not found: libmagic file classification not checked".to_string());
+        }
+        for check in &self.checks {
+            for reason in check.skipped() {
+                skipped.push(format!("{}: {reason}", check.name()));
+            }
+        }
+        skipped
     }
 
     fn check_package_inner(&mut self, task: Task, display: &str) -> TaskResult {
@@ -308,6 +341,9 @@ impl<'a> Worker<'a> {
             Ok::<(), crate::pkg::PkgError>(())
         });
         if let Err(e) = checked {
+            // The findings already emitted ride the fatal result, and
+            // so do the skipped reasons recorded before the failure.
+            let skipped = self.collect_skipped(&package);
             // Drop state accumulated before the failure so a package that
             // could not be checked never contributes to `after_checks`, and
             // reset so the next package on this worker starts clean. Both
@@ -319,7 +355,7 @@ impl<'a> Worker<'a> {
                 }));
                 let _ = reset_guarded(check);
             }
-            return TaskResult::fatal(
+            let mut result = TaskResult::fatal(
                 filter,
                 display.to_string(),
                 pkg_name,
@@ -328,7 +364,11 @@ impl<'a> Worker<'a> {
                 format!("fatal error while reading {display}: {e}"),
                 durations,
             );
+            result.skipped = skipped;
+            return result;
         }
+
+        let skipped = self.collect_skipped(&package);
 
         let mut checked_files = Vec::new();
         let mut states = Vec::new();
@@ -364,6 +404,7 @@ impl<'a> Worker<'a> {
             durations,
             checked_files,
             states,
+            skipped,
             pkg_name,
             pkg_arch,
             is_spec,
@@ -388,6 +429,7 @@ impl TaskResult {
             durations,
             checked_files: Vec::new(),
             states: Vec::new(),
+            skipped: Vec::new(),
             pkg_name,
             pkg_arch,
             is_spec,

@@ -360,29 +360,34 @@ impl Filter {
             "rpmlintrc-uses-setbadness",
             "check-skipped",
         ];
-        let suppressible = !RUN_LEVEL_META.contains(&finding.check.as_str())
-            && !self.blocked_filters.contains(&finding.check);
+        let run_level_meta = RUN_LEVEL_META.contains(&finding.check.as_str());
+        let suppressible = !run_level_meta && !self.blocked_filters.contains(&finding.check);
         if suppressible && self.filter_titles.contains(&finding.check) {
             self.filtered_out += 1;
             return;
         }
-        // Patterns are evaluated even for unsuppressible findings, for
-        // used-marking only: a filter that matches one did match an
-        // emitted finding, so the unused-rpmlintrc-filter audit must
-        // not call it unused on top of the unsuppressible warning.
-        let match_string = finding.match_string();
-        // A renamed finding is also matched rendered under its former
-        // name (`filter_alias`), so a filter written against the
-        // reference tag keeps suppressing it — and counts as used.
-        let alias_string = finding
-            .filter_alias
-            .map(|alias| finding.match_string_as(alias));
-        for pat in self.filters.iter() {
-            if pat.matches(&finding, &match_string, alias_string.as_deref()) {
-                self.used_filters.insert(pat.source.clone());
-                if suppressible {
-                    self.filtered_out += 1;
-                    return;
+        // Patterns are evaluated for suppressible findings and, for
+        // used-marking only, for run-level meta findings: a filter that
+        // matches a meta finding did match an emitted finding, so the
+        // unused-rpmlintrc-filter audit must not call it unused on top
+        // of the unsuppressible warning. Ordinary blocked findings stay
+        // out of pattern matching entirely: a pattern that was not
+        // allowed to suppress one is unused, and the audit must say so.
+        if suppressible || run_level_meta {
+            let match_string = finding.match_string();
+            // A renamed finding is also matched rendered under its former
+            // name (`filter_alias`), so a filter written against the
+            // reference tag keeps suppressing it — and counts as used.
+            let alias_string = finding
+                .filter_alias
+                .map(|alias| finding.match_string_as(alias));
+            for pat in self.filters.iter() {
+                if pat.matches(&finding, &match_string, alias_string.as_deref()) {
+                    self.used_filters.insert(pat.source.clone());
+                    if suppressible {
+                        self.filtered_out += 1;
+                        return;
+                    }
                 }
             }
         }
@@ -1151,6 +1156,21 @@ mod tests {
         f.add_info(finding("no-soname", Level::Warning));
         assert_eq!(f.printed(Level::Warning), 1);
         assert_eq!(f.filtered_out, 0);
+        // The pattern was not allowed to suppress the finding, so it
+        // is unused and the audit must report it as such: the
+        // used-marking exception is scoped to run-level meta findings.
+        assert_eq!(f.unused_filters(&c.filters), vec!["no-soname"]);
+
+        // A run-level meta finding keeps the used-marking exception
+        // even when it is also blocked.
+        let mut c = cfg();
+        c.filters = vec!["check-skipped".to_string()];
+        c.blocked_filters = vec!["check-skipped".to_string()];
+        let mut f = Filter::new(&c, Color::for_tty(false)).unwrap();
+        f.add_info(finding("check-skipped", Level::Warning));
+        assert_eq!(f.printed(Level::Warning), 1);
+        assert_eq!(f.filtered_out, 0);
+        assert!(f.unused_filters(&c.filters).is_empty());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::check::{Check, add_info};
-use crate::checks::shared::{dispatch_script_files, is_bash_script};
+use crate::checks::shared::{dispatch_script_files, has_dispatchable_script, is_bash_script};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
@@ -27,6 +27,9 @@ use crate::tools::{Tool, ToolSource, test_source};
 pub struct ShellSyntaxCheck {
     bash: Tool,
     checked_files: usize,
+    /// A checked package held a dispatchable bash script, so `bash`
+    /// was actually needed (`check-skipped` gate).
+    needed_scripts: bool,
 }
 
 impl ShellSyntaxCheck {
@@ -40,6 +43,7 @@ impl ShellSyntaxCheck {
         Self {
             bash,
             checked_files: 0,
+            needed_scripts: false,
         }
     }
 
@@ -106,7 +110,7 @@ impl Check for ShellSyntaxCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        if self.bash.is_present() {
+        if !self.needed_scripts || self.bash.is_present() {
             Vec::new()
         } else {
             vec!["bash not found: bash-syntax-error not checked".to_string()]
@@ -120,6 +124,9 @@ impl Check for ShellSyntaxCheck {
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
+        if !self.needed_scripts && has_dispatchable_script(pkg, is_bash_script) {
+            self.needed_scripts = true;
+        }
         if !self.have_bash() {
             log::debug!("ShellSyntaxCheck: bash not found, skipping");
             return;

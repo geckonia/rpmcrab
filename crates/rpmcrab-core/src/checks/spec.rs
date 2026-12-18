@@ -2983,6 +2983,10 @@ pub struct SpecCheck {
     rust_tier1_inline_fallback_re: Regex,
     /// Required: spec parsing shells out to `rpm`.
     rpm: Tool,
+    /// A checked spec actually reached `check_specfile_error`, so
+    /// `rpm` was needed (`check-skipped` gate); `Cell` because that
+    /// path takes `&self`.
+    rpm_needed: std::cell::Cell<bool>,
     depscript_override_re: Regex,
     depgen_disable_re: Regex,
     patch_fuzz_override_re: Regex,
@@ -3356,6 +3360,7 @@ impl SpecCheck {
             sc_candidates: Vec::new(),
             sc_assigned: Vec::new(),
             rpm: Self::probe_rpm(&source),
+            rpm_needed: std::cell::Cell::new(false),
         }
     }
 
@@ -3449,7 +3454,7 @@ impl Check for SpecCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        if self.rpm.is_present() {
+        if !self.rpm_needed.get() || self.rpm.is_present() {
             Vec::new()
         } else {
             vec!["rpm not found: specfile-error not checked".to_string()]
@@ -3718,6 +3723,7 @@ impl SpecCheck {
     /// this to tell a parse failure reported here from one only the
     /// spec parser saw.
     fn check_specfile_error(&self, pkg: &SpecPkg, out: &mut Filter) -> bool {
+        self.rpm_needed.set(true);
         let spec_file = self.spec_file.as_deref().unwrap_or("");
         let define = format!("_sourcedir {}", self.spec_file_dir());
         // The reference lets a missing `rpm` raise here (no try/except around

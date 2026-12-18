@@ -15,7 +15,9 @@
 use std::path::Path;
 
 use crate::check::{Check, add_info};
-use crate::checks::shared::{dispatch_script_files, is_posix_shell_script};
+use crate::checks::shared::{
+    dispatch_script_files, has_dispatchable_script, is_posix_shell_script,
+};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
@@ -27,6 +29,9 @@ pub struct BashismsCheck {
     checkbashisms: Tool,
     use_early_fail: bool,
     checked_files: usize,
+    /// A checked package held a dispatchable POSIX shell script, so
+    /// the tools were actually needed (`check-skipped` gate).
+    needed_scripts: bool,
 }
 
 impl BashismsCheck {
@@ -55,6 +60,7 @@ impl BashismsCheck {
             checkbashisms,
             use_early_fail,
             checked_files: 0,
+            needed_scripts: false,
         }
     }
 
@@ -128,6 +134,9 @@ impl Check for BashismsCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
+        if !self.needed_scripts {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         if !self.dash.is_present() {
             out.push(
@@ -147,6 +156,9 @@ impl Check for BashismsCheck {
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
+        if !self.needed_scripts && has_dispatchable_script(pkg, is_posix_shell_script) {
+            self.needed_scripts = true;
+        }
         if !self.have_dash() {
             log::debug!("BashismsCheck: dash not found, skipping");
             return;
@@ -257,7 +269,11 @@ mod tests {
     #[cfg(unix)]
     fn skipped_names_the_absent_tools() {
         let dir = tempfile::tempdir().expect("tmpdir");
-        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        // No checked input needed the tools yet: absence alone is
+        // not a skipped check.
+        let mut check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        assert!(check.skipped().is_empty());
+        check.needed_scripts = true;
         assert_eq!(
             check.skipped(),
             vec![
@@ -266,7 +282,8 @@ mod tests {
             ]
         );
         fake_tool(dir.path(), "dash", "echo 'dash 0.5.12'");
-        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        let mut check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        check.needed_scripts = true;
         assert_eq!(
             check.skipped(),
             vec!["checkbashisms not found: potential-bashisms not checked".to_string()]
@@ -276,7 +293,8 @@ mod tests {
             "checkbashisms",
             "echo 'usage: checkbashisms [-e] file'",
         );
-        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        let mut check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        check.needed_scripts = true;
         assert!(check.skipped().is_empty());
     }
 
