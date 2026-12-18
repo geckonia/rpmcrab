@@ -650,11 +650,14 @@ impl Pkg {
     /// Build an installed package from an rpmdb header (rpmlint `InstalledPkg`):
     /// reads resolve against the live filesystem, there is no extraction, the
     /// filename is synthesized, and `is_source` is forced false.
+    /// `needs_magic` carries the run's magic opt-out exactly as the file
+    /// path does, so a magic-free check selection neither probes the
+    /// `file` tool nor reports it `check-skipped` for an installed package.
     /// # Errors
     /// [`PkgError::Decode`] when a header field cannot be decoded; see
     /// `guarded`. An installed package is read the same way as a file, so it
     /// fails the same way.
-    pub fn installed(header: PackageHeader) -> Result<Self, PkgError> {
+    pub fn installed(header: PackageHeader, needs_magic: bool) -> Result<Self, PkgError> {
         guarded(|| {
             let tag = |t| tags::str_tag(&header, t).unwrap_or_default();
             let filename = format!(
@@ -670,7 +673,7 @@ impl Pkg {
                 filename,
                 Some(false),
                 Timers::with_extract(0.0),
-                true,
+                needs_magic,
             ))
         })
     }
@@ -896,7 +899,7 @@ impl Pkg {
     pub(crate) fn installed_from_file(path: &std::path::Path) -> Self {
         let header = PackageHeader::from_file(path, Some(&VerifyOptions::skip_verification()))
             .expect("open fixture header");
-        Self::installed(header).expect("build installed package")
+        Self::installed(header, true).expect("build installed package")
     }
 
     /// Test-only: the payload extraction directory, if this package was
@@ -1537,6 +1540,30 @@ mod tests {
         );
         pkg.req_names.push(BUILD_ENV_ONLY_REQUIRE.to_string());
         assert!(pkg.is_build_env_only());
+    }
+
+    /// The installed path carries the run's magic opt-out like the
+    /// file path: a magic-free selection must not probe (or report
+    /// `check-skipped` for) the `file` tool on an installed package
+    /// whose files carry no header FILECLASS.
+    #[test]
+    fn installed_magic_opt_out_skips_the_file_probe() {
+        let rpm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity/cases/parity/input/parity-1.0-1.noarch.rpm");
+        let header = || {
+            PackageHeader::from_file(&rpm, Some(&VerifyOptions::skip_verification()))
+                .expect("open fixture header")
+        };
+        let eager = Pkg::installed(header(), true).expect("build installed package");
+        assert!(
+            eager.magic_probe_needed,
+            "the parity fixture needs libmagic classification"
+        );
+        let opted_out = Pkg::installed(header(), false).expect("build installed package");
+        assert!(
+            !opted_out.magic_probe_needed,
+            "a magic-free selection never needed the file tool"
+        );
     }
 
     /// `tag_i18n_str` over a real two-locale header (follow-up to #248).

@@ -189,7 +189,7 @@ impl<'a> Worker<'a> {
         let header = headers.into_iter().nth(index).ok_or_else(|| {
             crate::pkg::PkgError::Init(format!("installed package {name} vanished mid-run"))
         })?;
-        Pkg::installed(header)
+        Pkg::installed(header, self.needs_magic)
     }
 
     /// Whether the extractor child's stderr would be discarded: the

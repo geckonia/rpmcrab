@@ -514,18 +514,6 @@ fn is_switch_line(line: &str, self_vars: &[String]) -> bool {
     exec_switch(line, self_vars) || bare_interp_switch(line) || variable_x_switch(line)
 }
 
-/// Shared dispatch for the shell-script checks (`BashismsCheck`,
-/// `ShellSyntaxCheck`): the prologue both used to spell out -- drop
-/// ghost files, count the file, skip non-regular files, gate on the
-/// libmagic description, skip generator templates, cache by md5 with
-/// the polyglot-wrapper short-circuit -- with only the magic
-/// predicate, the scan, and the emission differing per check. The
-/// template/polyglot predicates live in this module, next to the
-/// helper; the helper reuses them rather than re-spelling the prologue
-/// a third time. Returns the number of
-/// non-ghost files seen, so the caller can credit its
-/// `checked_files` count (the reference counts every non-ghost file,
-/// even ones the later gates skip).
 /// Whether `pkgfile` would be handed to a script tool by
 /// [`dispatch_script_files`]: a non-ghost regular file whose magic
 /// the predicate accepts and whose name is not a generator template.
@@ -550,6 +538,17 @@ pub(crate) fn has_dispatchable_script(pkg: &Pkg, is_script: impl Fn(&str) -> boo
         .any(|pkgfile| script_dispatch_eligible(pkg, pkgfile, &is_script))
 }
 
+/// Shared dispatch for the shell-script checks (`BashismsCheck`,
+/// `ShellSyntaxCheck`): the prologue both used to spell out -- drop
+/// ghost files, count the file, skip non-regular files, gate on the
+/// libmagic description, skip generator templates, cache by md5 with
+/// the polyglot-wrapper short-circuit -- with only the magic
+/// predicate, the scan, and the emission differing per check. The
+/// template/polyglot predicates live in this module, next to the
+/// helper; the helper reuses them rather than re-spelling the prologue
+/// a third time. Returns the number of non-ghost files seen, so the
+/// caller can credit its `checked_files` count (the reference counts
+/// every non-ghost file, even ones the later gates skip).
 pub(crate) fn dispatch_script_files<T>(
     pkg: &Pkg,
     is_script: impl Fn(&str) -> bool,
