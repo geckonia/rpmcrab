@@ -884,9 +884,9 @@ def test_append_extra_atomic_allowed_dirs_lands_inside_the_list():
         ']\n'
     )
     out = gen.append_extra_atomic_allowed_dirs(
-        text, [d for d, _reason in gen.EXTRA_ATOMIC_ALLOWED_DIRS])
+        text, [d for d, _reason, _exit in gen.EXTRA_ATOMIC_ALLOWED_DIRS])
     allowed_part, disallowed_part = out.split("AtomicDisallowedSubdirs = [", 1)
-    for d, _reason in gen.EXTRA_ATOMIC_ALLOWED_DIRS:
+    for d, _reason, _exit in gen.EXTRA_ATOMIC_ALLOWED_DIRS:
         assert f'"{d}",' in allowed_part, allowed_part
         assert d not in disallowed_part, disallowed_part
         # The entry is inside the list: it precedes the closing bracket.
@@ -912,9 +912,9 @@ def test_extra_atomic_allowed_dirs_carry_their_provenance_reasons():
     """Each EXTRA_ATOMIC_ALLOWED_DIRS entry pairs its prefix with the
     reason the generator logs for it in PROVENANCE: the /srv/
     entry keeps its known-regression marking."""
-    reasons = dict(gen.EXTRA_ATOMIC_ALLOWED_DIRS)
+    reasons = {d: r for d, r, _e in gen.EXTRA_ATOMIC_ALLOWED_DIRS}
     assert len(reasons) == len(gen.EXTRA_ATOMIC_ALLOWED_DIRS)
-    for prefix, reason in gen.EXTRA_ATOMIC_ALLOWED_DIRS:
+    for prefix, reason, _exit in gen.EXTRA_ATOMIC_ALLOWED_DIRS:
         assert prefix and reason, (prefix, reason)
     assert "known regression" in reasons["/srv/"], reasons["/srv/"]
 
@@ -2040,18 +2040,17 @@ def test_file_grants_carry_reasons():
         assert grant["reason"].strip(), grant
 
 
-
 def test_extra_filters_carry_their_provenance_reasons():
     """Each EXTRA_FILTERS entry pairs its pattern with the
     reason the generator logs for it in PROVENANCE: the mingw entries
     keep their rpmlintrc attribution."""
-    reasons = dict(gen.EXTRA_FILTERS)
+    reasons = {p: r for p, r, _e in gen.EXTRA_FILTERS}
     assert len(reasons) == len(gen.EXTRA_FILTERS)
-    for pattern, reason in gen.EXTRA_FILTERS:
+    for pattern, reason, _exit in gen.EXTRA_FILTERS:
         assert pattern and reason, (pattern, reason)
     mingw_reasons = [
         reason
-        for pattern, reason in gen.EXTRA_FILTERS
+        for pattern, reason, _exit in gen.EXTRA_FILTERS
         if pattern.startswith("^mingw")
     ]
     assert mingw_reasons == ["mingw -filesystem packages' rpmlintrc"] * 2, mingw_reasons
@@ -2356,6 +2355,489 @@ def test_main_check_drift_returns_one():
     rc, err = _run_main_check(return_value=tuple(ret))
     assert rc == 1, (rc, err)
     assert "drift: PROVENANCE" in err, err
+
+
+def test_appended_suppressions_carry_exit_conditions():
+    """Every suppression the generator appends on top of upstream
+    (EXTRA_FILTERS, EXTRA_ATOMIC_ALLOWED_DIRS, ADD_FILTERS,
+    FILE_GRANTS) names the somewhere-else fix that removes it
+    (issue #1752): a reason without an exit is a suppression carried
+    silently forever."""
+    for pattern, reason, exit_condition in gen.EXTRA_FILTERS:
+        assert pattern and reason.strip(), pattern
+        assert exit_condition.strip(), pattern
+    for prefix, reason, exit_condition in gen.EXTRA_ATOMIC_ALLOWED_DIRS:
+        assert prefix and reason.strip(), prefix
+        assert exit_condition.strip(), prefix
+    for anchor, (pattern, reason, exit_condition) in gen.ADD_FILTERS.items():
+        assert anchor and pattern and reason.strip(), anchor
+        assert exit_condition.strip(), anchor
+    for grant in gen.FILE_GRANTS:
+        assert grant["exit"].strip(), grant
+    gen.validate_suppression_exits()
+
+
+def test_validate_suppression_exits_rejects_missing_exit():
+    """An appended suppression with an empty exit fails generation
+    loudly instead of shipping (issue #1752)."""
+    saved = gen.EXTRA_FILTERS
+    try:
+        gen.EXTRA_FILTERS = [("pattern", "reason", "  ")]
+        try:
+            gen.validate_suppression_exits()
+        except AssertionError as e:
+            assert "pattern" in str(e), e
+        else:
+            raise AssertionError("empty exit accepted")
+    finally:
+        gen.EXTRA_FILTERS = saved
+
+
+def test_extra_suppression_upstream_now_carries_raises():
+    """When upstream starts carrying an appended suppression itself,
+    generation fails naming the entry: the appended copy must be
+    dropped, not duplicated (issue #1752)."""
+    pattern = gen.EXTRA_FILTERS[0][0]
+    text = "Filters = [\n    '%s',\n]\n" % pattern
+    try:
+        gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+    except AssertionError as e:
+        assert "mingw32" in str(e), e
+    else:
+        raise AssertionError("upstream-carried EXTRA_FILTERS entry accepted")
+    atomic = 'AtomicAllowedDirs = [\n    "/usr/",\n    "/srv/",\n]\n'
+    try:
+        gen.assert_extra_suppressions_not_upstream({"opensuse.toml": atomic})
+    except AssertionError as e:
+        assert "/srv/" in str(e), e
+    else:
+        raise AssertionError("upstream-carried /srv/ entry accepted")
+    # The current upstream shape (neither present) passes.
+    gen.assert_extra_suppressions_not_upstream(
+        {"opensuse.toml":
+         "Filters = [\n]\nAtomicAllowedDirs = [\n    \"/usr/\",\n]\n"})
+
+
+def test_extra_suppression_guard_parses_toml_formats():
+    """The upstream-adoption guard recognises valid TOML reformats:
+    inline lists, single quotes, trailing comments, escaped
+    double-quoted patterns, and BlockedFilters (issue #1752)."""
+    pattern = gen.EXTRA_FILTERS[0][0]
+    variants = [
+        "Filters = ['%s']\n" % pattern,
+        'Filters = [\n    "%s",\n]\n' % pattern.replace("\\", "\\\\"),
+        "BlockedFilters = [\n    '%s',\n]\n" % pattern,
+        "AtomicAllowedDirs = [\"/srv/\"]\n",
+        "AtomicAllowedDirs = [\n    '/srv/',\n]\n",
+        'AtomicAllowedDirs = [\n    "/srv/", # web root\n]\n',
+    ]
+    for text in variants:
+        try:
+            gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+        except AssertionError:
+            continue
+        raise AssertionError("guard evaded by format: %r" % text)
+
+
+def test_extra_suppression_guard_covers_all_appended_tables():
+    """ADD_FILTERS, FILE_GRANTS and SYSTEMD_PRESET_PACKAGES adoption
+    upstream fails generation naming the table (issue #1752)."""
+    add_pattern = next(iter(gen.ADD_FILTERS.values()))[0]
+    cases = [
+        ("Filters = [\n    '%s',\n]\n" % add_pattern, "ADD_FILTERS"),
+        ("[[FileGrants]]\npackage = \"rpm\"\n"
+         "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+         "\"/usr/lib64/librpmio.so.10.2.1\", "
+         "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+         "findings = [\"postin-without-ldconfig\", "
+         "\"library-without-ldconfig-postun\"]\n", "FILE_GRANTS"),
+        ("SystemdPresetPackages = [\"systemd\"]\n",
+         "SYSTEMD_PRESET_PACKAGES"),
+    ]
+    for text, table in cases:
+        try:
+            gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+        except AssertionError as e:
+            assert table in str(e), e
+        else:
+            raise AssertionError("%s adoption accepted" % table)
+
+
+def test_validate_suppression_exits_rejects_each_table():
+    """A missing exit in any appended table fails
+    validation, not just EXTRA_FILTERS (issue #1752)."""
+    saved = (gen.EXTRA_ATOMIC_ALLOWED_DIRS, gen.ADD_FILTERS,
+             gen.FILE_GRANTS)
+    try:
+        gen.EXTRA_ATOMIC_ALLOWED_DIRS = [("/srv/", "reason", "")]
+        _assert_validate_raises()
+        gen.EXTRA_ATOMIC_ALLOWED_DIRS = saved[0]
+        gen.ADD_FILTERS = {"anchor": ("pattern", "reason", " ")}
+        _assert_validate_raises()
+        gen.ADD_FILTERS = saved[1]
+        gen.FILE_GRANTS = [dict(saved[2][0], exit="")]
+        _assert_validate_raises()
+    finally:
+        (gen.EXTRA_ATOMIC_ALLOWED_DIRS, gen.ADD_FILTERS,
+         gen.FILE_GRANTS) = saved
+
+
+def _assert_validate_raises():
+    try:
+        gen.validate_suppression_exits()
+    except AssertionError:
+        return
+    raise AssertionError("missing exit accepted")
+
+
+def test_extra_suppression_guard_tomllib_formats():
+    """Quoted/indented keys, unicode escapes and spaced table
+    headers are read as TOML, while comments and strings merely
+    mentioning a suppression do not false-positive (issue #1752)."""
+    pattern = gen.EXTRA_FILTERS[0][0]
+    evading = [
+        "  Filters = ['%s']\n" % pattern,
+        "\"Filters\" = ['%s']\n" % pattern,
+        "'AtomicAllowedDirs' = ['/srv/']\n",
+        'Filters = ["' + pattern.replace(chr(92), chr(92)*2).replace("mingw32", "mingw" + chr(92) + "u00332") + '"]\n',
+        "  SystemdPresetPackages = ['systemd']\n",
+        "[[ FileGrants ]]\npackage = \"rpm\"\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+        "findings = [\"postin-without-ldconfig\", "
+        "\"library-without-ldconfig-postun\"]\n",
+        "FileGrants = [{package = \"rpm\", paths = "
+        "[\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"], findings = "
+        "[\"postin-without-ldconfig\", "
+        "\"library-without-ldconfig-postun\"]}]\n",
+    ]
+    for text in evading:
+        try:
+            gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+        except AssertionError:
+            continue
+        raise AssertionError("guard evaded by format: %r" % text)
+    # Split across stanzas, exact paths: still adopted.
+    split = (
+        "[[FileGrants]]\npackage = \"rpm\"\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+        "findings = [\"postin-without-ldconfig\"]\n"
+        "[[FileGrants]]\npackage = \"rpm\"\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+        "findings = [\"library-without-ldconfig-postun\"]\n"
+    )
+    try:
+        gen.assert_extra_suppressions_not_upstream({"opensuse.toml": split})
+    except AssertionError as e:
+        assert "FILE_GRANTS" in str(e), e
+    else:
+        raise AssertionError("split-stanza FileGrants adoption accepted")
+    # Plural packages form and slash variants are the same identity
+    # the checks honour, so adoption in those forms raises too.
+    plural = (
+        "[[FileGrants]]\npackages = [\"rpm\"]\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+        "findings = [\"postin-without-ldconfig\", "
+        "\"library-without-ldconfig-postun\"]\n"
+    )
+    for text in (plural,
+                 "AtomicAllowedDirs = [\"/srv\"]\n",
+                 "AtomicAllowedDirs = [\"/srv//\"]\n"):
+        try:
+            gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+        except AssertionError:
+            continue
+        raise AssertionError("guard evaded by identity form: %r" % text)
+    innocent = [
+        "# [[FileGrants]] mentioned in a comment\nFilters = []\n",
+        "Note = \"[[FileGrants]]\"\nFilters = []\n",
+        "[[FileGrants]]\npackage = \"otherpkg\"\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\"]\n"
+        "findings = [\"postin-without-ldconfig\"]\n"
+        "reason = \"upstream grant for another package\"\n",
+        "[[FileGrants]]\npackages = [\"otherpkg\"]\n"
+        "paths = [\"/usr/lib64/librpm.so.10.2.1\", "
+        "\"/usr/lib64/librpmio.so.10.2.1\", "
+        "\"/usr/lib64/librpmsign.so.10.2.1\"]\n"
+        "findings = [\"postin-without-ldconfig\", "
+        "\"library-without-ldconfig-postun\"]\n"
+        "reason = \"upstream grant for another package\"\n",
+        "[[FileGrants]]\npackage = \"rpm\"\n"
+        "paths = [\"/etc/unrelated\"]\n"
+        "findings = [\"postin-without-ldconfig\", "
+        "\"library-without-ldconfig-postun\"]\n"
+        "reason = \"upstream grant for another path\"\n",
+    ]
+    for text in innocent:
+        gen.assert_extra_suppressions_not_upstream({"opensuse.toml": text})
+
+
+def _rpm_grant(findings):
+    paths = ('["/usr/lib64/librpm.so.10.2.1", '
+             '"/usr/lib64/librpmio.so.10.2.1", '
+             '"/usr/lib64/librpmsign.so.10.2.1"]')
+    return ("[[FileGrants]]\npackage = \"rpm\"\n"
+            "paths = %s\nfindings = [%s]\n"
+            "reason = \"upstream grant\"\n"
+            % (paths, ", ".join('"%s"' % f for f in findings)))
+
+
+def test_extra_suppression_guard_combines_all_files():
+    """Adoption in any vendored file counts, not only opensuse.toml:
+    the loader merges every vendored config, so a suppression
+    upstream carries in security.toml (or an earlier-sorting file)
+    duplicates the appended copy (issue #1752). Grant coverage
+    unions across files."""
+    extra = gen.EXTRA_FILTERS[0][0]
+    added = next(iter(gen.ADD_FILTERS.values()))[0]
+    cases = [
+        ({"opensuse.toml": "Filters = []\n",
+          "security.toml": 'AtomicAllowedDirs = ["/srv/"]\n'},
+         "EXTRA_ATOMIC_ALLOWED_DIRS", "security.toml"),
+        ({"opensuse.toml": "Filters = []\n",
+          "security.toml": "Filters = ['%s']\n" % extra},
+         "EXTRA_FILTERS", "security.toml"),
+        ({"licenses.toml": "BlockedFilters = ['%s']\n" % added,
+          "opensuse.toml": "Filters = []\n"},
+         "ADD_FILTERS", "licenses.toml"),
+        ({"opensuse.toml": "Filters = []\n",
+          "security.toml": 'SystemdPresetPackages = ["systemd"]\n'},
+         "SYSTEMD_PRESET_PACKAGES", "security.toml"),
+        # The rpm grant split across two files, one finding each:
+        # neither file alone adopts it, the union does.
+        ({"opensuse.toml": _rpm_grant(["postin-without-ldconfig"]),
+          "security.toml": _rpm_grant(
+              ["library-without-ldconfig-postun"])},
+         "FILE_GRANTS", "security.toml"),
+    ]
+    for files, table, filename in cases:
+        try:
+            gen.assert_extra_suppressions_not_upstream(files)
+        except AssertionError as e:
+            assert table in str(e), e
+            assert filename in str(e), e
+        else:
+            raise AssertionError(
+                "%s adoption in %s accepted" % (table, filename))
+    # Unrelated suppressions in another file adopt nothing.
+    gen.assert_extra_suppressions_not_upstream({
+        "opensuse.toml": "Filters = []\n",
+        "security.toml": (
+            'AtomicAllowedDirs = ["/usr/"]\n'
+            "Filters = ['unrelated.* finding']\n"
+            + _rpm_grant(["postin-without-ldconfig"]).replace(
+                '"rpm"', '"otherpkg"')),
+    })
+
+
+def test_extra_suppression_guard_rejects_unexpected_types():
+    """A suppression key in an unexpected shape is rejected
+    explicitly, in any file: the loader merges a scalar string or
+    a table's keys into a list, so those shapes can carry a
+    suppression, and a malformed grant stanza would ship as dead
+    config (issue #1752)."""
+    extra = gen.EXTRA_FILTERS[0][0]
+    cases = [
+        ({"security.toml": 'AtomicAllowedDirs = "/srv/"\n'},
+         "AtomicAllowedDirs"),
+        ({"security.toml": "Filters = '%s'\n" % extra}, "Filters"),
+        ({"security.toml": "[AtomicAllowedDirs]\n'/srv/' = true\n"},
+         "AtomicAllowedDirs"),
+        ({"security.toml": 'Filters = [42]\n'}, "Filters"),
+        ({"security.toml": '[FileGrants]\npackage = "rpm"\n'},
+         "FileGrants"),
+        ({"security.toml": 'FileGrants = ["rpm"]\n'}, "FileGrants"),
+        ({"security.toml": "[[FileGrants]]\npackage = \"rpm\"\n"
+          "paths = \"/usr/lib64/librpm.so.10.2.1\"\n"
+          "findings = [\"postin-without-ldconfig\"]\n"
+          "reason = \"upstream grant\"\n"}, "FileGrants paths"),
+        ({"security.toml": "[[FileGrants]]\npackage = \"rpm\"\n"
+          "paths = [\"/etc/unrelated\"]\n"
+          "findings = [\"postin-without-ldconfig\"]\n"},
+         "no reason"),
+        ({"security.toml": 'SystemdPresetPackages = "systemd"\n'},
+         "SystemdPresetPackages"),
+        ({"security.toml": "[[FileGrants]]\npackage = \"rpm\"\n"
+          "paths = []\n"
+          "findings = [\"postin-without-ldconfig\"]\n"
+          "reason = \"upstream grant\"\n"}, "no paths"),
+    ]
+    for files, needle in cases:
+        try:
+            gen.assert_extra_suppressions_not_upstream(files)
+        except AssertionError as e:
+            assert needle in str(e), e
+            assert "security.toml" in str(e), e
+        else:
+            raise AssertionError("unexpected type accepted: %r" % files)
+    # An unparsable file fails closed naming the file, whichever
+    # file it is -- not only opensuse.toml.
+    try:
+        gen.assert_extra_suppressions_not_upstream(
+            {"opensuse.toml": "Filters = []\n",
+             "security.toml": "Filters = [\n"})
+    except AssertionError as e:
+        assert "security.toml" in str(e), e
+    else:
+        raise AssertionError("unparsable security.toml accepted")
+
+
+def _synthetic_opensuse(extra=""):
+    """The smallest raw opensuse.toml generate() transforms cleanly:
+    the Checks/AtomicAllowedDirs/Filters lists the appends land in,
+    the ADD_FILTERS anchor, the KEEP_FILTERS patterns and the
+    [FileDigestLocation] table the grants insert before."""
+    keep = "".join("    '%s',\n" % p for p in gen.KEEP_FILTERS)
+    anchor = next(iter(gen.ADD_FILTERS))
+    return (
+        "Checks = [\n]\n"
+        'AtomicAllowedDirs = [\n    "/usr/",\n]\n'
+        "Filters = [\n    '%s',\n%s]\n" % (anchor, keep)
+        + extra
+        + "[FileDigestLocation]\n"
+    )
+
+
+def _generate_with(files):
+    def fake_fetch(sha, filename):
+        return files.get(filename, "")
+    with mock.patch.object(gen, "fetch_github", fake_fetch):
+        return gen.generate()
+
+
+def test_generate_checks_combined_upstream_before_transform():
+    """Multi-file generation: a suppression adopted in
+    security.toml fails generate() instead of duplicating the
+    appended copy in opensuse.toml, and grant coverage split
+    across the two files counts (issue #1752)."""
+    base = {"opensuse.toml": _synthetic_opensuse()}
+    result = _generate_with(dict(base))[0]
+    generated = result["opensuse"]["files"]["opensuse.toml"]
+    assert generated.count('"/srv/"') == 1, generated
+    cases = [
+        ({**base, "security.toml": 'AtomicAllowedDirs = ["/srv/"]\n'},
+         "EXTRA_ATOMIC_ALLOWED_DIRS"),
+        ({"opensuse.toml": _synthetic_opensuse(
+            _rpm_grant(["postin-without-ldconfig"])),
+          "security.toml": _rpm_grant(
+              ["library-without-ldconfig-postun"])},
+         "FILE_GRANTS"),
+    ]
+    for files, table in cases:
+        try:
+            _generate_with(files)
+        except AssertionError as e:
+            assert table in str(e), e
+            assert "security.toml" in str(e), e
+        else:
+            raise AssertionError(
+                "generate() accepted %s adoption in security.toml"
+                % table)
+
+
+def test_extra_suppression_guard_partial_grant_adoption_raises():
+    """Partial grant adoption duplicates that part of the appended
+    grant: upstream covering one of the rpm grant's two findings, or
+    a single (path, finding) pair, raises naming the covered pairs
+    and the carrying file, so the appended grant is trimmed to the
+    remainder in the same change (issue #1752)."""
+    cases = [
+        {"cron-whitelist.toml": _rpm_grant(["postin-without-ldconfig"])},
+        {"security.toml": (
+            "[[FileGrants]]\npackage = \"rpm\"\n"
+            "paths = [\"/usr/lib64/librpm.so.10.2.1\"]\n"
+            "findings = [\"library-without-ldconfig-postun\"]\n"
+            "reason = \"upstream grant\"\n")},
+    ]
+    for files in cases:
+        filename = next(iter(files))
+        try:
+            gen.assert_extra_suppressions_not_upstream(files)
+        except AssertionError as e:
+            assert "FILE_GRANTS" in str(e), e
+            assert filename in str(e), e
+            assert "/usr/lib64/librpm.so.10.2.1" in str(e), e
+        else:
+            raise AssertionError(
+                "partial grant adoption in %s accepted" % filename)
+    # Another package, or the same package on other paths, adopts
+    # no part of the appended grant.
+    gen.assert_extra_suppressions_not_upstream({
+        "cron-whitelist.toml": _rpm_grant(
+            ["postin-without-ldconfig"]).replace('"rpm"', '"otherpkg"'),
+        "security.toml": (
+            "[[FileGrants]]\npackage = \"rpm\"\n"
+            "paths = [\"/etc/unrelated\"]\n"
+            "findings = [\"postin-without-ldconfig\"]\n"
+            "reason = \"upstream grant\"\n"),
+    })
+
+
+def test_extra_suppression_guard_atomic_prefix_overlap_raises():
+    """An AtomicAllowedDirs entry that is a child or parent of the
+    appended /srv/ overlaps it in the merged list and makes part
+    (or all) of the appended allowance redundant: it raises naming
+    the overlapping entry and file. A sibling sharing a string
+    prefix, a relative entry and empty/dot-segment spellings match
+    no shipped payload path under under_dir and pass (issue #1752)."""
+    for entry in ("/srv/www/", "/srv/www", "/", "", "///"):
+        try:
+            gen.assert_extra_suppressions_not_upstream(
+                {"security.toml":
+                 'AtomicAllowedDirs = ["%s"]\n' % entry})
+        except AssertionError as e:
+            assert "EXTRA_ATOMIC_ALLOWED_DIRS" in str(e), e
+            assert "security.toml" in str(e), e
+            assert repr(entry) in str(e), e
+        else:
+            raise AssertionError(
+                "atomic prefix overlap %r accepted" % entry)
+    for entry in ("/srv2/", "/srv2/www/", "//srv/", "/srv/./",
+                  "/srv//www/", "srv/", "/usr/", "/etc/"):
+        gen.assert_extra_suppressions_not_upstream(
+            {"security.toml": 'AtomicAllowedDirs = ["%s"]\n' % entry})
+
+
+def test_main_check_scans_shipped_sync_managed_files():
+    """--check does not drift-compare the sync-managed files, but
+    the shipped copies are adoption-scanned: a top-level
+    suppression key in a preserved local header duplicates the
+    appended copy and fails the check naming the file, while the
+    clean shipped tree passes (issue #1752)."""
+    import tempfile
+    from pathlib import Path
+
+    provenance = (gen.DISTRO_DIR / "PROVENANCE").read_text(encoding="utf-8")
+    ret = _generate_return(provenance)
+    with tempfile.TemporaryDirectory() as tmp:
+        distro = Path(tmp)
+        flavor_dir = distro / "opensuse"
+        flavor_dir.mkdir()
+        for name, text in ret[0]["opensuse"]["files"].items():
+            (flavor_dir / name).write_text(text, encoding="utf-8")
+        (distro / "PROVENANCE").write_text(provenance, encoding="utf-8")
+        with mock.patch.object(gen, "DISTRO_DIR", distro):
+            rc, err = _run_main_check(return_value=ret)
+            assert rc == 0, (rc, err)
+            cron = flavor_dir / "cron-whitelist.toml"
+            cron.write_text(
+                'AtomicAllowedDirs = ["/srv/"]\n'
+                + cron.read_text(encoding="utf-8"),
+                encoding="utf-8")
+            rc, err = _run_main_check(return_value=ret)
+            assert rc == 1, (rc, err)
+            assert "adopted suppression" in err, err
+            assert "cron-whitelist.toml" in err, err
+            assert "/srv/" in err, err
 
 
 if __name__ == "__main__":

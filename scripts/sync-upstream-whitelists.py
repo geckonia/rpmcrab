@@ -22,9 +22,18 @@ This is a SMART merge, not a blind copy:
 Ownership split with scripts/generate-distro-configs.py: the generator owns
 every vendored file's content at the monthly PINS, except the SYNC_MANAGED
 whitelist files below, which this tool advances day-to-day at branch TIPs.
-The generator's --check skips those files (and the whitelist pin
-in PROVENANCE this tool maintains), so a successful daily sync can never fail
-the drift gate.
+The generator's --check does not drift-compare those files (nor the
+whitelist pin in PROVENANCE this tool maintains), so a successful daily
+sync can never fail the drift gate; it adoption-scans the shipped copies
+instead. The one generator check this tool does run is the
+appended-suppression adoption guard (issue #1752): a [[FileGrants]]
+stanza merged into a whitelist file duplicates the generator's
+appended grant just as surely as adoption in opensuse.toml, and so
+does a top-level suppression key in a local whitelist header this
+tool preserves verbatim. The combined raw upstream files at the
+branch tip and the post-merge union (upstream non-sync files, the
+merged sync-managed results, python-stems.toml) are therefore both
+checked, after planning every merge and before writing any file.
 
 Usage:
     scripts/sync-upstream-whitelists.py [--branch opensuse] [--dry-run]
@@ -390,19 +399,44 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
     return True, new_text, added, updated, removed, skipped_blocklisted
 
 
-def sync_file(local_path, upstream_text, blocklist, dry_run,
-              filename=None, gen_mod=None):
-    """Merge upstream stanzas into the file at local_path, rewriting in place.
+def assert_no_adopted_suppressions(gen_mod, flavor_dir, upstream_texts,
+                                   merged_texts=None):
+    """Run the generator's adoption guard over the combined files.
 
-    Returns (changed, added_count, updated, removed, skipped_blocklisted).
+    ``upstream_texts`` maps every upstream vendored filename to its
+    raw text at the branch tip; the hand-maintained
+    python-stems.toml is read from disk, as generate() reads it.
+    The loader merges every vendored config, so a suppression
+    adopted in a sync-managed whitelist file -- or split between
+    one and opensuse.toml -- duplicates the appended copy; the
+    daily sync must fail naming it instead of merging it in
+    (issue #1752).
+
+    ``merged_texts`` maps each sync-managed filename to its
+    post-merge shipped text (the planned merge result, or the
+    local file verbatim when the merge changes nothing). When
+    given, the post-merge union -- upstream non-sync files, the
+    merged sync-managed results and python-stems.toml -- is
+    guarded as well: plan_merge preserves the local file header
+    verbatim and drops the upstream one, so a top-level
+    suppression key in a local header ships through the tip
+    guard alone, and only the shipped state shows it.
     """
-    changed, new_text, added, updated, removed, skipped = plan_merge(
-        local_path.read_text(), upstream_text, blocklist,
-        filename=filename, gen_mod=gen_mod,
-    )
-    if changed and not dry_run:
-        local_path.write_text(new_text)
-    return changed, added, updated, removed, skipped
+    stems_path = flavor_dir / "python-stems.toml"
+    stems_text = (stems_path.read_text(encoding="utf-8")
+                  if stems_path.exists() else None)
+
+    def guard(texts):
+        files = dict(texts)
+        if stems_text is not None:
+            files["python-stems.toml"] = stems_text
+        gen_mod.assert_extra_suppressions_not_upstream(files)
+
+    guard(upstream_texts)
+    if merged_texts is not None:
+        post_merge = dict(upstream_texts)
+        post_merge.update(merged_texts)
+        guard(post_merge)
 
 
 def update_provenance_pins(flavor_pins):
@@ -497,23 +531,47 @@ def main():
             raise RuntimeError(
                 f"flavor dir missing: {flavor_dir} -- refusing silent skip"
             )
+        # Every raw upstream file at the tip, not only the
+        # sync-managed ones: the adoption guard unions the combined
+        # lists, so a grant split between opensuse.toml and a
+        # whitelist file counts. Raises on failure -- fail fast,
+        # before any file is written.
+        upstream_texts = {
+            filename: fetch_upstream(sha, filename)
+            for filename in gen_mod.FILES[flavor]
+            if filename != "python-stems.toml"
+        }
+        # Plan every merge before writing any file, so the
+        # adoption guard can run over the post-merge shipped state
+        # (a preserved local header included) and a failure leaves
+        # the tree untouched -- no partial sync.
+        plans = []
+        merged_texts = {}
         for filename in WHITELIST_FILES:
             if filename not in files_by_flavor.get(flavor, set()):
                 # Not vendored for this flavor, nothing to sync.
                 print(f"skip {flavor}/{filename} (not vendored for flavor)")
                 continue
             local_path = flavor_dir / filename
-            # Raises on failure — fail fast
-            upstream_text = fetch_upstream(sha, filename)
+            upstream_text = upstream_texts[filename]
             if not local_path.exists():
                 raise RuntimeError(
                     f"missing managed file: {local_path} -- "
                     "refusing silent skip"
                 )
-            changed, added, updated, removed, skipped = sync_file(
-                local_path, upstream_text, blocklist,
-                args.dry_run, filename=filename, gen_mod=gen_mod,
+            local_text = local_path.read_text()
+            plan = plan_merge(
+                local_text, upstream_text, blocklist,
+                filename=filename, gen_mod=gen_mod,
             )
+            plans.append((filename, local_path, plan))
+            merged_texts[filename] = plan[1] if plan[0] else local_text
+        assert_no_adopted_suppressions(
+            gen_mod, flavor_dir, upstream_texts, merged_texts)
+        for filename, local_path, plan in plans:
+            changed, new_text, added, updated, removed, skipped = plan
+            if changed and not args.dry_run:
+                local_path.write_text(new_text)
             if changed:
                 changed_files.append(str(local_path.relative_to(REPO)))
                 changed_flavors.add(flavor)

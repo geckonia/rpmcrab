@@ -6,12 +6,12 @@
 # opensuse-whitelists: opensuse @ 2fe070c1f6c5cd0ec4f1a8ce2b86dac4c302bb32 (2026-12-09)
 #
 # Extra Filters appended (not from upstream; see EXTRA_FILTERS):
-#   Filters: added '^mingw32-.*arch-independent-package-contains-binary-or-object.*\\.a$' (mingw -filesystem packages' rpmlintrc)
-#   Filters: added '^mingw64-.*arch-independent-package-contains-binary-or-object.*\\.a$' (mingw -filesystem packages' rpmlintrc)
-#   Filters: added ' binary-or-shlib-without-debuginfo /usr/src/linux-[^/]+-obj/' (kernel -obj build tools are stripped deliberately)
-#   Filters: added ' binary-or-shlib-without-debuginfo /usr/share/qemu/' (qemu guest firmware ships without debuginfo)
-#   Filters: added 'compat-usrmerge-tools.* statically-linked-binary /usr/libexec/xmv' (xmv is statically linked deliberately for upgrade-time use)
-#   Filters: added 'systemd-experimental.* varlink-whitelisted-file-missing /usr/lib/systemd/system/systemd-pcrextend\\.socket' (pcrextend socket ships only in udev, not systemd-experimental)
+#   Filters: added '^mingw32-.*arch-independent-package-contains-binary-or-object.*\\.a$' (mingw -filesystem packages' rpmlintrc; exit: removed when rpmcrab loads the mingw -filesystem rpmlintrc configs the way the reference does, or upstream carries the line in its openSUSE config)
+#   Filters: added '^mingw64-.*arch-independent-package-contains-binary-or-object.*\\.a$' (mingw -filesystem packages' rpmlintrc; exit: removed when rpmcrab loads the mingw -filesystem rpmlintrc configs the way the reference does, or upstream carries the line in its openSUSE config)
+#   Filters: added ' binary-or-shlib-without-debuginfo /usr/src/linux-[^/]+-obj/' (kernel -obj build tools are stripped deliberately; exit: removed when upstream rpmlint's openSUSE config or a per-package rpmlintrc in the kernel source package carries the exemption, or the -obj tools ship debuginfo)
+#   Filters: added ' binary-or-shlib-without-debuginfo /usr/share/qemu/' (qemu guest firmware ships without debuginfo; exit: removed when upstream rpmlint's openSUSE config or a per-package rpmlintrc in the qemu package carries the exemption, or the guest firmware ships debuginfo)
+#   Filters: added 'compat-usrmerge-tools.* statically-linked-binary /usr/libexec/xmv' (xmv is statically linked deliberately for upgrade-time use; exit: removed when a per-package rpmlintrc in compat-usrmerge or upstream rpmlint's openSUSE config carries the exemption, or xmv no longer needs the static link)
+#   Filters: added 'systemd-experimental.* varlink-whitelisted-file-missing /usr/lib/systemd/system/systemd-pcrextend\\.socket' (pcrextend socket ships only in udev, not systemd-experimental; exit: removed when the varlink whitelist check stops charging systemd-experimental for the udev-owned socket, or upstream rpmlint's openSUSE config carries the filter)
 #
 # Extra Checks appended (not from upstream; see EXTRA_CHECKS):
 #   Checks: added 'XinetdDepCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
@@ -20,12 +20,12 @@
 #   Checks: added 'ShellSyntaxCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
 #
 # Extra AtomicAllowedDirs entries appended (not from upstream; see EXTRA_ATOMIC_ALLOWED_DIRS):
-#   AtomicAllowedDirs: added '/srv/' (whitelist with a known regression: the distro places service payload under /srv (apache_serverroot mandates /srv/www as the web root) while the atomic packaging guideline forbids applications outside the root subvolume, and no packaged application complies -- genuine violations under /srv go unflagged while this stands; tightened when openSUSE settles application packaging under the atomic rules; ledgered in tests/parity/divergences.toml)
+#   AtomicAllowedDirs: added '/srv/' (whitelist with a known regression: the distro places service payload under /srv (apache_serverroot mandates /srv/www as the web root) while the atomic packaging guideline forbids applications outside the root subvolume, and no packaged application complies -- genuine violations under /srv go unflagged while this stands; ledgered in tests/parity/divergences.toml; exit: tightened or removed when openSUSE settles application packaging under the atomic rules -- the guideline admits the distro-placed /srv payload, or apache_serverroot and the service trees move inside the root subvolume)
 #
 # PythonModuleStems table lives in python-stems.toml (not from upstream;
 # hand-maintained, checked monthly by scripts/check-python-module-stems.py).
 #
-# SystemdPresetPackages appended (not from upstream; see SYSTEMD_PRESET_PACKAGES):
+# SystemdPresetPackages appended (not from upstream; see SYSTEMD_PRESET_PACKAGES; exit: removed when upstream rpmlint's openSUSE config carries a SystemdPresetPackages list, or the systemd-preset-packaged finding derives the preset shippers itself):
 #   SystemdPresetPackages: added 'systemd'
 #   SystemdPresetPackages: added 'systemd-mini'
 #   SystemdPresetPackages: added 'systemd-presets-branding-Aeon'
@@ -41,10 +41,10 @@
 #   SystemdPresetPackages: added 'systemd-presets-branding-SLE-SAP_immutable'
 #
 # FileGrants appended (not from upstream; see FILE_GRANTS):
-#   FileGrants: added 'rpm' for postin-without-ldconfig, library-without-ldconfig-postun (the package ships no ldconfig scriptlets by design; openSUSE has no ldconfig file triggers (#569), so no platform mechanism maintains the cache in their place)
-#   FileGrants: added 'systemd' for postun-without-ldconfig (%post runs ldconfig, under the spec's comment 'Run ldconfig for nss-systemd and nss-myhostname NSS modules'; the %postun omission is the package's evidenced design)
-#   FileGrants: added 'smartmontools' for executable-marked-as-config-file (smartd's warning hook: it must be executable to run and is marked %config because admins edit it)
-#   FileGrants: added 'tuned' for executable-marked-as-config-file (grub.d scripts are executables by construction (grub-mkconfig runs them); the %config marking is deliberate)
+#   FileGrants: added 'rpm' for postin-without-ldconfig, library-without-ldconfig-postun (the package ships no ldconfig scriptlets by design; openSUSE has no ldconfig file triggers (#569), so no platform mechanism maintains the cache in their place; exit: removed when openSUSE gains ldconfig file triggers or the rpm package ships the scriptlets)
+#   FileGrants: added 'systemd' for postun-without-ldconfig (%post runs ldconfig, under the spec's comment 'Run ldconfig for nss-systemd and nss-myhostname NSS modules'; the %postun omission is the package's evidenced design; exit: removed when openSUSE gains ldconfig file triggers or systemd ships the %postun ldconfig)
+#   FileGrants: added 'smartmontools' for executable-marked-as-config-file (smartd's warning hook: it must be executable to run and is marked %config because admins edit it; exit: removed when the finding credits the executable-config-by-design shape, or a per-package rpmlintrc in smartmontools carries the exemption)
+#   FileGrants: added 'tuned' for executable-marked-as-config-file (grub.d scripts are executables by construction (grub-mkconfig runs them); the %config marking is deliberate; exit: removed when the finding credits the executable-config-by-design shape, or a per-package rpmlintrc in tuned carries the exemption)
 #
 # Excluded Checks (removed from the flavor; see EXCLUDED_CHECKS):
 #
@@ -136,7 +136,7 @@
 #
 # Added Filters entries (exemption upstream does not
 # ship; see ADD_FILTERS):
-#   Filters: added '^filesystem\\..*: hidden-file-or-dir /usr/etc/skel/.cache' after '^filesystem\\..*: hidden-file-or-dir /usr/etc/skel/.local' (filesystem ships /usr/etc/skel/.cache in the same deliberate 0700 XDG skeleton set as .config/.local; upstream filters the siblings but carries no .cache line (issue #739))
+#   Filters: added '^filesystem\\..*: hidden-file-or-dir /usr/etc/skel/.cache' after '^filesystem\\..*: hidden-file-or-dir /usr/etc/skel/.local' (filesystem ships /usr/etc/skel/.cache in the same deliberate 0700 XDG skeleton set as .config/.local; upstream filters the siblings but carries no .cache line (issue #739); exit: removed when upstream rpmlint's openSUSE config carries the .cache line alongside its siblings)
 #
 # Dropped Filters entries (live findings rpmcrab deliberately
 # surfaces; see DROP_LIVE_FILTERS):

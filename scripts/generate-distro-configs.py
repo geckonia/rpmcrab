@@ -34,7 +34,10 @@ Usage:
     --check      regenerate into a temp dir and diff against the repo;
                  exit 1 with a unified diff on any divergence.
                  Sync-managed whitelist files and their PROVENANCE pins
-                 are owned by the daily sync job and skipped here.
+                 are owned by the daily sync job, so their content is
+                 not drift-compared here; the shipped copies are still
+                 scanned for an appended suppression carried in a
+                 preserved local header (issue #1752).
                  A run that cannot regenerate because a live upstream
                  fetch was exhausted (FetchExhausted) exits 3 instead
                  (EXIT_FETCH_EXHAUSTED), so CI reports an upstream outage
@@ -81,6 +84,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 import urllib.error
 import http.client
@@ -135,9 +139,12 @@ FILES = {
 # Whitelist files that carry per-package stanzas. The daily
 # sync-upstream-whitelists job advances these day-to-day at branch TIPs while
 # this script regenerates everything else at the monthly PINS, so --check
-# skips them (and the whitelist pin below): a successful daily
-# sync must never read as drift. Canonical home of this list (the sync tool
-# loads it from here; guarded by test_sync_sets_match_generator).
+# does not drift-compare them (nor the whitelist pin below): a successful
+# daily sync must never read as drift. The shipped copies are still
+# adoption-scanned by --check (issue #1752): the sync preserves each
+# file's local header verbatim, so a top-level suppression key there
+# would otherwise ship unscanned. Canonical home of this list (the sync
+# tool loads it from here; guarded by test_sync_sets_match_generator).
 SYNC_MANAGED_FILES = [
     "cron-whitelist.toml",
     "dbus-services.toml",
@@ -450,8 +457,13 @@ def check_rs_files(regen_files):
     return list(regen_files)
 
 # Extra Filters appended to the openSUSE config that do not come from upstream
-# rpmlint's configs/openSUSE/*.toml. Each entry pairs the filter pattern
-# with the reason the generator logs for it in data/distro/PROVENANCE.
+# rpmlint's configs/openSUSE/*.toml. Each entry is (pattern, reason, exit):
+# the reason the generator logs for it in data/distro/PROVENANCE, and the
+# named somewhere-else fix that removes the entry (issue #1752). An appended
+# suppression without an exit is carried silently forever, so
+# validate_suppression_exits() refuses one, and generation fails when
+# upstream starts carrying the pattern itself -- the appended copy is then
+# dropped, never duplicated.
 # The reference loads the mingw entries from
 # /opt/testing/share/rpmlint/mingw32.toml and mingw64.toml, which are shipped
 # by the mingw32-filesystem and mingw64-filesystem packages (converted from
@@ -466,11 +478,17 @@ EXTRA_FILTERS = [
     (
         r"^mingw32-.*arch-independent-package-contains-binary-or-object.*\.a$",
         "mingw -filesystem packages' rpmlintrc",
+        "removed when rpmcrab loads the mingw -filesystem rpmlintrc "
+        "configs the way the reference does, or upstream carries the "
+        "line in its openSUSE config",
     ),
     # Same for mingw64 (mingw64-filesystem's mingw64-rpmlintrc).
     (
         r"^mingw64-.*arch-independent-package-contains-binary-or-object.*\.a$",
         "mingw -filesystem packages' rpmlintrc",
+        "removed when rpmcrab loads the mingw -filesystem rpmlintrc "
+        "configs the way the reference does, or upstream carries the "
+        "line in its openSUSE config",
     ),
     # The kernel's `-obj` build tools are stripped on purpose
     # (kernel-default.spec, bnc#507084): a packaging decision about
@@ -478,6 +496,9 @@ EXTRA_FILTERS = [
     (
         r" binary-or-shlib-without-debuginfo /usr/src/linux-[^/]+-obj/",
         "kernel -obj build tools are stripped deliberately",
+        "removed when upstream rpmlint's openSUSE config or a "
+        "per-package rpmlintrc in the kernel source package carries "
+        "the exemption, or the -obj tools ship debuginfo",
     ),
     # Guest firmware under /usr/share/qemu is built for the guest
     # machine and shipped without debuginfo as a packaging decision,
@@ -485,6 +506,9 @@ EXTRA_FILTERS = [
     (
         r" binary-or-shlib-without-debuginfo /usr/share/qemu/",
         "qemu guest firmware ships without debuginfo",
+        "removed when upstream rpmlint's openSUSE config or a "
+        "per-package rpmlintrc in the qemu package carries the "
+        "exemption, or the guest firmware ships debuginfo",
     ),
     # compat-usrmerge-tools xmv is built -static deliberately: it runs
     # at upgrade time on a pre-usrmerge target system whose glibc
@@ -493,6 +517,9 @@ EXTRA_FILTERS = [
     (
         r"compat-usrmerge-tools.* statically-linked-binary /usr/libexec/xmv",
         "xmv is statically linked deliberately for upgrade-time use",
+        "removed when a per-package rpmlintrc in compat-usrmerge or "
+        "upstream rpmlint's openSUSE config carries the exemption, "
+        "or xmv no longer needs the static link",
     ),
     # systemd-pcrextend.socket ships only in udev: the Factory
     # systemd 261.4 udev RPM carries it, the systemd-experimental
@@ -503,6 +530,9 @@ EXTRA_FILTERS = [
     (
         r"systemd-experimental.* varlink-whitelisted-file-missing /usr/lib/systemd/system/systemd-pcrextend\.socket",
         "pcrextend socket ships only in udev, not systemd-experimental",
+        "removed when the varlink whitelist check stops charging "
+        "systemd-experimental for the udev-owned socket, or upstream "
+        "rpmlint's openSUSE config carries the filter",
     ),
 ]
 
@@ -525,8 +555,8 @@ EXTRA_CHECKS = [
 ]
 
 # Extra AtomicAllowedDirs entries appended to the openSUSE config that
-# upstream rpmlint does not carry. Each entry pairs the directory prefix
-# with the reason the generator logs for it in data/distro/PROVENANCE.
+# upstream rpmlint does not carry. Each entry is (prefix, reason, exit)
+# like EXTRA_FILTERS (issue #1752).
 # "/srv/" is a whitelist with a known regression, ledgered as such
 # (kind = "config" in crates/rpmcrab-core/data/divergences/
 # AtomicUpdateCheck.toml): the distro places service payload under
@@ -548,9 +578,11 @@ EXTRA_ATOMIC_ALLOWED_DIRS = [
         " guideline forbids applications outside the root"
         " subvolume, and no packaged application complies --"
         " genuine violations under /srv go unflagged while this"
-        " stands; tightened when openSUSE settles application"
-        " packaging under the atomic rules; ledgered in"
-        " tests/parity/divergences.toml",
+        " stands; ledgered in tests/parity/divergences.toml",
+        "tightened or removed when openSUSE settles application "
+        "packaging under the atomic rules -- the guideline admits "
+        "the distro-placed /srv payload, or apache_serverroot and "
+        "the service trees move inside the root subvolume",
     ),
 ]
 
@@ -594,6 +626,15 @@ SYSTEMD_PRESET_PACKAGES = [
     "systemd-presets-branding-SLE-SAP_immutable",
 ]
 
+# The preset allowlist is an appended exemption like the other tables,
+# so it carries a named exit too (issue #1752): generation refuses a
+# blank exit and fails if upstream adopts the key itself.
+SYSTEMD_PRESET_PACKAGES_EXIT = (
+    "removed when upstream rpmlint's openSUSE config carries a "
+    "SystemdPresetPackages list, or the systemd-preset-packaged "
+    "finding derives the preset shippers itself"
+)
+
 # Per-file grants for FilesCheck findings (see append_file_grants):
 # each entry names one package, the files the grant covers and the
 # findings that stay quiet for them, with the reason the grant exists.
@@ -622,6 +663,8 @@ FILE_GRANTS = [
         "reason": "the package ships no ldconfig scriptlets by design; "
         "openSUSE has no ldconfig file triggers (#569), so no "
         "platform mechanism maintains the cache in their place",
+        "exit": "removed when openSUSE gains ldconfig file triggers "
+        "or the rpm package ships the scriptlets",
     },
     {
         "package": "systemd",
@@ -633,6 +676,8 @@ FILE_GRANTS = [
         "reason": "%post runs ldconfig, under the spec's comment 'Run "
         "ldconfig for nss-systemd and nss-myhostname NSS modules'; "
         "the %postun omission is the package's evidenced design",
+        "exit": "removed when openSUSE gains ldconfig file triggers "
+        "or systemd ships the %postun ldconfig",
     },
     {
         "package": "smartmontools",
@@ -640,6 +685,9 @@ FILE_GRANTS = [
         "findings": ["executable-marked-as-config-file"],
         "reason": "smartd's warning hook: it must be executable to run "
         "and is marked %config because admins edit it",
+        "exit": "removed when the finding credits the "
+        "executable-config-by-design shape, or a per-package "
+        "rpmlintrc in smartmontools carries the exemption",
     },
     {
         "package": "tuned",
@@ -647,8 +695,333 @@ FILE_GRANTS = [
         "findings": ["executable-marked-as-config-file"],
         "reason": "grub.d scripts are executables by construction "
         "(grub-mkconfig runs them); the %config marking is deliberate",
+        "exit": "removed when the finding credits the "
+        "executable-config-by-design shape, or a per-package "
+        "rpmlintrc in tuned carries the exemption",
     },
 ]
+
+
+def validate_suppression_exits():
+    """Refuse an appended suppression with no named exit (issue #1752).
+
+    Every suppression the generator appends on top of upstream --
+    EXTRA_FILTERS, EXTRA_ATOMIC_ALLOWED_DIRS, ADD_FILTERS,
+    FILE_GRANTS and SYSTEMD_PRESET_PACKAGES -- pairs its reason
+    with the somewhere-else fix that removes it. A missing or
+    blank reason/exit raises here, at generation time, instead of
+    the entry being carried silently.
+    """
+    problems = []
+    for pattern, reason, exit_condition in EXTRA_FILTERS:
+        if not reason.strip() or not exit_condition.strip():
+            problems.append(f"EXTRA_FILTERS {pattern!r}")
+    for prefix, reason, exit_condition in EXTRA_ATOMIC_ALLOWED_DIRS:
+        if not reason.strip() or not exit_condition.strip():
+            problems.append(f"EXTRA_ATOMIC_ALLOWED_DIRS {prefix!r}")
+    for anchor, (pattern, reason, exit_condition) in ADD_FILTERS.items():
+        if not reason.strip() or not exit_condition.strip():
+            problems.append(f"ADD_FILTERS {pattern!r} after {anchor!r}")
+    for grant in FILE_GRANTS:
+        if not grant["reason"].strip() or not grant.get("exit", "").strip():
+            problems.append(f"FILE_GRANTS {grant['package']!r}")
+    if not SYSTEMD_PRESET_PACKAGES_EXIT.strip():
+        problems.append("SYSTEMD_PRESET_PACKAGES")
+    if problems:
+        raise AssertionError(
+            "appended suppressions without a reason and a named exit "
+            "(issue #1752): " + ", ".join(problems)
+        )
+
+
+def assert_extra_suppressions_not_upstream(files):
+    """Fail when the scanned files carry an appended suppression.
+
+    ``files`` maps vendored filenames to the texts to scan: raw
+    upstream texts in generate() and the daily sync, the shipped
+    sync-managed copies in --check, the post-merge union in the sync
+    (the hand-maintained python-stems.toml included: the loader
+    merges every vendored config into one table, so a suppression
+    adopted in any file -- security.toml, a whitelist file, an
+    earlier-sorting file -- duplicates the appended copy just as
+    surely as one adopted in opensuse.toml). The check therefore
+    unions the raw lists across all files, grant coverage included,
+    and generate() runs it before transforming any file.
+
+    The appended tables exist only because upstream rpmlint's
+    openSUSE config does not carry them; each entry's exit names
+    that adoption. Each text is parsed with tomllib -- the
+    dedicated TOML parser -- so every valid formatting (inline
+    lists, quoted keys, escapes, spaced table headers) is read the
+    way the config loader reads it, and comments or strings merely
+    mentioning a pattern do not false-positive. When a refresh
+    finds an EXTRA_FILTERS or ADD_FILTERS pattern already in the
+    combined Filters (or BlockedFilters) lists, an
+    AtomicAllowedDirs entry overlapping an EXTRA_ATOMIC_ALLOWED_DIRS
+    prefix (equal, parent or child on a path-segment boundary, the
+    way AtomicUpdateCheck's under_dir matches payload paths),
+    [[FileGrants]] stanzas covering any (path, finding) pair of
+    an appended grant, or a SystemdPresetPackages key in any
+    file, the guard raises naming the adopted entries and the
+    files carrying them so the appended copies are trimmed to the
+    remainder or dropped in the same change -- the sync goes red
+    until then, never silently
+    duplicating the suppression, in part or in whole (issue #1752).
+
+    A suppression key in an unexpected shape -- a scalar
+    AtomicAllowedDirs, a table-valued FileGrants, a non-string list
+    entry, a grant stanza the check would skip as malformed -- is
+    rejected explicitly instead of being read past: the loader
+    merges a scalar string or a table's keys into a list, so those
+    shapes can carry a suppression too, and a shape it cannot merge
+    would ship as dead config. An unparsable config fails
+    closed here too, naming the file.
+    """
+    problems = []
+    filters = {}
+    atomic_dirs = {}
+    preset_files = []
+    upstream_grants = []
+
+    def record(table, value, filename):
+        table.setdefault(value, set()).add(filename)
+
+    def string_list(filename, key, value):
+        """The strings the loader merges from ``key``, or a problem.
+
+        A list of strings is the only accepted shape. A scalar
+        string and a table are still read the way the loader merges
+        them into a list (one item; the table's keys) so an adopted
+        entry in those shapes is named as adopted as well as
+        malformed.
+        """
+        if isinstance(value, str):
+            problems.append(
+                f"{filename}: {key} is a scalar string, not a list "
+                f"of strings"
+            )
+            return [value]
+        if isinstance(value, dict):
+            problems.append(
+                f"{filename}: {key} is a table, not a list of strings"
+            )
+            return list(value)
+        if not isinstance(value, list):
+            problems.append(
+                f"{filename}: {key} is a {type(value).__name__}, "
+                f"not a list of strings"
+            )
+            return []
+        strings = []
+        for item in value:
+            if isinstance(item, str):
+                strings.append(item)
+            else:
+                problems.append(
+                    f"{filename}: {key} entry {item!r} is not a string"
+                )
+        return strings
+
+    def grant_stanza(filename, stanza):
+        """Normalise one [[FileGrants]] stanza, or record problems.
+
+        FilesCheck honours exactly one of package/packages plus
+        paths/findings lists of strings and a non-empty reason, and
+        skips anything else; a stanza in another shape is dead
+        config the generator must not ship silently.
+        """
+        names = set()
+        if ("package" in stanza) == ("packages" in stanza):
+            problems.append(
+                f"{filename}: FileGrants entry needs exactly one of "
+                f"package/packages"
+            )
+        if "package" in stanza:
+            if isinstance(stanza["package"], str):
+                names.add(stanza["package"])
+            else:
+                problems.append(
+                    f"{filename}: FileGrants package "
+                    f"{stanza['package']!r} is not a string"
+                )
+        if "packages" in stanza:
+            names.update(
+                string_list(filename, "FileGrants packages",
+                            stanza["packages"])
+            )
+        lists = {}
+        for key in ("paths", "findings"):
+            if key not in stanza:
+                problems.append(
+                    f"{filename}: FileGrants entry has no {key} list"
+                )
+                lists[key] = []
+            else:
+                lists[key] = string_list(
+                    filename, f"FileGrants {key}", stanza[key])
+        paths = lists["paths"]
+        findings = lists["findings"]
+        if not names or "" in names:
+            problems.append(
+                f"{filename}: FileGrants entry names no package"
+            )
+        if not paths or not findings:
+            problems.append(
+                f"{filename}: FileGrants entry names no paths or "
+                f"no findings"
+            )
+        reason = stanza.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            problems.append(
+                f"{filename}: FileGrants entry records no reason"
+            )
+        return filename, names, paths, findings
+
+    for filename, text in files.items():
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            raise AssertionError(
+                f"{filename} does not parse as TOML: {e}"
+            ) from e
+        for key in ("Filters", "BlockedFilters"):
+            if key in data:
+                for pattern in string_list(filename, key, data[key]):
+                    record(filters, pattern, filename)
+        if "AtomicAllowedDirs" in data:
+            dirs = string_list(
+                filename, "AtomicAllowedDirs", data["AtomicAllowedDirs"])
+            for dir_prefix in dirs:
+                record(atomic_dirs, dir_prefix, filename)
+        if "SystemdPresetPackages" in data:
+            string_list(filename, "SystemdPresetPackages",
+                        data["SystemdPresetPackages"])
+            preset_files.append(filename)
+        if "FileGrants" in data:
+            value = data["FileGrants"]
+            if isinstance(value, dict):
+                problems.append(
+                    f"{filename}: FileGrants is a table, not a list "
+                    f"of tables"
+                )
+                upstream_grants.append(grant_stanza(filename, value))
+            elif isinstance(value, list):
+                for stanza in value:
+                    if isinstance(stanza, dict):
+                        upstream_grants.append(
+                            grant_stanza(filename, stanza))
+                    else:
+                        problems.append(
+                            f"{filename}: FileGrants entry "
+                            f"{stanza!r} is not a table"
+                        )
+            else:
+                problems.append(
+                    f"{filename}: FileGrants is a "
+                    f"{type(value).__name__}, not a list of tables"
+                )
+
+    def carried(table, pattern):
+        return ", ".join(sorted(table[pattern]))
+
+    for pattern, _reason, exit_condition in EXTRA_FILTERS:
+        if pattern in filters:
+            problems.append(
+                f"EXTRA_FILTERS {pattern!r} is now carried "
+                f"in {carried(filters, pattern)}; drop the appended "
+                f"entry (exit: {exit_condition})"
+            )
+    for _anchor, (pattern, _reason, exit_condition) in ADD_FILTERS.items():
+        if pattern in filters:
+            problems.append(
+                f"ADD_FILTERS {pattern!r} is now carried "
+                f"in {carried(filters, pattern)}; drop the appended "
+                f"entry (exit: {exit_condition})"
+            )
+    def atomic_segments(dir_prefix):
+        """Path segments of an AtomicAllowedDirs entry, or None.
+
+        AtomicUpdateCheck's under_dir trims trailing slashes and
+        then matches a payload path equal to the entry or under
+        ``entry + "/"``, so overlap is decided segment-wise: an
+        entry that is the appended prefix, a parent of it or a
+        child of it overlaps, while a sibling sharing a string
+        prefix (/srv2/) does not. An entry trimming to nothing
+        ("", "/", "///") matches every absolute payload path, so
+        it is the root segment list []. A relative entry, or one
+        carrying an empty, "." or ".." segment (//srv/, /srv/./,
+        /srv//www/), matches only literal payload paths of that
+        shape, which shipped payloads never have, so it overlaps
+        nothing and returns None.
+        """
+        base = dir_prefix.rstrip("/")
+        if not base:
+            return []
+        if not base.startswith("/"):
+            return None
+        segments = base[1:].split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            return None
+        return segments
+
+    for prefix, _reason, exit_condition in EXTRA_ATOMIC_ALLOWED_DIRS:
+        wanted = atomic_segments(prefix)
+        for dir_prefix, filenames in sorted(atomic_dirs.items()):
+            carried_segments = atomic_segments(dir_prefix)
+            if carried_segments is None or wanted is None:
+                continue
+            shorter = min(len(carried_segments), len(wanted))
+            if carried_segments[:shorter] != wanted[:shorter]:
+                continue
+            problems.append(
+                f"EXTRA_ATOMIC_ALLOWED_DIRS {prefix!r} overlaps "
+                f"AtomicAllowedDirs entry {dir_prefix!r} carried "
+                f"in {', '.join(sorted(filenames))}; trim "
+                f"or drop the appended entry "
+                f"(exit: {exit_condition})"
+            )
+    for grant in FILE_GRANTS:
+        # A grant's identity is package+path+finding: any (path,
+        # finding) pair an upstream stanza for the package covers
+        # duplicates that part of the appended grant, so a partial
+        # adoption raises just as a full one does -- a split across
+        # stanzas or across files still counts, a same-package
+        # stanza for other paths or findings adopts nothing.
+        covered = {}
+        for filename, names, paths, findings in upstream_grants:
+            if grant["package"] not in names:
+                continue
+            for path in paths:
+                for finding in findings:
+                    covered.setdefault((path, finding), set()).add(filename)
+        wanted = {
+            (path, finding)
+            for path in grant["paths"]
+            for finding in grant["findings"]
+        }
+        overlap = sorted(wanted & covered.keys())
+        if overlap:
+            filenames = set()
+            for pair in overlap:
+                filenames.update(covered[pair])
+            pairs = ", ".join(
+                f"{path} ({finding})" for path, finding in overlap)
+            problems.append(
+                f"FILE_GRANTS {grant['package']!r} is now carried "
+                f"in {', '.join(sorted(filenames))} for "
+                f"{pairs}; trim the appended entry to the remainder "
+                f"or drop it (exit: {grant['exit']})"
+            )
+    if preset_files:
+        problems.append(
+            "a SystemdPresetPackages key is now carried in "
+            + ", ".join(sorted(preset_files))
+            + "; drop the appended SYSTEMD_PRESET_PACKAGES table "
+            f"(exit: {SYSTEMD_PRESET_PACKAGES_EXIT})"
+        )
+    if problems:
+        raise AssertionError("; ".join(problems))
+
 
 # Findings rpmcrab deliberately killed (see tests/parity/divergences.toml).
 # A Filters/BlockedFilters entry that references *only* one of these findings
@@ -1024,13 +1397,15 @@ RETARGET_FILTERS = {
 }
 
 # Filters entries whose exemption is wanted but that upstream does not
-# ship at all: anchor pattern -> (added pattern, reason). There is no
+# ship at all: anchor pattern -> (added pattern, reason, exit), the exit
+# naming the somewhere-else fix that removes the entry (issue #1752). There is no
 # upstream line to rewrite the way RETARGET_FILTERS does, so the added
 # line is inserted immediately after the byte-exact anchor line inside
 # Filters, keeping the family it belongs to adjacent in the vendored
 # output. When upstream rewords or drops the anchor the insertion
 # raises instead of landing in the wrong place, and when upstream ships
-# the added line itself the insertion is skipped -- a monthly sync can
+# the added line itself generation fails naming the entry (see
+# assert_extra_suppressions_not_upstream) -- a monthly sync can
 # never silently duplicate or misplace an exemption. Each entry is a
 # deliberate divergence from the upstream distro config, ledgered in
 # tests/parity/divergences.toml.
@@ -1043,6 +1418,8 @@ ADD_FILTERS = {
     r"^filesystem\..*: hidden-file-or-dir /usr/etc/skel/.local": (
         r"^filesystem\..*: hidden-file-or-dir /usr/etc/skel/.cache",
         "filesystem ships /usr/etc/skel/.cache in the same deliberate 0700 XDG skeleton set as .config/.local; upstream filters the siblings but carries no .cache line (issue #739)",
+        "removed when upstream rpmlint's openSUSE config carries "
+        "the .cache line alongside its siblings",
     ),
 }
 
@@ -1620,13 +1997,14 @@ def add_filters(text, added_log):
         if in_list:
             raw = raw_filter_pattern(line)
             if raw is not None and raw in pending and raw not in done:
-                pattern, reason = pending[raw]
+                pattern, reason, exit_condition = pending[raw]
                 indent = line[: len(line) - len(line.lstrip())]
                 quote = stripped[:1] if stripped[:1] in ("'", '"') else "'"
                 eol = "\n" if line.endswith("\n") else ""
                 out.append(f"{indent}{quote}{pattern}{quote},{eol}")
                 added_log.append(
-                    f"Filters: added {pattern!r} after {raw!r} ({reason})"
+                    f"Filters: added {pattern!r} after {raw!r} ({reason}; "
+                    f"exit: {exit_condition})"
                 )
                 done.add(raw)
     missing = [anchor for anchor in pending if anchor not in done]
@@ -2708,6 +3086,9 @@ def provenance_python_module_stems_lines():
 def generate(ref_dir=None, pins=None):
     """Return {flavor: {filename: text}} and the provenance text."""
     pins = pins or {}
+    # Before any fetch: a missing exit must not be masked by a
+    # fetch failure (issue #1752).
+    validate_suppression_exits()
     result = {}
     for flavor, (sha, date, branch) in PINS.items():
         if flavor in pins:
@@ -2730,6 +3111,13 @@ def generate(ref_dir=None, pins=None):
                 text = fetch_github(sha, filename)
             files[filename] = text
         result[flavor] = {"sha": sha, "date": date, "branch": branch, "files": files}
+
+    # Combined raw upstream lists, before transforming any file:
+    # the loader merges every vendored config, so an appended
+    # suppression adopted in any file must fail here, not duplicate
+    # (issue #1752).
+    for data in result.values():
+        assert_extra_suppressions_not_upstream(data["files"])
 
     known = known_findings()
     pruned_log = []
@@ -2769,12 +3157,12 @@ def generate(ref_dir=None, pins=None):
                 # Exemptions upstream does not ship (see ADD_FILTERS).
                 text = add_filters(text, added_log)
                 text = append_extra_filters(
-                    text, [pattern for pattern, _reason in EXTRA_FILTERS]
+                    text, [pattern for pattern, _reason, _exit in EXTRA_FILTERS]
                 )
                 text = append_extra_checks(text, EXTRA_CHECKS)
                 text = remove_excluded_checks(text, EXCLUDED_CHECKS)
                 text = append_extra_atomic_allowed_dirs(
-                    text, [d for d, _reason in EXTRA_ATOMIC_ALLOWED_DIRS]
+                    text, [d for d, _reason, _exit in EXTRA_ATOMIC_ALLOWED_DIRS]
                 )
             text, adj_log = apply_digest_adjudications(text, filename)
             adjudicated_log.extend(adj_log)
@@ -2798,8 +3186,11 @@ def generate(ref_dir=None, pins=None):
         )
     provenance.append("#")
     provenance.append("# Extra Filters appended (not from upstream; see EXTRA_FILTERS):")
-    for filter_pattern, reason in EXTRA_FILTERS:
-        provenance.append(f"#   Filters: added {filter_pattern!r} ({reason})")
+    for filter_pattern, reason, exit_condition in EXTRA_FILTERS:
+        provenance.append(
+            f"#   Filters: added {filter_pattern!r} ({reason}; "
+            f"exit: {exit_condition})"
+        )
     provenance.append("#")
     provenance.append("# Extra Checks appended (not from upstream; see EXTRA_CHECKS):")
     for c in EXTRA_CHECKS:
@@ -2812,13 +3203,18 @@ def generate(ref_dir=None, pins=None):
         "# Extra AtomicAllowedDirs entries appended (not from upstream;"
         " see EXTRA_ATOMIC_ALLOWED_DIRS):"
     )
-    for dir_prefix, reason in EXTRA_ATOMIC_ALLOWED_DIRS:
-        provenance.append(f"#   AtomicAllowedDirs: added {dir_prefix!r} ({reason})")
+    for dir_prefix, reason, exit_condition in EXTRA_ATOMIC_ALLOWED_DIRS:
+        provenance.append(
+            f"#   AtomicAllowedDirs: added {dir_prefix!r} ({reason}; "
+            f"exit: {exit_condition})"
+        )
     provenance.append("#")
     provenance.extend(provenance_python_module_stems_lines())
     provenance.append("#")
     provenance.append(
-        "# SystemdPresetPackages appended (not from upstream; see SYSTEMD_PRESET_PACKAGES):"
+        "# SystemdPresetPackages appended (not from upstream; see"
+        " SYSTEMD_PRESET_PACKAGES; exit: "
+        + SYSTEMD_PRESET_PACKAGES_EXIT + "):"
     )
     for p in SYSTEMD_PRESET_PACKAGES:
         provenance.append(f"#   SystemdPresetPackages: added {p!r}")
@@ -2827,7 +3223,8 @@ def generate(ref_dir=None, pins=None):
     for g in FILE_GRANTS:
         provenance.append(
             f"#   FileGrants: added {g['package']!r} for "
-            f"{', '.join(g['findings'])} ({g['reason']})"
+            f"{', '.join(g['findings'])} ({g['reason']}; "
+            f"exit: {g['exit']})"
         )
     provenance.append("#")
     provenance.append("# Excluded Checks (removed from the flavor; see EXCLUDED_CHECKS):")
@@ -3156,6 +3553,7 @@ def main():
                     )
                 )
             for flavor, data in result.items():
+                shipped_sync_managed = {}
                 for filename in data["files"]:
                     want = tmpdir / flavor / filename
                     have = DISTRO_DIR / flavor / filename
@@ -3163,10 +3561,18 @@ def main():
                         # Owned by the daily sync-upstream-whitelists job
                         # (advanced at branch TIPs between monthly refreshes);
                         # comparing them against the monthly PINS would flag
-                        # every successful daily sync as drift.
+                        # every successful daily sync as drift. The shipped
+                        # copy is still adoption-scanned below: the sync
+                        # preserves its local header verbatim, so a
+                        # top-level suppression key there duplicates the
+                        # appended copy unscanned otherwise (issue #1752).
                         if not have.exists():
                             failures.append(
                                 f"missing vendored file: {flavor}/{filename}"
+                            )
+                        else:
+                            shipped_sync_managed[filename] = have.read_text(
+                                encoding="utf-8"
                             )
                         continue
                     if not have.exists():
@@ -3184,6 +3590,19 @@ def main():
                                 ),
                             )
                         )
+                # Adoption scan only, no drift comparison: the shipped
+                # sync-managed files never receive the appended
+                # suppressions, so any suppression they carry -- a
+                # preserved local header's top-level key included --
+                # duplicates the appended copy in opensuse.toml.
+                try:
+                    assert_extra_suppressions_not_upstream(
+                        shipped_sync_managed)
+                except AssertionError as e:
+                    failures.append(
+                        f"adopted suppression in shipped sync-managed "
+                        f"files ({flavor}): {e}"
+                    )
             # `write_all` deletes vendored files and flavour directories
             # the regeneration no longer produces, so --check must flag
             # them too: iterating only generated filenames lets a stale

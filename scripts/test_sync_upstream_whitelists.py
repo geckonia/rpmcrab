@@ -611,6 +611,94 @@ def test_digest_adjudication_no_phantom_update():
     assert new is None
 
 
+def _rpm_grant(findings):
+    paths = ('["/usr/lib64/librpm.so.10.2.1", '
+             '"/usr/lib64/librpmio.so.10.2.1", '
+             '"/usr/lib64/librpmsign.so.10.2.1"]')
+    return ("[[FileGrants]]\npackage = \"rpm\"\n"
+            "paths = %s\nfindings = [%s]\n"
+            "reason = \"upstream grant\"\n"
+            % (paths, ", ".join('"%s"' % f for f in findings)))
+
+
+def test_sync_rejects_adopted_suppression_in_whitelist():
+    """A [[FileGrants]] stanza upstream carries in a sync-managed
+    whitelist file duplicates the generator's appended grant; the
+    daily sync fails naming it instead of merging it in, and grant
+    coverage split between opensuse.toml and a whitelist file
+    counts (issue #1752)."""
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        flavor_dir = Path(tmp)
+        cases = [
+            {"cron-whitelist.toml": _rpm_grant(
+                ["postin-without-ldconfig",
+                 "library-without-ldconfig-postun"])},
+            {"opensuse.toml": _rpm_grant(["postin-without-ldconfig"]),
+             "cron-whitelist.toml": _rpm_grant(
+                 ["library-without-ldconfig-postun"])},
+            {"security.toml": 'AtomicAllowedDirs = ["/srv/"]\n'},
+        ]
+        for upstream_texts in cases:
+            try:
+                sync.assert_no_adopted_suppressions(
+                    gen, flavor_dir, upstream_texts)
+            except AssertionError:
+                continue
+            raise AssertionError(
+                "adopted suppression accepted: %r" % upstream_texts)
+        # Unrelated upstream content syncs as before.
+        sync.assert_no_adopted_suppressions(
+            gen, flavor_dir,
+            {"cron-whitelist.toml": SURVIVOR,
+             "opensuse.toml": "Filters = []\n"})
+
+
+def test_sync_rejects_suppression_in_preserved_local_header():
+    """plan_merge preserves the local file header verbatim, so a
+    top-level suppression key there ships through the upstream-tip
+    guard alone: the post-merge union (upstream non-sync files,
+    merged sync-managed results, python-stems.toml) is guarded
+    before any file is written, whether the merge changed the file
+    or left it untouched (issue #1752)."""
+    import tempfile
+    from pathlib import Path
+    pattern = gen.EXTRA_FILTERS[0][0]
+    headers = [
+        'AtomicAllowedDirs = ["/srv/"]\n',
+        "Filters = ['%s']\n" % pattern,
+        'SystemdPresetPackages = ["systemd"]\n',
+    ]
+    upstream = {"cron-whitelist.toml": SURVIVOR,
+                "opensuse.toml": "Filters = []\n"}
+    with tempfile.TemporaryDirectory() as tmp:
+        flavor_dir = Path(tmp)
+        for header in headers:
+            local = header + "\n" + SURVIVOR
+            # Unchanged merge: the shipped file is the local copy.
+            changed, new, *_ = sync.plan_merge(local, SURVIVOR, set())
+            assert not changed
+            # Changed merge: the header is rewritten back verbatim.
+            changed, new, *_ = sync.plan_merge(
+                local, SURVIVOR + LXD, set())
+            assert changed and header.strip() in new
+            for merged in (local, new):
+                try:
+                    sync.assert_no_adopted_suppressions(
+                        gen, flavor_dir, upstream,
+                        {"cron-whitelist.toml": merged})
+                except AssertionError as e:
+                    assert "cron-whitelist.toml" in str(e), e
+                else:
+                    raise AssertionError(
+                        "preserved local header accepted: %r" % header)
+        # A clean merged result syncs as before.
+        sync.assert_no_adopted_suppressions(
+            gen, flavor_dir, upstream,
+            {"cron-whitelist.toml": SURVIVOR})
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]
