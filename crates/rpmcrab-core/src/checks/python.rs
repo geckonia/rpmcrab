@@ -1144,9 +1144,15 @@ impl PythonCheck {
         // python_version`): a definite value per `packaging` (see
         // `variable_comparison_holds`), not invalid — this runs
         // before the guard below, which would return `None` for the
-        // mentioned variable and poison the whole `or`.
+        // mentioned variable and poison the whole `or`. An invalid
+        // var==var comparison is terminal too (`Some(None)`): it
+        // must not fall through to the fail-closed loop below,
+        // which keys on whichever unevaluated name it mentions
+        // first instead of the semantic left-hand key
+        // (`platform_version === platform_release` survived a true
+        // `or` that way).
         if let Some(holds) = Self::variable_comparison_holds(atom, python_version, extra) {
-            return Some(holds);
+            return holds;
         }
         // A comparison the evaluators above did not match: if it
         // mentions a variable the port evaluates, the form is not one
@@ -1200,17 +1206,28 @@ impl PythonCheck {
                 // UndefinedComparison in `packaging` regardless of
                 // the unavailable value — the comparison is invalid,
                 // not false (plusky CR 6403297782 comment 3). Only
-                // the forward form validates: there the quoted
-                // string is the specifier operand. In the reversed
-                // form (`'3.10' ~= python_full_version`) the literal
-                // is the candidate and the specifier is built from
-                // the (unknown) environment value, so there is
+                // the forward form validates the operand: there the
+                // quoted string is the specifier operand. In the
+                // reversed form (`'3.10' ~= python_full_version`) the
+                // literal is the candidate and the specifier is built
+                // from the (unknown) environment value, so there is
                 // nothing to validate and the fail-closed `false`
-                // stands.
-                if let Some((op, _lhs, Some(rhs))) = Self::comparison_op_and_quoted_operands(atom)
-                    && !Self::unevaluated_operand_is_valid(op, rhs)
-                {
-                    return None;
+                // stands. The operator itself is validated in either
+                // direction: `platform_version` is a string key, so
+                // `~=` / `===` on it are UndefinedComparison however
+                // valid the operand looks, while the version keys
+                // (`platform_release`, `python_full_version`,
+                // `implementation_version`) accept them (plusky CR
+                // 6404293800).
+                if let Some((op, _lhs, rhs)) = Self::comparison_op_and_quoted_operands(atom) {
+                    if !Self::version_operator_is_defined(key, op) {
+                        return None;
+                    }
+                    if let Some(rhs) = rhs
+                        && !Self::unevaluated_operand_is_valid(op, rhs)
+                    {
+                        return None;
+                    }
                 }
                 return Some(false);
             }
@@ -1228,7 +1245,7 @@ impl PythonCheck {
         // invalid. Any other quoted name is not a key, so the
         // fallthrough below still rejects it (plusky CR 6403297782
         // comment 1).
-        if let Some((_op, Some(_lhs), Some(rhs))) = Self::comparison_op_and_quoted_operands(atom)
+        if let Some((op, Some(_lhs), Some(rhs))) = Self::comparison_op_and_quoted_operands(atom)
             && matches!(
                 rhs,
                 "implementation_version"
@@ -1237,6 +1254,12 @@ impl PythonCheck {
                     | "python_full_version"
             )
         {
+            // The operator is validated here too: `'3.12' ===`
+            // `'platform_version'` is UndefinedComparison, not a
+            // fail-closed false (plusky CR 6404293800 comment 2).
+            if !Self::version_operator_is_defined(rhs, op) {
+                return None;
+            }
             return Some(false);
         }
         if !Self::atom_has_bare_variable_operand(atom) {
@@ -1319,6 +1342,29 @@ impl PythonCheck {
         !trimmed
             .chars()
             .any(|c| c.is_whitespace() || c == ';' || c == ')')
+    }
+
+    /// Whether `op` is defined at all for the environment `key` in
+    /// `packaging`: `~=` / `===` exist only on the version keys
+    /// (`MARKERS_REQUIRING_VERSION` — `implementation_version`,
+    /// `platform_release`, `python_full_version`, `python_version`),
+    /// where they build a PEP 440 specifier; on every string key
+    /// (`platform_version`, `sys_platform`, ...) they are
+    /// UndefinedComparison in either direction, however
+    /// version-looking the operand is (plusky CR 6404293800). Every
+    /// other operator is defined for every key. Shared by the
+    /// unevaluated-key loop, the quoted-key fallthrough and the
+    /// var==var path below, so no direction can drop the operator
+    /// and fail closed on an invalid comparison.
+    fn version_operator_is_defined(key: &str, op: &str) -> bool {
+        !matches!(op, "~=" | "===")
+            || matches!(
+                key,
+                "implementation_version"
+                    | "platform_release"
+                    | "python_full_version"
+                    | "python_version"
+            )
     }
 
     /// Whether a comparison against an unevaluated (fail-closed) key
@@ -1561,12 +1607,15 @@ impl PythonCheck {
     /// variables, per `packaging` 26.3 `_evaluate_markers` /
     /// `_eval_op`: only the left-hand variable resolves to its
     /// environment value; the right-hand variable contributes its
-    /// NAME as the literal. `None` when the atom is not such a
-    /// comparison — an unquoted literal (`python_version == 3.12`)
-    /// or an unknown word (`python_version == foo`) stays invalid
-    /// (the guard below), and `~=` (always) / `===` on a
-    /// non-version key are UndefinedComparison there, so they stay
-    /// invalid too. Without this the guard returned `None` for the
+    /// NAME as the literal. The outer `None` means the atom is not
+    /// such a comparison — an unquoted literal
+    /// (`python_version == 3.12`) or an unknown word
+    /// (`python_version == foo`) stays for the guards below to
+    /// reject. `Some(None)` is a var==var comparison that is
+    /// itself invalid — `~=` (always) / `===` on a non-version key
+    /// are UndefinedComparison there — and is terminal: the caller
+    /// must not fall through to a fail-closed `false`. Without
+    /// this the guard returned `None` for the
     /// right branch and poisoned the whole `or`
     /// (`python_version == '3.12' or python_version ==
     /// python_version` lost its warning; plusky CR 6400524969
@@ -1576,7 +1625,11 @@ impl PythonCheck {
     /// valid sibling in an `or` still counts (plusky CR 6401833728
     /// comment 1); `~=` stays invalid there as well, because the
     /// right-hand NAME is not a version specifier.
-    fn variable_comparison_holds(atom: &str, python_version: &str, extra: &str) -> Option<bool> {
+    fn variable_comparison_holds(
+        atom: &str,
+        python_version: &str,
+        extra: &str,
+    ) -> Option<Option<bool>> {
         // The variables the port evaluates, with their pinned
         // environment values (mirrors the dispatch above).
         let evaluated: [(&str, &str); 8] = [
@@ -1628,17 +1681,21 @@ impl PythonCheck {
         // is false per the fail-closed policy for those keys (see the
         // unevaluated-keys loop in `marker_atom_holds_opt`), not
         // invalid — so a valid sibling in an `or` still counts
-        // (plusky CR 6401833728 comment 1). `~=` is the exception:
+        // (plusky CR 6401833728 comment 1). `~=` is an exception:
         // `packaging` raises UndefinedComparison there because the
         // right-hand NAME is not a version specifier, so it stays
-        // invalid.
+        // invalid. `===` on a string key (`platform_version ===
+        // sys_platform`) is the other: the operator is undefined
+        // for that key, while on a version key it is a valid
+        // arbitrary-equality specifier and fails closed (plusky CR
+        // 6404293800).
         let lhs_value = match lhs_value {
             Some(value) => value,
             None => {
-                if op.trim() == "~=" {
-                    return None;
+                if op.trim() == "~=" || !Self::version_operator_is_defined(var1, op.trim()) {
+                    return Some(None);
                 }
-                return Some(false);
+                return Some(Some(false));
             }
         };
         // `packaging`'s `_operators` table: `<` / `>` are always
@@ -1652,7 +1709,10 @@ impl PythonCheck {
         // applies, except `===`: arbitrary equality is a valid
         // specifier operator, so it compares the strings.
         let op_norm: String = op.split_whitespace().collect::<Vec<_>>().join(" ");
-        match op_norm.as_str() {
+        // The fallthrough arm is an invalid var==var comparison
+        // (`~=` always, `===` on a string key), terminal as
+        // `Some(None)` — never a fallthrough to the caller.
+        Some(match op_norm.as_str() {
             "==" => Some(lhs_value == var2),
             "!=" => Some(lhs_value != var2),
             "<" => Some(false),
@@ -1663,7 +1723,7 @@ impl PythonCheck {
             "not in" => Some(!var2.contains(lhs_value)),
             "===" if var1 == "python_version" => Some(lhs_value == var2),
             _ => None,
-        }
+        })
     }
 
     /// Whether `atom` mentions `var` as a bare word outside any quoted
@@ -5170,6 +5230,154 @@ mod tests {
             let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
             let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
             assert!(findings.is_empty(), "marker {marker}: {findings:?}");
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6404293800_cases() {
+        // plusky CR 6404293800: `platform_version` is a string key
+        // in `packaging` (not in `MARKERS_REQUIRING_VERSION`), so
+        // `~=` / `===` are UndefinedComparison for it in either
+        // direction — a valid-looking version operand does not make
+        // them defined. The invalid atom must poison the whole
+        // expression, not fail closed beside a holding sibling.
+        // `platform_release` / `python_full_version` are version
+        // keys: the same operators are defined there, so the
+        // fail-closed `false` lets the holding sibling count.
+        // All rows probed against `packaging.markers` 26.3
+        // (python_version pinned to 3.12).
+        for (marker, holds) in [
+            (
+                "python_version == '3.12' or platform_version ~= '3.12'",
+                false,
+            ),
+            (
+                "python_version == '3.12' or platform_version === '3.12'",
+                false,
+            ),
+            (
+                "python_version == '3.12' or '3.12' ~= platform_version",
+                false,
+            ),
+            (
+                "python_version == '3.12' or '3.12' === 'platform_version'",
+                false,
+            ),
+            // Valid controls: version keys accept `~=`.
+            (
+                "python_version == '3.12' or platform_release ~= '3.12'",
+                true,
+            ),
+            (
+                "python_version == '3.12' or python_full_version ~= '3.12'",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                holds,
+                "marker: {marker}"
+            );
+        }
+        // Invalidity, not mere falsity, in every direction/form:
+        // forward, reversed, quoted-key, var==var, and the legacy
+        // `platform.version` spelling. The evaluated string keys
+        // already reject these operators; pin one as a control.
+        for marker in [
+            "platform_version ~= '3.12'",
+            "platform_version === '3.12'",
+            "'3.12' ~= platform_version",
+            "'3.12' === platform_version",
+            "'3.12' ~= 'platform_version'",
+            "'3.12' === 'platform_version'",
+            "platform_version === sys_platform",
+            "platform_version ~= sys_platform",
+            "platform.version ~= '3.12'",
+            "platform_version ~= \"3.12\"",
+            "\"3.12\" === \"platform_version\"",
+            "sys_platform === 'linux'",
+            "'linux' === 'sys_platform'",
+            "sys_platform === extra",
+            // Both sides unevaluated: var==var `~=` is always
+            // invalid (the right-hand name is not a version
+            // specifier) and `===` is invalid on the string key —
+            // the invalidity is terminal, it must not fall through
+            // to the fail-closed loop keyed on whichever unevaluated
+            // name is mentioned first.
+            "platform_version === platform_release",
+            "platform_version ~= platform_release",
+            "platform_release ~= python_full_version",
+            "implementation_version ~= platform_version",
+            "python_full_version ~= python_full_version",
+            "platform_version === implementation_version",
+            "platform.version === platform_release",
+            "platform.version ~= platform_release",
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds_opt(marker, "3.12", ""),
+                None,
+                "marker: {marker}"
+            );
+        }
+        // Version keys fail closed on a valid `~=` / `===`
+        // comparison against an unevaluated value: definite
+        // `false`, never invalid.
+        for marker in [
+            "platform_release ~= '3.12'",
+            "python_full_version ~= '3.12'",
+            "implementation_version ~= '3.12'",
+            "implementation_version === '3.12'",
+            "platform_release === '3.12'",
+            "'3.12' ~= implementation_version",
+            "'3.12' === 'implementation_version'",
+            // `===` with a version-key left-hand side is a valid
+            // arbitrary-equality specifier over the right-hand name.
+            "platform_release === platform_version",
+            "python_full_version === platform_version",
+            "implementation_version === platform_version",
+            // Other operators stay defined for the string key.
+            "platform_version == 'x'",
+            "'x' in platform_version",
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds_opt(marker, "3.12", ""),
+                Some(false),
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6404293800_emission() {
+        // plusky CR 6404293800, emission level: `Requires-Dist:
+        // w6marker; <marker>` with only python3-other provided.
+        // The four invalid `platform_version` markers fire nothing;
+        // the two valid version-key controls hold via the true
+        // sibling, so their absence fires — counts [0,0,0,0,1,1].
+        let config = Config::default();
+        for marker in [
+            "python_version == '3.12' or platform_version ~= '3.12'",
+            "python_version == '3.12' or platform_version === '3.12'",
+            "python_version == '3.12' or '3.12' ~= platform_version",
+            "python_version == '3.12' or '3.12' === 'platform_version'",
+            // Both-unevaluated var==var siblings of the same class.
+            "python_version == '3.12' or platform_version === platform_release",
+            "python_version == '3.12' or platform_release ~= python_full_version",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert!(findings.is_empty(), "marker {marker}: {findings:?}");
+        }
+        for marker in [
+            "python_version == '3.12' or platform_release ~= '3.12'",
+            "python_version == '3.12' or python_full_version ~= '3.12'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert_eq!(findings.len(), 1, "marker {marker}: {findings:?}");
+            assert_eq!(findings[0].0, "python-missing-require");
         }
     }
 
