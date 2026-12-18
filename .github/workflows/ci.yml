@@ -25,23 +25,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: python3 scripts/test_check_narration_comments.py
-      - name: Check added comments for narration
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          base="$PR_BASE_SHA"
-          if [ -z "$base" ]; then
-            base="$PUSH_BEFORE_SHA"
-          fi
-          case "$base" in
-            ''|0000000000000000000000000000000000000000) base="HEAD^" ;;
-          esac
-          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            base="HEAD^"
-          fi
-          python3 scripts/check-narration-comments.py --base "$base"
+      - uses: geckonia/narration-check-action@387ece2f9d7350853886f4648496182912bd582a # v1.0.0
+        with:
+          scan: diff
+          base: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'HEAD^' }}
 
   rust:
     runs-on: ubuntu-latest
