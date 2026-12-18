@@ -32,6 +32,7 @@ struct Recorder {
     name: &'static str,
     log: Arc<Mutex<Log>>,
     emit: bool,
+    skipped: Vec<String>,
 }
 
 impl Check for Recorder {
@@ -66,6 +67,10 @@ impl Check for Recorder {
 
     fn reset(&mut self) {
         self.log.lock().unwrap().resets += 1;
+    }
+
+    fn skipped(&self) -> Vec<String> {
+        self.skipped.clone()
     }
 }
 
@@ -105,6 +110,7 @@ fn after_checks_runs_only_for_the_last_package() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -137,6 +143,7 @@ fn reset_runs_after_every_package() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -156,6 +163,7 @@ fn a_single_package_is_always_the_last_one() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -174,6 +182,7 @@ fn the_footer_counts_every_validated_package() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: true,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -202,6 +211,7 @@ fn after_checks_findings_are_reported() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -238,6 +248,7 @@ fn unused_rpmlintrc_filters_are_reported_once_on_the_last_package() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: true,
+                skipped: Vec::new(),
             }
         },
         config_with_rpmlintrc_filter("never-matches-anything"),
@@ -270,6 +281,7 @@ fn ignore_unused_rpmlintrc_suppresses_the_audit() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         config_with_rpmlintrc_filter("never-matches-anything"),
@@ -293,6 +305,7 @@ fn a_used_rpmlintrc_filter_is_not_reported() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: true,
+                skipped: Vec::new(),
             }
         },
         config_with_rpmlintrc_filter("recorder-found-something"),
@@ -330,6 +343,7 @@ fn recorder_lint(
             name: "Recorder",
             log: Arc::clone(&log),
             emit: false,
+            skipped: Vec::new(),
         },
         config,
     )
@@ -431,6 +445,7 @@ fn package_phase_timers_reach_the_time_report() {
                 name: "Recorder",
                 log: Arc::clone(&log),
                 emit: false,
+                skipped: Vec::new(),
             }
         },
         Config::default(),
@@ -569,4 +584,55 @@ fn spec_inputs_dispatch_to_check_spec() {
         out.contains("hello.spec:12: W: spec-recorder detail"),
         "finding: {out}"
     );
+}
+
+/// A sub-check that cannot run for an absent external input is
+/// reported once as a `check-skipped` warning, however many packages
+/// the run holds, so a clean result means the checks ran (#1753).
+#[test]
+fn skipped_checks_are_reported_once_per_reason() {
+    let log = Arc::new(Mutex::new(Log::default()));
+    let (mut lint, make_checks) = lint_with(
+        {
+            let log = Arc::clone(&log);
+            move || Recorder {
+                name: "Recorder",
+                log: Arc::clone(&log),
+                emit: false,
+                skipped: vec![
+                    "dash not found: bin-sh-syntax-error not checked".to_string(),
+                    "dash not found: bin-sh-syntax-error not checked".to_string(),
+                ],
+            }
+        },
+        Config::default(),
+    );
+    lint.check_batch(tasks(2), 1, &make_checks, true);
+    lint.report_skipped_checks();
+    let out = lint.render_report("text", "rpmlint", "2.10.0", 2, false, 0.1);
+    assert_eq!(
+        out.matches("check-skipped").count(),
+        1,
+        "one finding per skipped reason: {out}"
+    );
+    assert!(
+        out.contains("W: check-skipped Recorder: dash not found: bin-sh-syntax-error not checked"),
+        "the detail names the check and the absent input: {out}"
+    );
+    assert_eq!(
+        lint.exit_code(),
+        0,
+        "a skipped check is not a package error"
+    );
+}
+
+/// No skipped sub-checks, no report.
+#[test]
+fn skipped_report_is_quiet_when_everything_ran() {
+    let log = Arc::new(Mutex::new(Log::default()));
+    let (mut lint, make_checks) = recorder_lint(&log, Config::default());
+    lint.check_batch(tasks(1), 1, &make_checks, true);
+    lint.report_skipped_checks();
+    let out = lint.render_report("text", "rpmlint", "2.10.0", 1, false, 0.1);
+    assert!(!out.contains("check-skipped"), "nothing was skipped: {out}");
 }

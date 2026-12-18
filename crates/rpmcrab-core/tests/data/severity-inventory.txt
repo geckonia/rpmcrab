@@ -62,6 +62,7 @@ call-to-tmpnam = E
 changelog-not-in-sequence = E
 changelog-time-in-future = E
 changelog-time-overflow = W
+check-skipped = W
 cmake-dangling-imported-location = W
 comment-in-continued-command = W
 comparison-operator-in-deptoken = W

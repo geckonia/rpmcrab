@@ -57,6 +57,7 @@ RUN_TOPICS = frozenset({
     "argument-globbing",
     "build-env-severity-cap",
     "check-error-handling",
+    "check-skipped",
     "cli",
     "config",
     "config-scoring",

@@ -127,6 +127,19 @@ impl Check for BashismsCheck {
         "BashismsCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.dash.is_present() {
+            out.push(
+                "dash not found: bin-sh-syntax-error and potential-bashisms not checked"
+                    .to_string(),
+            );
+        } else if !self.checkbashisms.is_present() {
+            out.push("checkbashisms not found: potential-bashisms not checked".to_string());
+        }
+        out
+    }
+
     /// This check never emits errors (its findings are warnings and
     /// info), so `--errors-only` skips it.
     fn max_severity(&self) -> Level {
@@ -238,6 +251,33 @@ mod tests {
             "echo 'usage: checkbashisms [-e] file'",
         );
         assert_eq!(BashismsCheck::detect_tools(Some(dir.path())), (false, true));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn skipped_names_the_absent_tools() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        assert_eq!(
+            check.skipped(),
+            vec![
+                "dash not found: bin-sh-syntax-error and potential-bashisms not checked"
+                    .to_string()
+            ]
+        );
+        fake_tool(dir.path(), "dash", "echo 'dash 0.5.12'");
+        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        assert_eq!(
+            check.skipped(),
+            vec!["checkbashisms not found: potential-bashisms not checked".to_string()]
+        );
+        fake_tool(
+            dir.path(),
+            "checkbashisms",
+            "echo 'usage: checkbashisms [-e] file'",
+        );
+        let check = BashismsCheck::with_tool_dir(Some(dir.path()));
+        assert!(check.skipped().is_empty());
     }
 
     #[test]

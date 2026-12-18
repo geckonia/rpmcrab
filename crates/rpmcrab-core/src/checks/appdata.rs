@@ -463,6 +463,17 @@ impl Check for AppDataCheck {
         "AppDataCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        if self.tool.is_present() {
+            Vec::new()
+        } else {
+            vec![
+                "appstream-util not found: native well-formedness fallback only, full appdata validation not checked"
+                    .to_string(),
+            ]
+        }
+    }
+
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
         for pkgfile in &pkg.files {
             if !is_match(&self.file_regex, &pkgfile.name) {

@@ -35,6 +35,7 @@ const STAGED: &[&str] = &[
     include_str!("../data/descriptions/IconSizesCheck.toml"),
     include_str!("../data/descriptions/KMPPolicyCheck.toml"),
     include_str!("../data/descriptions/LibraryDependencyCheck.toml"),
+    include_str!("../data/descriptions/Lint.toml"),
     include_str!("../data/descriptions/LogrotateCheck.toml"),
     include_str!("../data/descriptions/MenuCheck.toml"),
     include_str!("../data/descriptions/MenuXDGCheck.toml"),
@@ -394,6 +395,10 @@ mod tests {
                 "42e99b7f06cc26f96917f575ca5121fd8fe8744b8fdfbf0adb04d90e79c8fba2",
             ),
             (
+                "Lint.toml",
+                "2450a808d24ff67c6dc0fd0db5f94245a02796a5bcd0a625d4eeaec0dfd8fca4",
+            ),
+            (
                 "LogrotateCheck.toml",
                 "ff31ebe15488f56277851a98914be28af295ff8643184d004d2ff20f71da9f19",
             ),
@@ -746,6 +751,10 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
             .collect();
         paths.sort();
+        // The lint orchestrator emits run-level findings of its own
+        // (`check-skipped`, the rpmlintrc audits), so it is an emission
+        // source like the checks.
+        paths.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lint.rs"));
         paths
             .into_iter()
             .map(|p| std::fs::read_to_string(&p).expect("check source is readable"))

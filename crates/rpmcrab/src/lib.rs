@@ -787,6 +787,17 @@ pub fn run() -> ExitCode {
     // suppresses only the unused-filter audit below.
     lint.report_rpmlintrc_setbadness();
 
+    // Sub-checks that could not run for absent external inputs are
+    // reported once, after all batches, so a clean result means the
+    // checks ran (#1753). The pkg layer's libmagic probe belongs to
+    // no check; its absence degrades every magic-gated sub-check.
+    if !rpmcrab_core::pkg::extract::file_tool_present() {
+        lint.add_skipped_reason(
+            "file not found: libmagic file classification not checked".to_string(),
+        );
+    }
+    lint.report_skipped_checks();
+
     // The unused-rpmlintrc-filter audit runs once, after all batches, on the
     // last processed package.
     lint.audit_unused_filters();

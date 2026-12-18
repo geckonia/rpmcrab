@@ -2892,6 +2892,19 @@ impl Check for FilesCheck {
         "FilesCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        self.decompressors
+            .iter()
+            .filter(|tool| !tool.is_present())
+            .map(|tool| {
+                format!(
+                    "{} not found: compressed-file contents not checked",
+                    tool.name()
+                )
+            })
+            .collect()
+    }
+
     fn check_source(&mut self, pkg: &Pkg, config: &Config, out: &mut Filter) {
         // The trojan-source attack lives in source files, so the bidi scan
         // runs for source packages too; the rest of FilesCheck is

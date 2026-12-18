@@ -1018,6 +1018,19 @@ fn payload_offset(stream: &mut BufReader<File>) -> Result<u64, ExtractError> {
     Ok(offset)
 }
 
+/// Whether the `file` tool the magic probes shell out to exists.
+/// Without it every magic description is empty and every magic-gated
+/// sub-check silently degrades; the run reports that once as a
+/// `check-skipped` warning (#1753).
+pub fn file_tool_present() -> bool {
+    // Spawn success is what counts, not the exit status: a present
+    // tool whose `--version` exits nonzero still classifies files
+    // (the `Tool::probe` contract every other tool follows).
+    crate::tools::Tool::probe(&crate::tools::ToolSource::Path, "file", &["--version"])
+        .0
+        .is_present()
+}
+
 /// libmagic's description of `path` — rpmlint's `get_magic` via python-magic's
 /// `from_file`. `file -b` produces the identical string; `''` on failure, as
 /// the reference returns on `ValueError`/`FileNotFoundError`.

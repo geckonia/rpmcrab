@@ -105,6 +105,14 @@ impl Check for ShellSyntaxCheck {
         "ShellSyntaxCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        if self.bash.is_present() {
+            Vec::new()
+        } else {
+            vec!["bash not found: bash-syntax-error not checked".to_string()]
+        }
+    }
+
     /// This check never emits errors (its only finding is a warning),
     /// so `--errors-only` skips it.
     fn max_severity(&self) -> Level {

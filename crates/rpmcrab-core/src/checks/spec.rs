@@ -3467,6 +3467,14 @@ impl Check for SpecCheck {
         "SpecCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        if self.rpm.is_present() {
+            Vec::new()
+        } else {
+            vec!["rpm not found: specfile-error not checked".to_string()]
+        }
+    }
+
     /// `check_source`: find the spec file in the SRPM's file list and run
     /// the spec checks on it.
     fn check_source(&mut self, pkg: &Pkg, config: &Config, out: &mut Filter) {
