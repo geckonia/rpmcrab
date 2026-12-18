@@ -58,6 +58,16 @@ use crate::pkg::Pkg;
 
 mod marker;
 
+/// Evaluate one PEP 508 environment marker in the pinned
+/// environment (`extra` bound to the requested extra, `""` when
+/// none is requested); `None` when the marker is invalid. `pub`
+/// (rather than private) solely so the external benchmark
+/// `benches/hot_paths.rs` can call the production evaluator.
+#[doc(hidden)]
+pub fn evaluate_marker(marker: &str, python_version: &str, extra: &str) -> Option<bool> {
+    marker::evaluate(marker, python_version, extra)
+}
+
 pub struct PythonCheck {
     pyc_version: Option<String>,
     checked_files: usize,

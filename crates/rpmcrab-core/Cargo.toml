@@ -165,3 +165,7 @@ harness = false
 [[bench]]
 name = "dep_first_token"
 harness = false
+
+[[bench]]
+name = "hot_paths"
+harness = false
