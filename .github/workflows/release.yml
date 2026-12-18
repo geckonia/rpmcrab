@@ -11,7 +11,9 @@
 # Signing: when the `GPG_PRIVATE_KEY` secret holds the dedicated signing
 # SUBKEY (ASCII-armored; never the primary key), every tarball and the
 # checksums file get a detached `.asc` signature. Without the secret the
-# release still goes out, unsigned, with a loud warning.
+# release fails: a missing or rotated secret must not silently downgrade
+# every artifact to unsigned. Shipping unsigned takes the explicit
+# opt-in repository variable `ALLOW_UNSIGNED_RELEASE=true`.
 #
 # Deliberately not here: crates.io publish (registry versions burn the
 # version number; re-add once the release cadence is settled) and OBS
@@ -256,14 +258,22 @@ jobs:
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          ALLOW_UNSIGNED_RELEASE: ${{ vars.ALLOW_UNSIGNED_RELEASE }}
         run: |
           set -euo pipefail
-          # Signing is optional: without the secret the release still goes
-          # out, unsigned, with a loud warning. The secret must hold only the
-          # dedicated signing SUBKEY (ASCII-armored), never the primary key.
+          # Signing is expected: without the secret the release fails
+          # instead of shipping unsigned. Unsigned artifacts take the
+          # explicit opt-in repository variable
+          # ALLOW_UNSIGNED_RELEASE=true, never a missing secret. The
+          # secret must hold only the dedicated signing SUBKEY
+          # (ASCII-armored), never the primary key.
           if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
-            echo "::warning::GPG_PRIVATE_KEY is not set; publishing unsigned artifacts"
-            exit 0
+            if [ "${ALLOW_UNSIGNED_RELEASE:-}" = "true" ]; then
+              echo "::warning::GPG_PRIVATE_KEY is not set; publishing unsigned artifacts (ALLOW_UNSIGNED_RELEASE opt-in)"
+              exit 0
+            fi
+            echo "::error::GPG_PRIVATE_KEY is not set; refusing to publish unsigned artifacts. Set the secret, or opt in explicitly with the ALLOW_UNSIGNED_RELEASE=true repository variable."
+            exit 1
           fi
           GNUPGHOME="$(mktemp -d)"
           export GNUPGHOME
