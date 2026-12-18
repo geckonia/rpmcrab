@@ -28,6 +28,7 @@ jobs:
       - uses: geckonia/narration-check-action@387ece2f9d7350853886f4648496182912bd582a # v1.0.0
         with:
           scan: diff
+          allowlist-file: .narration-allowlist
           base: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'HEAD^' }}
 
   rust:

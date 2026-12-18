@@ -1,0 +1,6 @@
+# Generated assets: the man page and shell completions come from
+# rpmcrab-gen, so their comment text is generator output.
+crates/rpmcrab/man/rpmcrab.1
+crates/rpmcrab/completions/rpmcrab.bash
+crates/rpmcrab/completions/rpmcrab.fish
+crates/rpmcrab/completions/rpmcrab.zsh
