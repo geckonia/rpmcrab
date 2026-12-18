@@ -333,15 +333,22 @@ impl PythonCheck {
             {
                 continue;
             }
-            // A named-section marker that does not parse makes
-            // the synthesized requirement packaging-invalid.
-            if section.is_some() && !sec_markers.is_empty() && !marker::is_valid(sec_markers) {
-                continue;
-            }
-            // The synthesized `extra == "<section>"` marker must
-            // parse too: a quote or trailing backslash in the
-            // section name makes it packaging-invalid.
-            if section.is_some()
+            // A section marker that does not parse in the form
+            // importlib synthesizes makes the requirement
+            // packaging-invalid: named sections wrap it as
+            // `(markers) and extra == "<section>"` (which also
+            // covers a quote or trailing backslash in the
+            // section name), `[:marker]` appends it unwrapped.
+            if section.is_some() && !sec_markers.is_empty() {
+                let synthesized = if sec_extra.is_empty() {
+                    sec_markers.to_string()
+                } else {
+                    format!("({sec_markers}) and extra == \"{sec_extra}\"")
+                };
+                if !marker::is_valid(&synthesized) {
+                    continue;
+                }
+            } else if section.is_some()
                 && !sec_extra.is_empty()
                 && !marker::is_valid(&format!("extra == \"{sec_extra}\""))
             {
@@ -549,15 +556,15 @@ impl PythonCheck {
     /// (epoch and pre/post/dev/local stripped).
     fn release_segment_count(version: &str) -> usize {
         let core = version.split('+').next().unwrap_or("");
-        let core = core.trim_start_matches(['v', 'V']);
+        let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
         let core = core.split_once('!').map_or(core, |(_, rest)| rest);
         let release: String = core
             .chars()
-            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
             .collect();
         release
-            .trim_end_matches(['.', '_'])
-            .split(['.', '_'])
+            .trim_end_matches('.')
+            .split('.')
             .filter(|seg| !seg.is_empty())
             .count()
     }
@@ -567,138 +574,21 @@ impl PythonCheck {
     /// bare release (wildcard prefix).
     fn version_syntax_valid(version: &str, plain: bool) -> bool {
         let core = version.split('+').next().unwrap_or("");
-        let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
-        let core = match core.split_once('!') {
-            Some((epoch, rest)) => {
-                if epoch.is_empty() || !epoch.bytes().all(|b| b.is_ascii_digit()) {
-                    return false;
-                }
-                rest
-            }
-            None => core,
+        // Packaging's PEP 440 pattern: dot-only release
+        // segments, ordered pre/post/dev groups, single
+        // separators, single leading `v`.
+        static PLAIN_RE: OnceLock<Regex> = OnceLock::new();
+        static FULL_RE: OnceLock<Regex> = OnceLock::new();
+        let re = if plain {
+            PLAIN_RE.get_or_init(|| {
+                Regex::new(r"(?i)^v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*$").expect("static")
+            })
+        } else {
+            FULL_RE.get_or_init(|| {
+                Regex::new(r"(?i)^v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:[-_.]?(?:a|alpha|b|beta|rc|c|pre|preview)[-_.]?[0-9]*)?(?:-(?:[0-9]+)|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?(?:[-_.]?dev[-_.]?[0-9]*)?$").expect("static")
+            })
         };
-        let bytes = core.as_bytes();
-        let mut idx = 0;
-        let mut segments = 0;
-        loop {
-            let start = idx;
-            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-                idx += 1;
-            }
-            if idx == start {
-                return false;
-            }
-            segments += 1;
-            if idx < bytes.len()
-                && matches!(bytes[idx], b'.' | b'_')
-                && bytes.get(idx + 1).is_some_and(|b| b.is_ascii_digit())
-            {
-                idx += 1;
-                continue;
-            }
-            break;
-        }
-        if segments == 0 {
-            return false;
-        }
-        if plain {
-            return idx == bytes.len();
-        }
-        let tail = core[idx..].to_ascii_lowercase();
-        if tail.is_empty() {
-            return true;
-        }
-        let groups: [&[&str]; 3] = [
-            &["alpha", "beta", "preview", "pre", "rc", "a", "b", "c"],
-            &["post", "rev", "r"],
-            &["dev"],
-        ];
-        let mut rest = tail.as_str();
-        let mut group = 0;
-        while !rest.is_empty() {
-            if group > 2 {
-                return false;
-            }
-            let after_sep = rest.strip_prefix(['.', '_', '-']).unwrap_or(rest);
-            if after_sep.starts_with(['.', '_', '-']) {
-                return false;
-            }
-            if group <= 1
-                && rest.starts_with('-')
-                && after_sep.bytes().next().is_some_and(|b| b.is_ascii_digit())
-            {
-                let digits = after_sep.bytes().take_while(|b| b.is_ascii_digit()).count();
-                rest = &after_sep[digits..];
-                group = 2;
-                continue;
-            }
-            let Some(label) = groups[group].iter().find(|l| after_sep.starts_with(**l)) else {
-                if group < 2
-                    && groups[group + 1..]
-                        .iter()
-                        .flat_map(|g| g.iter())
-                        .any(|l| after_sep.starts_with(l))
-                {
-                    group += 1;
-                    continue;
-                }
-                return false;
-            };
-            rest = &after_sep[label.len()..];
-            let had_sep = rest.starts_with(['.', '_', '-']);
-            if had_sep {
-                rest = &rest[1..];
-                if rest.starts_with(['.', '_', '-']) {
-                    let after = &rest[1..];
-                    let implicit = group == 0
-                        && rest.starts_with('-')
-                        && after.bytes().next().is_some_and(|b| b.is_ascii_digit());
-                    let labelled = group < 2
-                        && groups[group + 1..]
-                            .iter()
-                            .flat_map(|g| g.iter())
-                            .any(|l| after.starts_with(l));
-                    if !implicit && !labelled {
-                        return false;
-                    }
-                    if implicit {
-                        let d = after.bytes().take_while(|b| b.is_ascii_digit()).count();
-                        rest = &after[d..];
-                        group = 2;
-                    } else {
-                        rest = after;
-                        group += 1;
-                    }
-                    continue;
-                }
-            }
-            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-            if had_sep && digits == 0 && !rest.is_empty() {
-                let implicit_next = group == 0
-                    && rest.starts_with('-')
-                    && rest[1..].bytes().next().is_some_and(|b| b.is_ascii_digit());
-                let next_ok = implicit_next
-                    || (group < 2
-                        && groups[group + 1..]
-                            .iter()
-                            .flat_map(|g| g.iter())
-                            .any(|l| rest.starts_with(l)));
-                if implicit_next {
-                    let d = rest[1..].bytes().take_while(|b| b.is_ascii_digit()).count();
-                    rest = &rest[1 + d..];
-                    group = 2;
-                    continue;
-                }
-                if !next_ok {
-                    return false;
-                }
-                group += 1;
-                continue;
-            }
-            rest = &rest[digits..];
-            group += 1;
-        }
-        true
+        re.is_match(core).unwrap_or(false)
     }
 
     /// One specifier clause (`>=1.0`, `==1.*`, `===foo`).
@@ -711,32 +601,30 @@ impl PythonCheck {
             return false;
         };
         let version = python_strip(&clause[op.len()..]);
+        if *op != "===" && !version.is_ascii() {
+            return false;
+        }
         if *op == "===" {
             // Arbitrary equality: any single token, empty allowed.
-            return !version.chars().any(|c| matches!(c, ' ' | '\t' | ')'));
+            return !version
+                .chars()
+                .any(|c| Self::is_python_whitespace(c) || c == ')');
         }
         if version.is_empty() || version.chars().any(|c| matches!(c, ' ' | '\t')) {
             return false;
         }
-        // Underscore is not a release separator in PEP 440
-        // (tail underscores like 1.0_a1 stay valid).
+        // Release segments are dot-separated; `_` only
+        // separates a pre/post/dev label from its number, or
+        // local segments. `pep440_parse` normalises `_` for
+        // comparison, so validity must reject digit-`_`-digit
+        // in the public part before either parse path.
+        let public = version.split('+').next().unwrap_or("");
+        if public
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0].is_ascii_digit() && w[1] == b'_' && w[2].is_ascii_digit())
         {
-            let core = version.split('+').next().unwrap_or("");
-            let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
-            let core = core.split_once('!').map_or(core, |(_, r)| r);
-            let release: String = core
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
-                .collect();
-            let bytes = core.as_bytes();
-            if bytes[..release.len()].iter().enumerate().any(|(i, b)| {
-                *b == b'_'
-                    && bytes
-                        .get(i + 1)
-                        .is_none_or(|n| n.is_ascii_digit() || matches!(n, b'.' | b'_'))
-            }) {
-                return false;
-            }
+            return false;
         }
         if let Some(prefix) = version.strip_suffix(".*") {
             // Wildcard only for ==/!=, on a plain release prefix.
@@ -769,6 +657,52 @@ impl PythonCheck {
                     && (*op != "~=" || Self::release_segment_count(version) >= 2)
             }
         }
+    }
+
+    /// Packaging's two-layer specifier parse: a greedy
+    /// SPECIFIER token (`===` token is `[^\s;)]*`, commas
+    /// included) separated by comma tokens, then the collected
+    /// text split on commas into clauses. This is what makes
+    /// `===foo,==1` two clauses, `===foo, ==1` invalid (the
+    /// token eats `foo,` and `==1` is left over), and
+    /// `===foo,,==1` valid (empty clause ignored downstream).
+    fn specifier_set_valid(specifier: &str) -> bool {
+        let mut rest = specifier;
+        let mut parsed = String::new();
+        while let Some(op) = ["===", "==", "!=", "<=", ">=", "~=", "<", ">"]
+            .iter()
+            .find(|op| rest.starts_with(**op))
+        {
+            let after_op = &rest[op.len()..];
+            let after_ws = after_op.trim_start_matches(Self::is_python_whitespace);
+            let token_end = if *op == "===" {
+                after_ws
+                    .find(|c: char| Self::is_python_whitespace(c) || matches!(c, ';' | ')'))
+                    .unwrap_or(after_ws.len())
+            } else {
+                after_ws
+                    .find(|c: char| Self::is_python_whitespace(c) || matches!(c, ',' | ';' | ')'))
+                    .unwrap_or(after_ws.len())
+            };
+            if *op != "===" && token_end == 0 {
+                break;
+            }
+            parsed.push_str(&rest[..rest.len() - after_ws.len() + token_end]);
+            rest = after_ws[token_end..].trim_start_matches([' ', '\t', '\n']);
+            if let Some(after_comma) = rest.strip_prefix(',') {
+                parsed.push(',');
+                rest = after_comma.trim_start_matches([' ', '\t', '\n']);
+                continue;
+            }
+            break;
+        }
+        if !rest.is_empty() || parsed.is_empty() {
+            return false;
+        }
+        parsed
+            .split(',')
+            .filter(|clause| !clause.trim_matches(Self::is_python_whitespace).is_empty())
+            .all(Self::specifier_clause_valid)
     }
 
     /// Whether packaging would accept the requirement at all:
@@ -823,19 +757,8 @@ impl PythonCheck {
             if url.trim_matches([' ', '\t']).is_empty() {
                 return false;
             }
-        } else if !specifier.is_empty() {
-            // A trailing comma is allowed; empty clauses are not.
-            let clauses: Vec<&str> = specifier.split(',').collect();
-            let last = clauses.len() - 1;
-            for (i, clause) in clauses.iter().enumerate() {
-                if clause.trim_matches(Self::is_python_whitespace).is_empty() {
-                    if i != last || last == 0 {
-                        return false;
-                    }
-                } else if !Self::specifier_clause_valid(clause) {
-                    return false;
-                }
-            }
+        } else if !specifier.is_empty() && !Self::specifier_set_valid(specifier) {
+            return false;
         }
         // A `;`-joined marker whose tail mentions `extra` is
         // the deliberate leftover divergence (the reference
@@ -974,12 +897,10 @@ impl PythonCheck {
             if line.starts_with([' ', '\t']) {
                 if let Some((_, value)) = fields.last_mut() {
                     // The email parser's value keeps the folding
-                    // newline; joining with a space would make
-                    // packaging-invalid values parse. The
-                    // importlib adapter also strips the
-                    // continuation's leading whitespace.
+                    // newline and the continuation indent; the
+                    // importlib adapter redents it below.
                     value.push('\n');
-                    value.push_str(line.trim_start_matches([' ', '\t']));
+                    value.push_str(line);
                 }
                 continue;
             }
@@ -1005,9 +926,53 @@ impl PythonCheck {
         fields
             .into_iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case(field))
-            .map(|(_, value)| value)
+            .map(|(_, value)| Self::redent_header_value(&value))
             .filter(|v| !v.is_empty())
             .collect()
+    }
+
+    /// importlib `_adapters` redent: `textwrap.dedent` over the
+    /// value prefixed with eight spaces. A tab-led continuation
+    /// and spaces beyond eight survive; a shallow indent is
+    /// stripped.
+    fn redent_header_value(value: &str) -> String {
+        if !value.contains('\n') {
+            return value.to_string();
+        }
+        let prefixed = format!("        {value}");
+        let lines: Vec<&str> = prefixed.split('\n').collect();
+        let mut common: Option<&str> = None;
+        for line in &lines {
+            if line.trim_matches([' ', '\t']).is_empty() {
+                continue;
+            }
+            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            common = Some(match common {
+                None => indent,
+                Some(prev) => {
+                    let shared = prev
+                        .bytes()
+                        .zip(indent.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    &prev[..shared]
+                }
+            });
+        }
+        let common = common.unwrap_or("");
+        lines
+            .iter()
+            .map(|line| {
+                if line.trim_matches([' ', '\t']).is_empty() {
+                    ""
+                } else {
+                    line.strip_prefix(common).unwrap_or(line)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_matches([' ', '\t'])
+            .to_string()
     }
 
     /// Split a requirement head (`name[extras]specifier`) into the name,
@@ -6652,6 +6617,227 @@ mod tests {
     }
 
     #[test]
+    fn ocr_round22_arbitrary_token_cases() {
+        let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
+        for good in [
+            "w===foo,=== , ==1",
+            "w=== , , ==1",
+            "w=== ,,==1",
+            "w===foo,==1",
+            "w>=1, <2",
+        ] {
+            assert_eq!(reqs(&format!("{good}\n")).len(), 1, "{good:?}");
+        }
+        for bad in [
+            "w=== ,>= 2",
+            "w=== ,==1, ==1",
+            "w===foo, ==1",
+            "w>=1,,<2",
+            "w==1po\u{17f}t1",
+        ] {
+            assert!(reqs(&format!("{bad}\n")).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round21_arbitrary_reset_cr_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        for good in [
+            "w===foo,==1 , >=2",
+            "w===foo, ,==1",
+            "w===foo,==1, ,>=2",
+            "w (===foo, ,==1)",
+        ] {
+            assert_eq!(reqs(&format!("{good}\n"), false).len(), 1, "{good:?}");
+        }
+        for bad in ["w=== , ==1", "w>=1,=== , ==1", "w (=== , ==1)"] {
+            assert!(reqs(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+        }
+        assert!(reqs(
+            "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\r ; python_version == '3.12'\n",
+            true
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn ocr_round20_arbitrary_remainder_fold_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        // Clauses after a comma attached to a === token carry
+        // no whitespace; empty clauses there are allowed.
+        for bad in [
+            "w===foo,== 1",
+            "w===foo,>= 1",
+            "w===foo,=== bar",
+            "w===foo,==1,>= 2",
+            "w=== foo, ==1",
+        ] {
+            assert!(reqs(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+        }
+        for good in ["w===foo,,==1", "w===foo,==1,,>=2", "w===foo,==1"] {
+            assert_eq!(reqs(&format!("{good}\n"), false).len(), 1, "{good:?}");
+        }
+        // Folded continuation redent: tab lead and spaces
+        // beyond eight stay, packaging rejects in URL position.
+        for bad in [
+            "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\n\tjunk\n",
+            "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\n         junk\n",
+            "Metadata-Version: 2.1\nRequires-Dist: foo @\n\thttps://e/a\n",
+        ] {
+            assert!(reqs(bad, true).is_empty(), "{bad:?}");
+        }
+        assert_eq!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\n junk\n",
+                true
+            )
+            .len(),
+            1
+        );
+        // Lone CR before a continuation is a fold boundary
+        // (PathDistribution reads with universal newlines).
+        assert_eq!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: w6marker @\r https://e/x\n",
+                true
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ocr_round19_arbitrary_whitespace_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        // Python whitespace inside a === token is invalid even
+        // after an operator-like suffix.
+        for bad in [
+            "w===a>=\u{a0}b",
+            "w===a==\u{a0}b",
+            "w (===a>=\u{a0}b)",
+            "w>=1,===a>=\u{2003}b",
+        ] {
+            assert!(reqs(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+            assert!(
+                reqs(
+                    &format!("Metadata-Version: 2.1\nRequires-Dist: {bad}\n"),
+                    true
+                )
+                .is_empty(),
+                "{bad:?}"
+            );
+        }
+        // Leading whitespace before the token stays valid.
+        assert_eq!(reqs("w===\u{a0}foo\n", false).len(), 1);
+    }
+
+    #[test]
+    fn ocr_round18_arbitrary_comma_space_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        // === token with comma attached then space is invalid,
+        // parenthesised or not.
+        for bad in ["w (===foo, ==1)", "w[extra] (===foo, ==1)", "w===foo, ==1"] {
+            assert!(reqs(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+            assert!(
+                reqs(
+                    &format!("Metadata-Version: 2.1\nRequires-Dist: {bad}\n"),
+                    true
+                )
+                .is_empty(),
+                "{bad:?}"
+            );
+        }
+        for good in ["w (===foo,==1)", "w (===foo , ==1)", "w (==1, ===foo)"] {
+            assert_eq!(reqs(&format!("{good}\n"), false).len(), 1, "{good:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round17_version_syntax_cases() {
+        let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
+        for bad in [
+            "w==vv1",
+            "w==vV1.2",
+            "w==vv1!1",
+            "w==vv1.*",
+            "w~=vV1.2",
+            "w==1a1a1",
+            "w==1alpha1beta1",
+            "w==1rc1alpha1",
+            "w==1post1pre1",
+            "w==1dev1post1",
+            "w==1a1.post1.post2",
+            "w==1---a1",
+            "w==1__a1",
+            "w==1..a1",
+            "w==1a..1",
+            "w==1a1---",
+            "w==1a1-",
+            "w==999999999999999999999a1a1",
+            "w==1_0",
+            "w==1.0_1",
+            "w~=1_0",
+            "w==1_0.*",
+            "w>=1_0",
+            "w==v1_0",
+            "w==1_0!1.0",
+            "w==1!1_0",
+            "w==1.0a1_2",
+            "w==999999999999999999999_1",
+            "w==999999999999999999999.1_2",
+        ] {
+            assert!(reqs(&format!("{bad}\n")).is_empty(), "{bad:?}");
+        }
+        for good in [
+            "w==1a..post1",
+            "w==1a.-1",
+            "w==1a",
+            "w==1a-",
+            "w==1post",
+            "w==1dev",
+            "w==v1",
+            "w==1a1dev1",
+            "w==999999999999999999999a1",
+            "w==1.0_a1",
+            "w==1.0_post1",
+            "w==1.0+local_1",
+            "w===1_0",
+        ] {
+            assert_eq!(reqs(&format!("{good}\n")).len(), 1, "{good:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round16_section_marker_wrap_cases() {
+        // Named-section markers are wrapped by importlib:
+        // `(markers) and extra == "name"` — a marker that only
+        // parses once wrapped is kept.
+        for good in [
+            "[extra:python_version == '3.12') and (python_version == '3.12']\nw6marker\n",
+            "[extra:python_version == '3.12') or (python_version == '2.7']\nw6marker\n",
+        ] {
+            assert_eq!(
+                PythonCheck::parse_requirements(good, false, "3.12").len(),
+                1,
+                "{good:?}"
+            );
+        }
+        // [:marker] appends unwrapped: still raw-validated.
+        assert!(
+            PythonCheck::parse_requirements(
+                "[:python_version == '3.12') and (python_version == '3.12']\nw6marker\n",
+                false,
+                "3.12"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn ocr_round15_huge_fold_header_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
@@ -6662,46 +6848,8 @@ mod tests {
             "w==999999999999999999999!1",
             "w~=999999999999999999999.1",
             "w==999999999999999999999.*",
-            "w==999999999999999999999a..post1",
-            "w==999999999999999999999a--1",
-            "w==1a..post999999999999999999999",
-            "w==1.0_a1",
-            "w==999999999999999999999_a1",
         ] {
             assert_eq!(reqs(&format!("{good}\n"), false).len(), 1, "{good:?}");
-        }
-        for bad in [
-            "w==vv1",
-            "w==vV1.2",
-            "w~=vv1.2",
-            "w==vv1!1",
-            "w==vv1.*",
-            "w==1a1a1",
-            "w==1post1pre1",
-            "w==1dev1post1",
-            "w==1a1.post1.post2",
-            "w==999999999999999999999a1a1",
-            "w==1---a1",
-            "w==1_0",
-            "w==1.0_1",
-            "w~=1_0",
-            "w==1_0.*",
-            "w==1__a1",
-            "w==1a..1",
-            "w==1a1---",
-            "w==1a1-",
-        ] {
-            assert!(
-                reqs(
-                    &format!(
-                        "{bad}
-"
-                    ),
-                    false
-                )
-                .is_empty(),
-                "{bad:?}"
-            );
         }
         // Empty-name header: its continuation must not append to
         // the previous field.
