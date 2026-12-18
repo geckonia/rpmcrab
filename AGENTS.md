@@ -15,7 +15,12 @@ cargo test --workspace --all-targets --locked
 cargo deny check
 bash scripts/check-rust-layering.sh
 bash scripts/check-version-consistency.sh
+python3 scripts/check-narration-comments.py
 ```
+
+Added comments state current fact and why; process state belongs in the
+PR description. The narration check scans comment text on added lines
+only, against `origin/main` by default.
 
 The second clippy line is **not optional**: `--all-targets` silently skips the
 feature-gated `rpmcrab-gen` bin, so it must be built explicitly with the `gen`

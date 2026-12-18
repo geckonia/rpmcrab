@@ -14,6 +14,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Added comments state current fact; process state belongs in the
+  # pull-request description. The gate scans comment text on added
+  # lines only, against the pull-request base commit.
+  narration-comments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/test_check_narration_comments.py
+      - name: Check added comments for narration
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          base="$PR_BASE_SHA"
+          if [ -z "$base" ]; then
+            base="$PUSH_BEFORE_SHA"
+          fi
+          case "$base" in
+            ''|0000000000000000000000000000000000000000) base="HEAD^" ;;
+          esac
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base="HEAD^"
+          fi
+          python3 scripts/check-narration-comments.py --base "$base"
+
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
