@@ -1,12 +1,13 @@
 # ==========================================================================
-# Local gate. CI additionally runs typos, codeql, dependency-review and the
-# parity corpus. Keep this fast and deterministic; `--locked` everywhere.
+# Local gate. CI additionally runs narration, typos, codeql,
+# dependency-review and the parity corpus. Keep this fast and
+# deterministic; `--locked` everywhere.
 # ==========================================================================
 
-.PHONY: check fmt clippy test deny layer versions narration gen doc doctest audit auditor-test
+.PHONY: check fmt clippy test deny layer versions gen doc doctest audit auditor-test
 
 # The local gate: everything a change must pass before review.
-check: fmt clippy test deny layer versions narration
+check: fmt clippy test deny layer versions
 
 fmt:
 	cargo fmt --all -- --check
@@ -32,11 +33,6 @@ layer:
 # with [workspace.package] (docs/DESIGN.md §9).
 versions:
 	bash scripts/check-version-consistency.sh
-
-# Added comments state current fact; process state belongs in the
-# pull-request description.
-narration:
-	python3 scripts/check-narration-comments.py
 
 # Regenerate man pages and shell completions into crates/rpmcrab/{man,completions}.
 gen:
