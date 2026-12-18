@@ -117,6 +117,77 @@ def _add(comments, line, text):
     comments.setdefault(line, []).append(text)
 
 
+_JS_KEYWORDS_REGEX = {
+    "return", "case", "typeof", "instanceof", "in", "of", "new",
+    "delete", "void", "yield", "await", "else", "do", "throw",
+}
+
+
+def _sig_before(line, i, last_sig):
+    """(char, word) of the significant token before ``i`` in JS/TS.
+
+    The lookback stays on the line; a line with no significant
+    character before ``i`` falls back to the previous line's last
+    significant token, so a regex or string opening a continuation
+    line is judged by the operator or keyword that precedes it.
+    """
+    prefix = line[:i].rstrip(" \t")
+    if not prefix:
+        return last_sig
+    char = prefix[-1]
+    if char in "+-" and len(prefix) > 1 and prefix[-2] == char:
+        before = _sig_before(prefix[:-2], len(prefix[:-2]), (None, None))
+        if not _expression_position(before):
+            return '"', None
+    if char.isalnum() or char in "_$":
+        word = re.search(r"[A-Za-z_$][A-Za-z0-9_$]*$", prefix)
+        return char, word.group(0) if word else None
+    return char, None
+
+
+def _expression_position(sig):
+    """Whether a JS/TS value (string, regex, JSX element) may open
+    after the significant token ``sig``. After a value token the
+    same characters are division, comparison or JSX text."""
+    char, word = sig
+    if char is None:
+        return True
+    if word is not None:
+        return word in _JS_KEYWORDS_REGEX
+    if char.isdigit():
+        return False
+    return char not in ")]}'\"`"
+
+
+def _regex_at(line, i):
+    """End index of the regex literal at ``i``, or None.
+
+    Escapes and character classes are tracked, so a quote,
+    backtick or brace inside the pattern is pattern text. A
+    pattern unterminated on the line is not a regex literal:
+    regex literals carry no unescaped newline.
+    """
+    j = i + 1
+    n = len(line)
+    in_class = False
+    while j < n:
+        char = line[j]
+        if char == "\\":
+            j += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif char == "/" and not in_class:
+            j += 1
+            while j < n and line[j].isalpha():
+                j += 1
+            return j
+        j += 1
+    return None
+
+
 def extract_slash(text, path):
     """Comment text per line for slash-comment languages.
 
@@ -125,17 +196,27 @@ def extract_slash(text, path):
     in Rust and only there. Single quotes open a string in JS/TS
     and a char literal elsewhere; a backtick opens a template
     literal in JS/TS, with ``${...}`` interpolation tracked, and a
-    raw string in Go.
+    raw string in Go. In JS/TS a regex literal is lexed where a
+    value may open, so quotes and braces inside it move nothing,
+    and JSX/TSX tag and text regions are tracked, so an apostrophe
+    in element text opens no string and comment markers in text
+    are text.
     """
     ext = os.path.splitext(path)[1].lower()
     nested = ext == ".rs"
     multiline_string = ext == ".rs"
     js_ts = ext in {".js", ".jsx", ".ts", ".tsx"}
+    jsx = ext in {".jsx", ".tsx"}
     comments = {}
     depth = 0
     string = None
     raw_hashes = None
     template_depths = []
+    # JSX regions: "tag" inside <...>, "text" between > and the
+    # closing tag, and ["expr", depth] for a {...} container in a
+    # tag or text region, where normal code resumes.
+    jsx_stack = []
+    last_sig = (None, None)
     lines = text.split("\n")
     for lineno, line in enumerate(lines, 1):
         i = 0
@@ -163,6 +244,7 @@ def extract_slash(text, path):
                     continue
                 if line[i] == string:
                     string = None
+                    last_sig = ('"', None)
                 i += 1
                 continue
             if depth > 0:
@@ -182,6 +264,54 @@ def extract_slash(text, path):
                     i += 1
                 _add(comments, lineno, line[start:i])
                 continue
+            jsx_top = jsx_stack[-1] if jsx_stack else None
+            if jsx_top == "text":
+                if line.startswith("</", i):
+                    close = line.find(">", i)
+                    jsx_stack.pop()
+                    last_sig = ('"', None)
+                    i = n if close == -1 else close + 1
+                    continue
+                if line[i] == "<" and i + 1 < n \
+                        and (line[i + 1].isalpha() or line[i + 1] == ">"):
+                    jsx_stack.append("tag")
+                    i += 1
+                    continue
+                if line[i] == "{":
+                    jsx_stack.append(["expr", 1])
+                    i += 1
+                    continue
+                i += 1
+                continue
+            if jsx_top == "tag":
+                if line.startswith("//", i):
+                    _add(comments, lineno, line[i + 2:])
+                    i = n
+                    continue
+                if line.startswith("/*", i):
+                    depth = 1
+                    _add(comments, lineno, "")
+                    i += 2
+                    continue
+                if line[i] in "'\"`":
+                    string = line[i]
+                    i += 1
+                    continue
+                if line[i] == "{":
+                    jsx_stack.append(["expr", 1])
+                    i += 1
+                    continue
+                if line.startswith("/>", i):
+                    jsx_stack.pop()
+                    last_sig = ('"', None)
+                    i += 2
+                    continue
+                if line[i] == ">":
+                    jsx_stack[-1] = "text"
+                    i += 1
+                    continue
+                i += 1
+                continue
             if line.startswith("//", i):
                 _add(comments, lineno, line[i + 2:])
                 i = n
@@ -196,8 +326,30 @@ def extract_slash(text, path):
                 raw_hashes = len(raw.group(1))
                 i += raw.end()
                 continue
+            if jsx and line[i] == "<" and i + 1 < n \
+                    and (line[i + 1].isalpha() or line[i + 1] == ">") \
+                    and _expression_position(_sig_before(line, i, last_sig)):
+                # A TSX generic parameter list <T,> or <T extends
+                # ...> is not an element.
+                head = line[i + 1:line.find(">", i)] if ">" in line[i:] else ""
+                if ext != ".tsx" or ("," not in head
+                                     and " extends " not in head):
+                    jsx_stack.append("tag")
+                    i += 1
+                    continue
+            if js_ts and line[i] == "/" \
+                    and _expression_position(_sig_before(line, i, last_sig)):
+                end = _regex_at(line, i)
+                if end is not None:
+                    last_sig = ('"', None)
+                    i = end
+                    continue
             if line[i] == '"' or (js_ts and line[i] in "'`") \
                     or (ext == ".go" and line[i] == "`"):
+                if jsx and not _expression_position(
+                        _sig_before(line, i, last_sig)):
+                    i += 1
+                    continue
                 string = line[i]
                 i += 1
                 continue
@@ -206,11 +358,19 @@ def extract_slash(text, path):
                 if char:
                     i += char.end()
                     continue
+            if isinstance(jsx_top, list) and line[i] in "{}":
+                jsx_top[1] += 1 if line[i] == "{" else -1
+                if jsx_top[1] == 0:
+                    jsx_stack.pop()
+                i += 1
+                continue
             if template_depths and line[i] in "{}":
                 template_depths[-1] += 1 if line[i] == "{" else -1
                 if template_depths[-1] == 0:
                     template_depths.pop()
                     string = "`"
+            if not line[i].isspace():
+                last_sig = _sig_before(line, i + 1, last_sig)
             i += 1
         if string is not None and string != "`" and not multiline_string \
                 and not line.endswith("\\"):
@@ -225,13 +385,240 @@ def _hash_starts(line, i, kind):
     return i == 0 or line[i - 1] in " \t;|&()"
 
 
-def _heredoc_at(line, i):
-    """(delimiter, strip_tabs, end) for a heredoc opener at ``i``.
+_ANSI_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+    "'": "'", '"': '"', "?": "?",
+}
 
-    The delimiter is the full shell word after ``<<`` with quotes
-    and backslash escapes removed, so ``EOF-1``, ``E'O'F`` and
-    ``\\EOF`` each name the terminator line exactly. A word that
-    is empty or unterminated on the line is not a heredoc opener.
+
+def _scan_delim_word(line, j, state=None):
+    """Scan a heredoc delimiter word from ``j`` on ``line``.
+
+    Returns (status, delimiter, end, state). Status "done" means
+    the word ended at ``end`` and ``delimiter`` is the terminator
+    line: quotes and backslash escapes are removed, ANSI-C
+    escapes are decoded, and an expansion span (``$(...)``,
+    ``${...}``, ``$[...]``, backticks) is literal text, spaces
+    included, exactly as the terminator must spell it. Status
+    "continue" means the line ended inside the word (a
+    backslash-newline continuation or an unterminated quote or
+    span); ``state`` resumes the scan on the next line. Status
+    "none" means no word stands here. An empty quoted word is a
+    word: its delimiter is the empty line.
+    """
+    if state is None:
+        # Stack of [mode, depth]; modes are bare, sq, dq, ansi,
+        # backtick, paren, brace and bracket. The delimiter text
+        # and whether any word part has been seen ride along.
+        state = [[["bare", 0]], "", False]
+    stack, delim, saw = state
+    n = len(line)
+    while j < n:
+        mode = stack[-1][0]
+        char = line[j]
+        literal = any(frame[0] in {"paren", "brace", "bracket",
+                                   "backtick"} for frame in stack)
+        if mode == "bare" and not literal:
+            if char in " \t;|&<>()":
+                break
+            if char == "\\":
+                if j + 1 >= n:
+                    return "continue", delim, n, [stack, delim, saw]
+                delim += line[j + 1]
+                saw = True
+                j += 2
+                continue
+            if char == "'":
+                stack.append(["sq", 0])
+                saw = True
+                j += 1
+                continue
+            if char == '"':
+                stack.append(["dq", 0])
+                saw = True
+                j += 1
+                continue
+            if char == "`":
+                stack.append(["backtick", 0])
+                delim += char
+                saw = True
+                j += 1
+                continue
+            if char == "$" and j + 1 < n and line[j + 1] in "'\"({[":
+                nxt = line[j + 1]
+                if nxt == "'":
+                    stack.append(["ansi", 0])
+                elif nxt == '"':
+                    stack.append(["dq", 0])
+                elif nxt == "(":
+                    stack.append(["paren", 1])
+                    delim += "$("
+                elif nxt == "{":
+                    stack.append(["brace", 1])
+                    delim += "${"
+                else:
+                    stack.append(["bracket", 1])
+                    delim += "$["
+                saw = True
+                j += 2
+                continue
+            delim += char
+            saw = True
+            j += 1
+            continue
+        if mode == "sq":
+            if char == "'":
+                stack.pop()
+                if literal:
+                    delim += char
+            else:
+                delim += char
+            j += 1
+            continue
+        if mode == "ansi":
+            if char == "'":
+                stack.pop()
+                j += 1
+                continue
+            if char == "\\" and j + 1 < n:
+                nxt = line[j + 1]
+                if nxt in _ANSI_ESCAPES:
+                    delim += _ANSI_ESCAPES[nxt]
+                    j += 2
+                    continue
+                if nxt == "x":
+                    digits = re.match(r"[0-9a-fA-F]{1,2}", line[j + 2:])
+                    if digits:
+                        delim += chr(int(digits.group(0), 16))
+                        j += 2 + len(digits.group(0))
+                        continue
+                if nxt in "uU":
+                    width = 4 if nxt == "u" else 8
+                    digits = re.match(r"[0-9a-fA-F]{1,%d}" % width,
+                                      line[j + 2:])
+                    if digits:
+                        delim += chr(int(digits.group(0), 16))
+                        j += 2 + len(digits.group(0))
+                        continue
+                if nxt in "01234567":
+                    digits = re.match(r"[0-7]{1,3}", line[j + 1:])
+                    delim += chr(int(digits.group(0), 8) & 0xFF)
+                    j += 1 + len(digits.group(0))
+                    continue
+                if nxt == "c" and j + 2 < n:
+                    delim += chr(ord(line[j + 2].upper()) & 0x1F)
+                    j += 3
+                    continue
+                delim += "\\" + nxt
+                j += 2
+                continue
+            delim += char
+            j += 1
+            continue
+        if mode == "dq":
+            if char == '"':
+                stack.pop()
+                if literal:
+                    delim += char
+                j += 1
+                continue
+            if char == "\\":
+                if j + 1 >= n:
+                    return "continue", delim, n, [stack, delim, saw]
+                nxt = line[j + 1]
+                if literal:
+                    delim += char + nxt
+                elif nxt in '$`"\\':
+                    delim += nxt
+                else:
+                    delim += char + nxt
+                j += 2
+                continue
+            if char == "$" and j + 1 < n and line[j + 1] in "({[":
+                nxt = line[j + 1]
+                stack.append([{"(": "paren", "{": "brace",
+                               "[": "bracket"}[nxt], 1])
+                delim += "$" + nxt
+                j += 2
+                continue
+            if char == "`":
+                stack.append(["backtick", 0])
+                delim += char
+                j += 1
+                continue
+            delim += char
+            j += 1
+            continue
+        if mode == "backtick":
+            delim += char
+            if char == "\\" and j + 1 < n:
+                delim += line[j + 1]
+                j += 2
+                continue
+            if char == "`":
+                stack.pop()
+            j += 1
+            continue
+        # paren, brace and bracket spans: literal source text,
+        # with quotes tracked so a bracket inside one moves no
+        # depth, and nested expansions pushed as their own spans.
+        if char == "\\":
+            if j + 1 >= n:
+                return "continue", delim, n, [stack, delim, saw]
+            delim += char + line[j + 1]
+            j += 2
+            continue
+        if char == "'":
+            stack.append(["sq", 0])
+            delim += char
+            j += 1
+            continue
+        if char == '"':
+            stack.append(["dq", 0])
+            delim += char
+            j += 1
+            continue
+        if char == "`":
+            stack.append(["backtick", 0])
+            delim += char
+            j += 1
+            continue
+        if char == "$" and j + 1 < n and line[j + 1] in "({[":
+            nxt = line[j + 1]
+            stack.append([{"(": "paren", "{": "brace",
+                           "[": "bracket"}[nxt], 1])
+            delim += "$" + nxt
+            j += 2
+            continue
+        opener, closer = {"paren": "()", "brace": "{}",
+                          "bracket": "[]"}[mode]
+        delim += char
+        if char == opener:
+            stack[-1][1] += 1
+        elif char == closer:
+            stack[-1][1] -= 1
+            if stack[-1][1] == 0:
+                stack.pop()
+        j += 1
+    if len(stack) == 1 and stack[0][0] == "bare":
+        if saw:
+            return "done", delim, j, None
+        return "none", delim, j, None
+    # The line ended inside a quote or span. The newline is part
+    # of the delimiter text there, except that a trailing
+    # backslash in a span or double quote is a continuation and
+    # was handled in the scan above.
+    return "continue", delim + "\n", n, [stack, delim + "\n", saw]
+
+
+def _heredoc_at(line, i):
+    """(delimiter, strip_tabs, end, state) for a heredoc at ``i``.
+
+    ``state`` is None when the delimiter word is complete on the
+    line; otherwise it resumes the word scan on the next line
+    and ``delimiter`` is the text scanned so far. None means no
+    delimiter word stands after the operator.
     """
     j = i + 2
     strip_tabs = j < len(line) and line[j] == "-"
@@ -239,74 +626,114 @@ def _heredoc_at(line, i):
         j += 1
     while j < len(line) and line[j] in " \t":
         j += 1
-    delim = []
-    while j < len(line):
-        char = line[j]
-        if char in " \t;|&<>()":
-            break
-        if char == "'":
-            close = line.find("'", j + 1)
-            if close == -1:
-                return None
-            delim.append(line[j + 1:close])
-            j = close + 1
-            continue
-        if char == '"':
-            j += 1
-            closed = False
-            while j < len(line):
-                if line[j] == '"':
-                    closed = True
-                    j += 1
-                    break
-                if line[j] == "\\" and j + 1 < len(line) \
-                        and line[j + 1] in '$`"\\':
-                    delim.append(line[j + 1])
-                    j += 2
-                    continue
-                delim.append(line[j])
-                j += 1
-            if not closed:
-                return None
-            continue
-        if char == "\\":
-            if j + 1 >= len(line):
-                return None
-            delim.append(line[j + 1])
-            j += 2
-            continue
-        delim.append(char)
-        j += 1
-    if not delim:
+    if j >= len(line):
         return None
-    return "".join(delim), strip_tabs, j
+    status, delim, end, state = _scan_delim_word(line, j)
+    if status == "none":
+        return None
+    return delim, strip_tabs, end, state
 
 
-def _arith_command_at(line, i):
+def _arith_command_at(line, i, following):
     """Whether ``((`` at ``i`` opens an arithmetic command.
 
-    A nested subshell spells the same two characters; it closes
-    one parenthesis before a separator, where an arithmetic
-    command closes both. After ``for`` and the conditional
-    keywords the arithmetic reading is the only one.
+    A nested subshell spells the same two characters. The
+    arithmetic reading holds only when the parenthesis depth
+    returns to the opening pair through an adjacent ``))``:
+    a depth drop to one subshell level followed by anything
+    else (a separator, a pipe, a spaced close) is nested
+    subshells, and a semicolon at the expression level is a
+    subshell separator outside a ``for`` header. Command
+    position is required: a keyword, a separator, or a
+    ``time`` prefix with its ``-p``/``--`` flags.
     """
     prefix = line[:i].rstrip()
+    arith_for = False
     if prefix:
         word = re.search(r"([A-Za-z_]+)$", prefix)
-        if word and word.group(1) in {
+        time_prefix = re.search(
+            r"(?:^|[\s;|&({!])time(?:\s+(?:-p|--))+$", prefix)
+        if time_prefix:
+            pass
+        elif word and word.group(1) in {
                 "for", "if", "while", "until", "elif",
                 "then", "do", "else", "time", "coproc"}:
-            return True
-        if prefix[-1] not in ";|&({!)}":
+            arith_for = word.group(1) == "for"
+        elif prefix[-1] not in ";|&({!)}":
             return False
-    rest = line[i + 2:]
-    close = rest.find("))")
-    semi = rest.find(";")
-    if close != -1 and (semi == -1 or close < semi):
-        return True
-    if close == -1 and re.search(r"\)\s*(?:;|&&|\|\||\|)", rest):
-        return False
+    text = line[i + 2:] + following
+    depth = 2
+    quote = None
+    j = 0
+    while j < len(text):
+        char = text[j]
+        if quote is not None:
+            if char == "\\" and quote == '"':
+                j += 2
+                continue
+            if char == quote:
+                quote = None
+            j += 1
+            continue
+        if char == "\\":
+            j += 2
+            continue
+        if char in "'\"":
+            quote = char
+            j += 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 1:
+                return j + 1 < len(text) and text[j + 1] == ")"
+            if depth == 0:
+                return True
+        elif char == ";" and depth <= 2 and not arith_for:
+            return False
+        elif char == "\n" and depth == 1:
+            return False
+        j += 1
     return True
+
+
+def _subscript_at(line, i):
+    """End of the ``[...]`` subscript opening at ``i``, or None.
+
+    The subscript is an assignment subscript when the closing
+    bracket is followed by ``=`` or ``+=``; brackets and quotes
+    inside it nest.
+    """
+    depth = 0
+    quote = None
+    j = i
+    while j < len(line):
+        char = line[j]
+        if quote is not None:
+            if char == "\\" and quote == '"':
+                j += 2
+                continue
+            if char == quote:
+                quote = None
+            j += 1
+            continue
+        if char == "\\":
+            j += 2
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                rest = line[j + 1:]
+                if rest.startswith("=") or rest.startswith("+="):
+                    return j + 1
+                return None
+        j += 1
+    return None
 
 
 def extract_hash(text, kind):
@@ -316,9 +743,12 @@ def extract_hash(text, kind):
     Python triple-quoted strings carry no comments. A hash inside a
     string, a URL fragment or a shell length expansion is not a
     comment opener. In shell syntax a here-string (``<<<``) and an
-    arithmetic shift (``$((a<<b))``, ``${a[b<<c]}``) are not
-    heredoc openers, and a heredoc body ends only on its exact
-    delimiter line, tab-stripped for ``<<-``.
+    arithmetic shift (``$((a<<b))``, ``${a[b<<c]}``, a bare
+    assignment subscript, an extglob pattern) are not heredoc
+    openers, a heredoc body ends only on its exact delimiter
+    line, tab-stripped for ``<<-``, and the body starts after the
+    command line completes: a continuation, an unclosed quote or
+    a substitution opened after the operator defers it.
     """
     comments = {}
     string = None
@@ -326,20 +756,39 @@ def extract_hash(text, kind):
     raw = False
     heredocs = []
     # Shell expansion contexts: [kind, depth, resume_quote]. The
-    # kind is arith, arith-bracket, param, param-paren or cmdsub;
-    # a shift or hash inside arith and param frames is expansion
-    # syntax, not a heredoc opener or a comment. resume_quote is
-    # the double quote an expansion inside a quoted string returns
-    # to when its frame closes.
+    # kind is arith, arith-bracket, param, param-paren, cmdsub,
+    # backtick, subscript, extglob or array; a shift or hash
+    # inside arith, param, subscript and extglob frames is
+    # expansion or pattern syntax, not a heredoc opener or a
+    # comment. resume_quote is the double quote an expansion
+    # inside a quoted string returns to when its frame closes.
     frames = []
-    for lineno, line in enumerate(text.split("\n"), 1):
-        if heredocs:
-            delim, strip_tabs = heredocs[0]
-            probe = line.lstrip("\t") if strip_tabs else line
-            if probe == delim:
-                heredocs.pop(0)
-            continue
-        i = 0
+    pending_delim = None
+    continuation = False
+    lines = text.split("\n")
+    for lineno, line in enumerate(lines, 1):
+        start_i = 0
+        if pending_delim is not None:
+            strip_tabs, state = pending_delim
+            status, delim, end, state = _scan_delim_word(line, 0, state)
+            if status == "continue":
+                pending_delim = (strip_tabs, state)
+                continue
+            pending_delim = None
+            heredocs.append([delim, strip_tabs, len(frames),
+                             string is not None])
+            start_i = end
+        elif heredocs:
+            delim, strip_tabs, barrier_frames, barrier_string = heredocs[0]
+            deferred = continuation or len(frames) > barrier_frames \
+                or (string is not None and not barrier_string)
+            if not deferred:
+                probe = line.lstrip("\t") if strip_tabs else line
+                if probe == delim:
+                    heredocs.pop(0)
+                continue
+        continuation = False
+        i = start_i
         n = len(line)
         while i < n:
             if string is not None:
@@ -349,6 +798,12 @@ def extract_hash(text, kind):
                         triple = False
                         i += 3
                         continue
+                    i += 1
+                    continue
+                if kind == "shell" and string == '"' and line[i] == "`":
+                    frames.append(["backtick", 1, '"'])
+                    string = None
+                    raw = False
                     i += 1
                     continue
                 if kind == "shell" and string == '"' and line[i] == "$" \
@@ -370,6 +825,8 @@ def extract_hash(text, kind):
                     continue
                 if line[i] == "\\" and not raw and (
                         string == '"' or kind in {"shell", "fish", "python"}):
+                    if i + 1 >= n and kind == "shell":
+                        continuation = True
                     i += 2
                     continue
                 if line[i] == string:
@@ -380,46 +837,107 @@ def extract_hash(text, kind):
                 i += 1
                 continue
             top = frames[-1][0] if frames else None
-            if kind in {"shell", "fish"} and line[i] == "\\" and i + 1 < n:
-                i += 2
+            if kind in {"shell", "fish"} and line[i] == "\\":
+                if i + 1 >= n:
+                    if kind == "shell":
+                        continuation = True
+                    i += 1
+                else:
+                    i += 2
                 continue
             if kind == "shell":
-                if line.startswith("$((", i):
-                    frames.append(["arith", 2, None])
-                    i += 3
+                if top != "extglob":
+                    if line.startswith("$((", i):
+                        frames.append(["arith", 2, None])
+                        i += 3
+                        continue
+                    if line.startswith("$[", i):
+                        frames.append(["arith-bracket", 1, None])
+                        i += 2
+                        continue
+                    if line.startswith("$(", i):
+                        frames.append(["cmdsub", 1, None])
+                        i += 2
+                        continue
+                    if line.startswith("${", i):
+                        frames.append(["param", 1, None])
+                        i += 2
+                        continue
+                if line[i] == "`" and top not in {
+                        "arith", "arith-bracket", "extglob"}:
+                    if top == "backtick":
+                        resume = frames.pop()[2]
+                        if resume is not None:
+                            string = resume
+                            raw = False
+                    else:
+                        frames.append(["backtick", 1, None])
+                    i += 1
                     continue
-                if line.startswith("$[", i):
-                    frames.append(["arith-bracket", 1, None])
-                    i += 2
-                    continue
-                if line.startswith("$(", i):
-                    frames.append(["cmdsub", 1, None])
-                    i += 2
-                    continue
-                if line.startswith("${", i):
-                    frames.append(["param", 1, None])
+                if line[i] in "@?+*!" and i + 1 < n and line[i + 1] == "(" \
+                        and top not in {"arith", "arith-bracket",
+                                        "param", "param-paren"} \
+                        and not (line[i] == "!" and line.startswith("!((", i)):
+                    if top == "extglob":
+                        frames[-1][1] += 1
+                    else:
+                        frames.append(["extglob", 1, None])
                     i += 2
                     continue
                 if top not in {"arith", "arith-bracket", "param",
-                               "param-paren"}:
-                    if line.startswith("((", i) and _arith_command_at(line, i):
-                        frames.append(["arith", 2, None])
-                        i += 2
-                        continue
+                               "param-paren", "subscript", "extglob",
+                               "array"}:
+                    if line.startswith("((", i):
+                        following = "\n" + "\n".join(
+                            lines[lineno:lineno + 5])
+                        if _arith_command_at(line, i, following):
+                            frames.append(["arith", 2, None])
+                            i += 2
+                            continue
                     if line.startswith("<<<", i):
                         i += 3
                         continue
                     if line.startswith("<<", i):
                         heredoc = _heredoc_at(line, i)
                         if heredoc is not None:
-                            delim, strip_tabs, end = heredoc
-                            heredocs.append((delim, strip_tabs))
+                            delim, strip_tabs, end, state = heredoc
+                            if state is not None:
+                                pending_delim = (strip_tabs, state)
+                            else:
+                                heredocs.append(
+                                    [delim, strip_tabs, len(frames),
+                                     string is not None])
                             i = end
                         else:
                             i += 2
                         continue
+                    assign = re.match(
+                        r"[A-Za-z_][A-Za-z0-9_]*(\[)", line[i:])
+                    if assign and (i == 0 or line[i - 1] not in
+                                   "$abcdefghijklmnopqrstuvwxyz"
+                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                   "0123456789_") \
+                            and _subscript_at(line, i + assign.start(1)):
+                        frames.append(["subscript", 1, None])
+                        i += assign.start(1) + 1
+                        continue
+                if top == "array" and line[i] == "[" \
+                        and (i == 0 or line[i - 1] in " \t(") \
+                        and _subscript_at(line, i):
+                    frames.append(["subscript", 1, None])
+                    i += 1
+                    continue
+                if line[i] == "(" and top not in {
+                        "arith", "param", "param-paren", "extglob",
+                        "subscript", "array"} \
+                        and re.search(r"(?:[A-Za-z_][A-Za-z0-9_]*|\])"
+                                      r"\+?=$", line[:i]):
+                    frames.append(["array", 1, None])
+                    i += 1
+                    continue
             if line[i] == "#" and top not in {
-                    "arith", "arith-bracket", "param", "param-paren"} \
+                    "arith", "arith-bracket", "param", "param-paren",
+                    "subscript", "extglob"} \
                     and _hash_starts(line, i, kind):
                 _add(comments, lineno, line[i + 1:])
                 i = n
@@ -449,14 +967,23 @@ def extract_hash(text, kind):
                 if kind == "shell" and quote == "'":
                     # $'...' is ANSI-C quoting, where backslash
                     # escapes apply; a plain single-quoted string
-                    # keeps every character literal.
-                    raw = not (i > 0 and line[i - 1] == "$")
+                    # keeps every character literal, and an escaped
+                    # dollar opens the plain form.
+                    raw = True
+                    if i > 0 and line[i - 1] == "$":
+                        backslashes = 0
+                        k = i - 2
+                        while k >= 0 and line[k] == "\\":
+                            backslashes += 1
+                            k -= 1
+                        raw = backslashes % 2 == 1
                 i += 1
                 continue
             if kind == "shell":
                 char = line[i]
                 if char == "(":
-                    if top in {"arith", "cmdsub", "param-paren"}:
+                    if top in {"arith", "cmdsub", "param-paren",
+                               "extglob", "array", "subscript"}:
                         frames[-1][1] += 1
                     elif top == "param":
                         frames.append(["param-paren", 1, None])
@@ -465,13 +992,24 @@ def extract_hash(text, kind):
                     i += 1
                     continue
                 if char == ")":
-                    if top in {"arith", "cmdsub", "param-paren"}:
+                    if top in {"arith", "cmdsub", "param-paren",
+                               "extglob", "array", "subscript"}:
                         frames[-1][1] -= 1
                         if frames[-1][1] == 0:
                             resume = frames.pop()[2]
                             if resume is not None:
                                 string = resume
                                 raw = False
+                    i += 1
+                    continue
+                if char in "[(" and top == "subscript":
+                    frames[-1][1] += 1
+                    i += 1
+                    continue
+                if char in "])" and top == "subscript":
+                    frames[-1][1] -= 1
+                    if frames[-1][1] == 0:
+                        frames.pop()
                     i += 1
                     continue
                 if char == "{" and top == "param":
@@ -505,6 +1043,7 @@ def extract_hash(text, kind):
                 and kind not in {"shell", "fish"}:
             string = None
     return comments
+
 
 
 def extract_html(text, path):
