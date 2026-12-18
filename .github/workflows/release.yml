@@ -603,7 +603,7 @@ jobs:
           # Stage only the version surfaces and the generated docs: make gen
           # ran third-party build code, and anything else it touched must
           # fail the job rather than ride along in a version-bump PR.
-          git add Cargo.toml Cargo.lock README.md docs/DESIGN.md \
+          git add Cargo.toml Cargo.lock \
             crates/rpmcrab/Cargo.toml crates/rpmcrab-core/Cargo.toml \
             crates/rpmcrab/man crates/rpmcrab/completions
           stray=$(git status --porcelain | grep -v '^[AMD] ' || true)
