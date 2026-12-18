@@ -31,6 +31,15 @@
 # job fails closed and a tagged GitHub release is deliberately blocked
 # rather than letting the registries diverge. OBS submission remains a
 # separate packaging track (M4).
+#
+# Recovery: if crates.io publishing succeeds but GitHub release
+# creation then fails, re-run the same workflow run. The publish job
+# accepts the already-live version only when its registry checksum
+# matches this exact tree, the release job retries, and the
+# post-release bump waits for that successful rerun — main keeps
+# carrying the shipped version until then. Never move the tag or
+# publish a different tree under the burned version; a rerun of a
+# manual publish_crates run completes a partial publish the same way.
 name: release
 on:
   push:
@@ -295,6 +304,7 @@ jobs:
           status_for() {
             crate="$1"
             curl --silent --show-error \
+              --connect-timeout 10 --max-time 60 \
               --output "/tmp/${crate}-version.json" \
               --write-out '%{http_code}' \
               --header 'User-Agent: geckonia-rpmcrab-release (https://github.com/geckonia/rpmcrab)' \
@@ -302,25 +312,40 @@ jobs:
           }
           verify_existing() {
             crate="$1"
-            # Only an explicit JSON false means not yanked. Anything else
-            # (true, null, 0, "false", a missing key) is a yanked or
-            # malformed registry response and fails closed before any
-            # checksum is emitted. The checksum is printed alone and
-            # compared whole below, never word-split.
-            if ! registry_checksum=$(python3 - "/tmp/${crate}-version.json" <<'EOF'
+            # Validate the registry response whole, in Python, before
+            # anything reaches Bash: command substitution strips
+            # trailing newlines and discards NULs, so a checksum like
+            # "<digest>\n" or "<digest>\0" would compare equal to the
+            # local digest if it were printed unvalidated. Only an
+            # explicit JSON false means not yanked (true, null, 0,
+            # "false", a missing key all fail), the response must name
+            # this exact crate and version, and the checksum must be
+            # exactly 64 lowercase hex digits. Anything else is a
+            # yanked or malformed registry response and fails closed
+            # before any checksum is emitted. The checksum is printed
+            # alone and compared whole below, never word-split.
+            if ! registry_checksum=$(python3 - "$crate" "$VERSION" "/tmp/${crate}-version.json" <<'EOF'
           import json
+          import re
           import sys
 
-          v = json.load(open(sys.argv[1]))["version"]
-          if v["yanked"] is not False:
+          crate, version, path = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path) as f:
+              data = json.load(f)
+          v = data.get("version") if isinstance(data, dict) else None
+          if not isinstance(v, dict):
+              sys.exit("registry response has no version object")
+          if v.get("crate") != crate or v.get("num") != version:
+              sys.exit("registry response names a different crate or version")
+          if v.get("yanked") is not False:
               sys.exit("yanked flag is not boolean false")
-          checksum = v["checksum"]
-          if not isinstance(checksum, str):
-              sys.exit("checksum is not a string")
+          checksum = v.get("checksum")
+          if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+              sys.exit("checksum is not 64 lowercase hex digits")
           print(checksum)
           EOF
             ); then
-              echo "${crate} ${VERSION} is yanked on crates.io or its yank status is malformed; refusing to treat it as published" >&2
+              echo "${crate} ${VERSION} is yanked on crates.io or the registry response is malformed; refusing to treat it as published" >&2
               exit 1
             fi
             cargo package --locked --no-verify --package "$crate"
