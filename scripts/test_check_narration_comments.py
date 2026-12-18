@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Tests for scripts/check-narration-comments.py.
+
+Each case builds a synthetic git repository, commits a base tree,
+then applies the change under test and runs the gate against the
+base commit. A violation exits 1 and names file and line; a clean
+change exits 0; an unusable base exits 2.
+
+Run:  python3 scripts/test_check_narration_comments.py
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "check-narration-comments.py")
+
+GIT_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "Gate Test",
+    "GIT_AUTHOR_EMAIL": "gate@example.invalid",
+    "GIT_COMMITTER_NAME": "Gate Test",
+    "GIT_COMMITTER_EMAIL": "gate@example.invalid",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "HOME": tempfile.gettempdir(),
+}
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", "-C", repo, *args],
+        capture_output=True, text=True, env=GIT_ENV,
+    )
+    assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+    return proc.stdout.strip()
+
+
+def _write(repo, files):
+    for rel, content in files.items():
+        path = os.path.join(repo, rel)
+        if content is None:
+            if os.path.exists(path):
+                os.remove(path)
+            continue
+        os.makedirs(os.path.dirname(path) or repo, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+
+
+def _run(base_files, head_files, commit=True, base_arg="BASE", extra_args=()):
+    """Gate a synthetic change; return the process.
+
+    ``base_files`` is committed first. ``head_files`` is then written
+    over it (a value of None deletes the file) and committed unless
+    ``commit`` is false, which leaves the change in the worktree.
+    ``base_arg`` of "BASE" passes the base commit; None passes no
+    base at all; any other value is passed verbatim.
+    """
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo, base_files)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = _git(repo, "rev-parse", "HEAD")
+        _write(repo, head_files)
+        if commit:
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "change")
+        args = [sys.executable, SCRIPT]
+        if base_arg == "BASE":
+            args += ["--base", base]
+        elif base_arg is not None:
+            args += ["--base", base_arg]
+        args += list(extra_args)
+        return subprocess.run(
+            args, cwd=repo, capture_output=True, text=True, env=GIT_ENV
+        )
+
+
+CLEAN_RS = "fn f() {}\n"
+
+
+def _rs(comment):
+    return {"src/lib.rs": CLEAN_RS + comment + "\n"}
+
+
+def test_each_narration_shape_fails():
+    """Every flagged category fails in a Rust line comment."""
+    comments = [
+        "// The deny check is red on purpose.",
+        "// Failing on purpose until the crate is published.",
+        "// CI stays red until upstream publishes the fix.",
+        "// The check is red because the dependency is missing.",
+        "// Pin the old version until geectl is released.",
+        "// Keep the git pin until the fix lands upstream.",
+        "// Switch to the registry version once it is published.",
+        "// Remove this pin when the new release is merged.",
+        "// Waiting for the upstream fix to merge.",
+        "// Blocked on the crate publishing a release.",
+        "// The registry version is not yet published.",
+        "// Use the old parser for now.",
+        "// Keep both paths for the time being.",
+        "// An interim pin on the old version.",
+        "// A stopgap for the missing release.",
+        "// A temporary fix for the missing release.",
+        "// This pin is temporary.",
+        "// Temporarily disable the deny check.",
+        "// A workaround until the crate is published.",
+        "// A temporary workaround for the parser.",
+        "// The previous round added this guard.",
+        "// Per the review, this stays.",
+        "// As discussed, keep the old path.",
+        "// The reviewer asked for this branch.",
+        "// Do not merge this branch.",
+        "// This will be removed once upstream merges the fix.",
+    ]
+    body = "".join(f"{comment}\nfn item_{i}() {{}}\n"
+                   for i, comment in enumerate(comments))
+    proc = _run({"src/lib.rs": CLEAN_RS}, {"src/lib.rs": CLEAN_RS + body})
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for i, comment in enumerate(comments):
+        assert f"src/lib.rs:{2 + 2 * i}:" in proc.stderr, (comment, proc.stderr)
+
+
+def test_current_fact_comments_pass():
+    """Comments stating current behaviour pass, including words that
+    only narrate in a process context."""
+    comments = [
+        "// The value is staged in a sibling temporary file.",
+        "// A temporary directory holds the extraction.",
+        "// The scrutinee temporary lives until the end of the block.",
+        "// Skip words with digits adjacent (digit tokenizing workaround).",
+        "// The checksum no longer comes over the wire.",
+        "// A missing token used to fail inside checkout.",
+        "// The parser previously accepted a bare name.",
+        "// Entries are line-anchored on purpose: a bare pattern matches prose.",
+        "// The level follows the ledgered W levelling in SpecCheck.toml.",
+        "// Wait for the child process to exit before reading its output.",
+        "// Remove the staging file once the rename succeeds.",
+        "// The published checksum is verified before extraction.",
+        "// It stays quiet until a sibling ships the same path.",
+        "// File::create would block waiting for a reader.",
+        "// The fixture is a compressed stream on purpose.",
+    ]
+    body = "".join(f"{comment}\nfn item_{i}() {{}}\n"
+                   for i, comment in enumerate(comments))
+    proc = _run({"src/lib.rs": CLEAN_RS}, {"src/lib.rs": CLEAN_RS + body})
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_strings_and_prose_pass():
+    """The same words in string literals and Markdown prose pass:
+    only comments are scanned."""
+    files = {
+        "src/lib.rs": 'fn f() { let s = "red on purpose for now"; }\n',
+        "tool.py": 'MSG = "temporary fix, remove once published"\n',
+        "tool.sh": 'echo "interim workaround for now"\n',
+        "data.toml": 'note = "TEMPORARY APPROVAL ONLY"\n',
+        "README.md": "The check is red on purpose for now.\n",
+        "notes.txt": "interim workaround until published\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_comment_syntaxes_fail():
+    """Hash, block, doc and HTML comments are all scanned."""
+    files = {
+        "tool.py": "# Use the old parser for now.\n",
+        "tool.sh": "# An interim pin.\n",
+        "ci.yml": "# CI stays red until the release is published.\n",
+        "data.toml": "# A temporary fix.\n",
+        "Makefile": "# Remove this once the fix is merged.\n",
+        "src/lib.rs": "/* A temporary workaround. */\nfn f() {}\n",
+        "src/doc.rs": "/// Keep both paths for now.\npub fn g() {}\n",
+        "README.md": "<!-- Do not merge this section. -->\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:1:" in proc.stderr, (path, proc.stderr)
+
+
+def test_hash_inside_strings_and_urls_passes():
+    """A hash inside a string or a URL fragment is not a comment."""
+    files = {
+        "tool.py": 'URL = "https://example.invalid/a#for-now"\n',
+        "ci.yml": "url: https://example.invalid/a#temporary-fix\n",
+        "tool.sh": 'echo "${#args} interim"\n',
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_trailing_comment_fails():
+    """A narration comment after code on the same line fails."""
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        {"src/lib.rs": "fn f() {} // keep the old path for now\n"},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "src/lib.rs:1:" in proc.stderr, proc.stderr
+
+
+def test_multiline_comment_phrase_fails():
+    """A phrase split across consecutive comment lines fails, and
+    the reported line is an added line of the block."""
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        {"src/lib.rs": CLEAN_RS + "// The check is red on\n// purpose here.\n"},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "src/lib.rs:2:" in proc.stderr, proc.stderr
+
+
+def test_added_line_completing_existing_comment_fails():
+    """An added line that completes a phrase begun in an unchanged
+    comment line fails."""
+    proc = _run(
+        {"src/lib.rs": "// The check is red on\nfn f() {}\n"},
+        {"src/lib.rs": "// The check is red on\n// purpose here.\nfn f() {}\n"},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "src/lib.rs:2:" in proc.stderr, proc.stderr
+
+
+def test_preexisting_comment_passes():
+    """Narration already in the base tree passes when the change
+    does not touch it: the gate scans the diff, not the tree."""
+    base = {"src/lib.rs": "// Use the old parser for now.\nfn f() {}\n"}
+    head = {"src/lib.rs": "// Use the old parser for now.\nfn f() { g(); }\n"}
+    proc = _run(base, head)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_deleted_comment_passes():
+    """Deleting a narration comment passes."""
+    base = {"src/lib.rs": "// Use the old parser for now.\nfn f() {}\n"}
+    proc = _run(base, {"src/lib.rs": CLEAN_RS})
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_worktree_and_untracked_changes_fail():
+    """Uncommitted edits and untracked files are scanned, so the
+    local gate sees a change before it is committed."""
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        {"src/lib.rs": CLEAN_RS + "// An interim pin.\n"},
+        commit=False,
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        {"src/new.rs": "// An interim pin.\n"},
+        commit=False,
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "src/new.rs:1:" in proc.stderr, proc.stderr
+
+
+def test_default_base_uses_local_main():
+    """With no base argument, a branch is diffed against the local
+    main branch when no remote main exists."""
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo, {"src/lib.rs": CLEAN_RS})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "checkout", "-q", "-b", "change")
+        _write(repo, _rs("// An interim pin."))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "change")
+        proc = subprocess.run(
+            [sys.executable, SCRIPT],
+            cwd=repo, capture_output=True, text=True, env=GIT_ENV,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+
+
+def test_unusable_base_fails_closed():
+    """A base that does not resolve exits 2 instead of passing."""
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        _rs("// A clean comment."),
+        base_arg="no-such-ref",
+    )
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+
+
+def test_clean_change_passes():
+    """A change with no added comments passes."""
+    proc = _run({"src/lib.rs": CLEAN_RS}, {"src/lib.rs": "fn f() { g(); }\n"})
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert "ok" in proc.stdout, proc.stdout
+
+
+def test_staged_comment_removed_in_worktree_fails():
+    """A narration comment in the index fails even when the
+    worktree copy no longer carries it."""
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo, {"src/lib.rs": CLEAN_RS})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = _git(repo, "rev-parse", "HEAD")
+        _write(repo, _rs("// An interim pin."))
+        _git(repo, "add", "-A")
+        _write(repo, {"src/lib.rs": CLEAN_RS})
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, "--base", base],
+            cwd=repo, capture_output=True, text=True, env=GIT_ENV,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+
+
+def test_committed_comment_with_unstaged_shift_fails():
+    """An unstaged insertion above a committed narration comment
+    does not move it out of the gate."""
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo, {"src/lib.rs": CLEAN_RS})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = _git(repo, "rev-parse", "HEAD")
+        _write(repo, _rs("// An interim pin."))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "change")
+        _write(repo, {"src/lib.rs": "// Header.\n" + CLEAN_RS
+                      + "// An interim pin.\n"})
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, "--base", base],
+            cwd=repo, capture_output=True, text=True, env=GIT_ENV,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+
+
+def test_renamed_file_with_added_comment_fails():
+    """A rename plus an added narration comment fails at the new
+    path; the pre-existing comment in the renamed file passes."""
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo, {"src/old.rs": "// Use the old parser for now.\n"
+                      + CLEAN_RS})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "mv", "src/old.rs", "src/new.rs")
+        _write(repo, {"src/new.rs": "// Use the old parser for now.\n"
+                      + CLEAN_RS + "// An interim pin.\n"})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "change")
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, "--base", base],
+            cwd=repo, capture_output=True, text=True, env=GIT_ENV,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "src/new.rs:3:" in proc.stderr, proc.stderr
+        assert "src/new.rs:1:" not in proc.stderr, proc.stderr
+
+
+def test_literal_bodies_pass():
+    """Comment markers inside raw strings, triple-quoted strings,
+    heredoc bodies and Markdown fences are not comments."""
+    files = {
+        "src/lib.rs": 'fn f() { let s = r#"// for now"#; let c = \'/\'; }\n',
+        "tool.py": 'MSG = """\n# interim fix\n"""\n',
+        "tool.sh": "cat <<EOF\n# interim fix\nEOF\n",
+        "data.toml": 'note = """\n# interim fix\n"""\n',
+        "README.md": "```\n<!-- interim fix -->\n```\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+def test_nested_block_comment_fails():
+    """Rust block comments nest: text after the inner close is
+    still comment text."""
+    proc = _run(
+        {"src/lib.rs": CLEAN_RS},
+        {"src/lib.rs": "/* outer /* inner */ keep for now */\n" + CLEAN_RS},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+
+
+def test_more_narration_shapes_fail():
+    """Sentence-split and release-noun shapes fail too."""
+    comments = [
+        "// This check is intentionally red.",
+        "// Keep the pin until upstream fixes the parser.",
+        "// Remove the pin after the next release.",
+        "// The pin stays until the next release.",
+        "// On the pre-fix code this strip fired.",
+        "// The level is temporary W, pending #702.",
+        "// Finding 1: the value must be consumed.",
+    ]
+    body = "".join(f"{comment}\nfn item_{i}() {{}}\n"
+                   for i, comment in enumerate(comments))
+    proc = _run({"src/lib.rs": CLEAN_RS}, {"src/lib.rs": CLEAN_RS + body})
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for i, comment in enumerate(comments):
+        assert f"src/lib.rs:{2 + 2 * i}:" in proc.stderr, (comment, proc.stderr)
+
+
+def main():
+    tests = [v for k, v in sorted(globals().items())
+             if k.startswith("test_") and callable(v)]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL {t.__name__}: {e}")
+        except Exception as e:
+            failed += 1
+            print(f"FAIL {t.__name__}: unexpected {type(e).__name__}: {e}")
+        else:
+            print(f"ok {t.__name__}")
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
