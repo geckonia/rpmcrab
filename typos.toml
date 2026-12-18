@@ -108,8 +108,13 @@ extend-words = { ba = "ba" }
 # verison, platfrom, versoin and versionn are deliberate misspellings in
 # the marker misspelling tests in python.rs: a misspelled variable name
 # is exactly what the unrecognized-name rejection exists to catch
-# (plusky CR 6401833728 comment 2). Scoped to that file so the
-# allow-list does not silence real typos repo-wide.
+# (plusky CR 6401833728 comment 2). versio and nam are deliberate
+# truncations in the marker escape tests in the same file: the quoted
+# key name's last letter arrives as a hex escape ('python_versio\x6e'
+# decodes to python_version), which is exactly what the decode-before-
+# comparison fix exists to handle (plusky CR 6405197909 comment 2).
+# Scoped to that file so the allow-list does not silence real typos
+# repo-wide.
 [type.marker-misspelling-fixture]
 extend-glob = ["**/python.rs"]
-extend-words = { verison = "verison", platfrom = "platfrom", versoin = "versoin", versionn = "versionn" }
+extend-words = { verison = "verison", platfrom = "platfrom", versoin = "versoin", versionn = "versionn", versio = "versio", nam = "nam" }

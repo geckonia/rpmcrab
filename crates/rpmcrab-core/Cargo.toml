@@ -144,6 +144,13 @@ pep440_rs = "0.7"
 # is MIT OR Apache-2.0 OR Unicode-3.0, also allowed.
 url = "2.5"
 
+# Unicode character-name lookup for the `\N{NAME}` escape in quoted
+# environment-marker strings (`PythonCheck`): `packaging` decodes the
+# quoted token with Python literal semantics, name escapes included,
+# and the name table is not something to hand-roll. (MIT OR
+# Apache-2.0) AND Unicode-DFS-2016, all in deny.toml's allow list.
+unicode_names2 = "1"
+
 [dev-dependencies]
 criterion = "0.8"
 # Tests build a header directly (e.g. `Pkg::installed`); the crate already uses
