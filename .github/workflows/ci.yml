@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/narration-check-action@387ece2f9d7350853886f4648496182912bd582a # v1.0.0
+      - uses: geckonia/shared-ci-actions/narration-check@b7e5a76dd614a886c4d38f72b8b8e3541cfcd2df # v1.1.0
         with:
           scan: diff
           allowlist-file: .narration-allowlist

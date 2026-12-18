@@ -19,7 +19,7 @@ bash scripts/check-version-consistency.sh
 
 Added comments state current fact and why; process state belongs in the
 PR description. CI scans comment text on added lines with the
-`geckonia/narration-check-action` action; the checker lives in that
+`geckonia/shared-ci-actions/narration-check` action; the checker lives in that
 repository, not in this tree. `.narration-allowlist` lists the
 generated man page and shell completions the scan skips.
 
