@@ -5,8 +5,8 @@
 #
 # Rewrites exactly the surfaces scripts/check-version-consistency.sh
 # enforces — the [workspace.package] version, the path-dependency
-# floors, Cargo.lock, the "current release" sentences and the generated
-# man page — and runs that gate last, so a half-applied bump fails here.
+# floors, Cargo.lock and the generated man page — and runs that gate
+# last, so a half-applied bump fails here.
 # Historical mentions (ledger `since =`, §9 release notes) are left
 # alone, as the gate leaves them. `make gen` builds rpmcrab-gen, so the
 # RPM development headers must be installed.
@@ -63,10 +63,6 @@ for manifest in crates/rpmcrab/Cargo.toml crates/rpmcrab-core/Cargo.toml; do
     subst "s/^${dep} = { version = \"$old_re\"/${dep} = { version = \"$new\"/" "$manifest"
   done
 done
-for doc in README.md docs/DESIGN.md; do
-  subst "s/current release is \*\*$old_re\*\*/current release is **$new**/" "$doc"
-done
-
 # --workspace updates only the workspace members' lock entries;
 # dependencies stay put. Anything more (a newer cargo rewriting the lock
 # format, say) does not belong in a version bump.
