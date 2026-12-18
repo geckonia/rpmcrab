@@ -496,8 +496,10 @@ impl PythonCheck {
             return false;
         }
         // `extra == "..."` means an optional dependency: skip it.
-        // The reference skips any requirement whose marker mentions `extra`.
-        if marker.contains("extra") {
+        // The reference skips any requirement whose marker mentions
+        // `extra`, checked on the decoded marker text (see
+        // `marker_mentions_extra`).
+        if marker_mentions_extra(marker) {
             return false;
         }
         // Evaluate the full boolean expression (`and`/`or`), not just
@@ -586,25 +588,18 @@ impl PythonCheck {
         if !atom_shape_re.is_match(atom).unwrap_or(false) {
             return None;
         }
-        // `not` / `and` / `or` / `in` are operators, not operands: an
-        // atom leading or trailing with one (`not in 'x'`, `x == and`)
-        // is not a comparison either.
-        if matches!(
-            atom.split([' ', '\t']).next(),
-            Some("not" | "and" | "or" | "in")
-        ) || matches!(
-            atom.rsplit([' ', '\t']).next(),
-            Some("not" | "and" | "or" | "in")
-        ) {
-            return None;
-        }
         // Reject unrecognized bare names: after alias normalization
         // every bare-variable operand must be a PEP 508 environment
         // key — `packaging` rejects an unknown name outright
         // (UndefinedEnvironmentName), so the atom is invalid, not
-        // holding (plusky CR 6401833728 comment 2). This runs before
-        // the dispatchers and before the fail-closed loop below, so
-        // an unrecognized name is invalid even beside an unevaluated
+        // holding (plusky CR 6401833728 comment 2). The operator
+        // keywords are not operands either: `not` / `in` / `and` /
+        // `or` in an operand position, glued or spaced
+        // (`python_full_version ==not`, `in==platform_version`), is
+        // a syntax error there, while the quoted `'in'` is a value
+        // (plusky CR 6405197909 comment 1). This runs before the
+        // dispatchers and before the fail-closed loop below, so an
+        // unrecognized name is invalid even beside an unevaluated
         // key (`python_full_version == foo`).
         if !Self::bare_var_operands_are_recognized(atom) {
             return None;
@@ -625,7 +620,10 @@ impl PythonCheck {
         });
         if let Some(caps) = pv_re.captures(atom).ok().flatten() {
             let op = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let want = quoted_capture(&caps, 2);
+            // A malformed escape makes the atom invalid, not a
+            // definite value (see `decode_marker_string`).
+            let want = quoted_capture(&caps, 2)?;
+            let want = want.as_ref();
             // PEP 440 specifier semantics: the operator and the
             // operand are evaluated together. `==` / `!=` take a `.*`
             // prefix operand (`python_version == '3.*'` holds on
@@ -872,15 +870,21 @@ impl PythonCheck {
                 // name: `packaging` resolves a quoted string naming
                 // an environment key as the key (`'3.12' ==
                 // 'python_version'` holds on 3.12), so the reversed
-                // form takes `'python_version'` as well as the bare
-                // word (plusky CR 6403297782 comment 1).
-                r#"^{Q}\s*(===|~=|==|!=|<=|>=|<|>)\s*(?:(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])|\"python_version\"|'python_version')\s*$"#,
+                // form takes the quoted name as well as the bare
+                // word (plusky CR 6403297782 comment 1). The quoted
+                // name is captured and compared decoded, not matched
+                // as raw source: `'python_versio\x6e'` names the key
+                // too (plusky CR 6405197909 comment 2).
+                r#"^{Q}\s*(===|~=|==|!=|<=|>=|<|>)\s*(?:(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])|{Q})\s*$"#,
                 Q = QUOTED_STR
             ))
             .expect("static regex")
         });
-        if let Some(caps) = pv_rev_re.captures(atom).ok().flatten() {
-            let want = quoted_capture(&caps, 1);
+        if let Some(caps) = pv_rev_re.captures(atom).ok().flatten()
+            && quoted_rhs_names_key(&caps, 4, "python_version")
+        {
+            let want = quoted_capture(&caps, 1)?;
+            let want = want.as_ref();
             let op = caps.get(3).map(|m| m.as_str()).unwrap_or("");
             // The environment value is the specifier here, so when
             // it is not a version at all the specifier is invalid
@@ -1060,7 +1064,7 @@ impl PythonCheck {
         });
         if let Some(caps) = pv_in_re.captures(atom).ok().flatten() {
             let op = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let want = quoted_capture(&caps, 2);
+            let want = quoted_capture(&caps, 2)?;
             let contains = want.contains(python_version);
             return Some(if op.starts_with("not") {
                 !contains
@@ -1084,16 +1088,19 @@ impl PythonCheck {
             Regex::new(&format!(
                 // Quoted right-hand side, as in PV_REV_RE
                 // above: `'3.1' in 'python_version'` is a string
-                // containment check against the environment value.
-                r#"^{Q}\s*(not\s+in|in)\s*(?:(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])|\"python_version\"|'python_version')\s*$"#,
+                // containment check against the environment value,
+                // and the quoted name is compared decoded.
+                r#"^{Q}\s*(not\s+in|in)\s*(?:(?<![A-Za-z0-9_.])python_version(?![A-Za-z0-9_.])|{Q})\s*$"#,
                 Q = QUOTED_STR
             ))
             .expect("static regex")
         });
-        if let Some(caps) = pv_in_rev_re.captures(atom).ok().flatten() {
-            let want = quoted_capture(&caps, 1);
+        if let Some(caps) = pv_in_rev_re.captures(atom).ok().flatten()
+            && quoted_rhs_names_key(&caps, 4, "python_version")
+        {
+            let want = quoted_capture(&caps, 1)?;
             let op = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-            let contains = python_version.contains(want);
+            let contains = python_version.contains(want.as_ref());
             return Some(if op.starts_with("not") {
                 !contains
             } else {
@@ -1218,16 +1225,20 @@ impl PythonCheck {
                 // valid the operand looks, while the version keys
                 // (`platform_release`, `python_full_version`,
                 // `implementation_version`) accept them (plusky CR
-                // 6404293800).
-                if let Some((op, _lhs, rhs)) = Self::comparison_op_and_quoted_operands(atom) {
-                    if !Self::version_operator_is_defined(key, op) {
-                        return None;
-                    }
-                    if let Some(rhs) = rhs
-                        && !Self::unevaluated_operand_is_valid(op, rhs)
-                    {
-                        return None;
-                    }
+                // 6404293800). A malformed escape in a quoted
+                // operand is invalid the same way (plusky CR
+                // 6405197909 comment 2): the shape gate already
+                // accepted this atom as one comparison, so a failed
+                // extraction is the malformed escape, not a form
+                // the port cannot tell apart.
+                let operands = Self::comparison_op_and_quoted_operands(atom)?;
+                if !Self::version_operator_is_defined(key, operands.op) {
+                    return None;
+                }
+                if let Some(rhs) = operands.rhs
+                    && !Self::unevaluated_operand_is_valid(operands.op, &rhs)
+                {
+                    return None;
                 }
                 return Some(false);
             }
@@ -1245,9 +1256,11 @@ impl PythonCheck {
         // invalid. Any other quoted name is not a key, so the
         // fallthrough below still rejects it (plusky CR 6403297782
         // comment 1).
-        if let Some((op, Some(_lhs), Some(rhs))) = Self::comparison_op_and_quoted_operands(atom)
+        if let Some(operands) = Self::comparison_op_and_quoted_operands(atom)
+            && operands.lhs.is_some()
+            && let Some(rhs) = operands.rhs
             && matches!(
-                rhs,
+                rhs.as_ref(),
                 "implementation_version"
                     | "platform_release"
                     | "platform_version"
@@ -1257,7 +1270,7 @@ impl PythonCheck {
             // The operator is validated here too: `'3.12' ===`
             // `'platform_version'` is UndefinedComparison, not a
             // fail-closed false (plusky CR 6404293800 comment 2).
-            if !Self::version_operator_is_defined(rhs, op) {
+            if !Self::version_operator_is_defined(rhs.as_ref(), operands.op) {
                 return None;
             }
             return Some(false);
@@ -1380,14 +1393,13 @@ impl PythonCheck {
         }
     }
 
-    /// The operator and quoted operands of a single comparison:
-    /// `(op, left_quoted, right_quoted)`, with `None` for a
-    /// bare-variable side. `None` when the atom is not a single
-    /// comparison (the shape gate above already rejected those, so
-    /// callers treat `None` as "cannot tell" and keep the old
-    /// behaviour). Used by the unevaluated-key validation and the
-    /// quoted-key fallthrough below.
-    fn comparison_op_and_quoted_operands(atom: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    /// The operator and quoted operands of a single comparison,
+    /// with `None` for a bare-variable side and escapes decoded in
+    /// the quoted values (see [`decode_marker_string`]). `None`
+    /// when the atom is not a single comparison or a quoted
+    /// operand's escape is malformed. Used by the unevaluated-key
+    /// validation and the quoted-key fallthrough below.
+    fn comparison_op_and_quoted_operands(atom: &str) -> Option<ComparisonOperands<'_>> {
         static CMP_RE: OnceLock<Regex> = OnceLock::new();
         let re = CMP_RE.get_or_init(|| {
             Regex::new(&format!(
@@ -1398,9 +1410,15 @@ impl PythonCheck {
         });
         let caps = re.captures(atom).ok().flatten()?;
         let op = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-        let lhs = caps.get(1).or(caps.get(2)).map(|m| m.as_str());
-        let rhs = caps.get(4).or(caps.get(5)).map(|m| m.as_str());
-        Some((op, lhs, rhs))
+        let lhs = match caps.get(1).or(caps.get(2)) {
+            Some(m) => Some(decode_marker_string(m.as_str())?),
+            None => None,
+        };
+        let rhs = match caps.get(4).or(caps.get(5)) {
+            Some(m) => Some(decode_marker_string(m.as_str())?),
+            None => None,
+        };
+        Some(ComparisonOperands { op, lhs, rhs })
     }
 
     /// Whether `version` satisfies the compatible-release specifier
@@ -1751,19 +1769,40 @@ impl PythonCheck {
             })
     }
 
-    /// Whether every bare-variable operand in `atom` — a word outside
-    /// any quoted string, other than the `in` / `not in` operator words
-    /// — is a recognized PEP 508 environment key. An unrecognized bare
-    /// name (`python_verison`, `sys_platfrom`, `foo`, `PYTHON_VERSION`)
-    /// is not an environment key at all: `packaging` rejects the marker
-    /// outright (UndefinedEnvironmentName), so the atom is invalid, not
-    /// holding (plusky CR 6401833728 comment 2). Runs after alias
-    /// normalization, so `sys.platform` counts as `sys_platform`.
+    /// Whether every bare-variable operand in `atom` is a recognized
+    /// PEP 508 environment key. An unrecognized bare name
+    /// (`python_verison`, `sys_platfrom`, `foo`, `PYTHON_VERSION`)
+    /// is not an environment key at all: `packaging` rejects the
+    /// marker outright (UndefinedEnvironmentName), so the atom is
+    /// invalid, not holding (plusky CR 6401833728 comment 2). The
+    /// operator keywords `in` / `not` / `and` / `or` are not
+    /// operands either — in an operand position they are a syntax
+    /// error, glued or spaced (`python_full_version ==not`,
+    /// `in==platform_version`) — while the quoted `'in'` is a value
+    /// (plusky CR 6405197909 comment 1). Both operand captures are
+    /// validated independently of the operator: a token filter
+    /// cannot tell an operator `in` from an operand `in`. Runs
+    /// after alias normalization, so `sys.platform` counts as
+    /// `sys_platform`, and after the shape gate, so the atom is
+    /// already exactly one comparison.
     fn bare_var_operands_are_recognized(atom: &str) -> bool {
-        Self::strip_quoted_spans(atom)
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-            .filter(|token| !matches!(*token, "" | "in" | "not"))
-            .all(|token| KNOWN_MARKER_VARS.contains(&token))
+        static OPERANDS_RE: OnceLock<Regex> = OnceLock::new();
+        let re = OPERANDS_RE.get_or_init(|| {
+            Regex::new(&format!(
+                r#"^\s*(?:([A-Za-z_][A-Za-z0-9_.]*)|{Q})\s*(?:===|~=|==|!=|<=|>=|<|>|\bin\b|not\s+in)\s*(?:([A-Za-z_][A-Za-z0-9_.]*)|{Q})\s*$"#,
+                Q = QUOTED_STR
+            ))
+            .expect("static regex")
+        });
+        let Some(caps) = re.captures(atom).ok().flatten() else {
+            return false;
+        };
+        // Groups 1 and 4 are the bare operands; the quoted forms
+        // (groups 2-3 and 5-6) are values, never variables.
+        [caps.get(1), caps.get(4)]
+            .into_iter()
+            .flatten()
+            .all(|operand| KNOWN_MARKER_VARS.contains(&operand.as_str()))
     }
 
     /// Whether `atom` — already validated as a single comparison by
@@ -1846,7 +1885,13 @@ impl PythonCheck {
         });
         if let Some(caps) = re.captures(atom).ok().flatten() {
             let op = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let want = quoted_capture(&caps, 2);
+            // A malformed escape returns `None` here, which the
+            // caller treats as "not this comparison" — the atom
+            // then reaches the evaluated-variable guard and is
+            // invalid there, never a definite value (see
+            // `decode_marker_string`).
+            let want = quoted_capture(&caps, 2)?;
+            let want = want.as_ref();
             // Normalize the operator (e.g. "not  in" -> "not in").
             let op_norm: String = op.split_whitespace().collect::<Vec<_>>().join(" ");
             match op_norm.as_str() {
@@ -1875,16 +1920,26 @@ impl PythonCheck {
                 // Quoted right-hand side, as in PV_REV_RE
                 // above: `'linux' == 'sys_platform'` resolves the
                 // quoted name as the environment key (plusky CR
-                // 6403297782 comment 1). `===` / `~=` are not in
-                // the operator set here, so those stay invalid for
-                // string keys, matching `packaging`.
-                r#"^{Q}\s*(==|!=|<=|>=|<|>|\bin\b|not\s+in)\s*(?:(?<![A-Za-z0-9_.]){var}(?![A-Za-z0-9_.])|\"{var}\"|'{var}')\s*$"#,
+                // 6403297782 comment 1), compared decoded, not as
+                // raw source. `===` / `~=` are not in the operator
+                // set here, so those stay invalid for string keys,
+                // matching `packaging`.
+                r#"^{Q}\s*(==|!=|<=|>=|<|>|\bin\b|not\s+in)\s*(?:(?<![A-Za-z0-9_.]){var}(?![A-Za-z0-9_.])|{Q})\s*$"#,
                 Q = QUOTED_STR
             ))
             .expect("static regex")
         });
         let caps = rev_re.captures(atom).ok().flatten()?;
-        let want = quoted_capture(&caps, 1);
+        // A quoted right-hand side naming a different key is not
+        // this comparison; the matching variable's evaluator (or
+        // the quoted-key fallthrough) decides it.
+        if !quoted_rhs_names_key(&caps, 4, var) {
+            return None;
+        }
+        // Malformed escape: `None` fallthrough, invalid at the
+        // caller's guards, as in the forward form above.
+        let want = quoted_capture(&caps, 1)?;
+        let want = want.as_ref();
         let op = caps.get(3).map(|m| m.as_str()).unwrap_or("");
         // Normalize the operator (e.g. "not  in" -> "not in").
         let op_norm: String = op.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1983,19 +2038,36 @@ impl PythonCheck {
         });
         static EXTRA_EQ_REV_RE: OnceLock<Regex> = OnceLock::new();
         let rev_re = EXTRA_EQ_REV_RE.get_or_init(|| {
-            Regex::new(&format!(r#"{Q}\s*==\s*\bextra\b"#, Q = QUOTED_STR)).expect("static regex")
+            // The right-hand side may also be the quoted name
+            // (`'test' == 'extra'` gates on `test` too), compared
+            // decoded like every quoted capture.
+            Regex::new(&format!(r#"{Q}\s*==\s*(?:\bextra\b|{Q})"#, Q = QUOTED_STR))
+                .expect("static regex")
         });
         let mut names: Vec<String> = Vec::new();
         for caps in re.captures_iter(marker).filter_map(|c| c.ok()) {
-            let name = quoted_capture(&caps, 1);
-            if !name.is_empty() && !names.contains(&name.to_string()) {
-                names.push(name.to_string());
+            // The name is the decoded value (`extra == 'te\x73t'`
+            // gates on `test`); a malformed escape makes the marker
+            // invalid, so it names no extra at all.
+            let Some(name) = quoted_capture(&caps, 1) else {
+                continue;
+            };
+            if !name.is_empty() && !names.iter().any(|n| n == name.as_ref()) {
+                names.push(name.into_owned());
             }
         }
         for caps in rev_re.captures_iter(marker).filter_map(|c| c.ok()) {
-            let name = quoted_capture(&caps, 1);
-            if !name.is_empty() && !names.contains(&name.to_string()) {
-                names.push(name.to_string());
+            // A quoted right-hand side must name `extra` itself
+            // (decoded); any other quoted name is a different
+            // comparison, not an extra gate.
+            if !quoted_rhs_names_key(&caps, 3, "extra") {
+                continue;
+            }
+            let Some(name) = quoted_capture(&caps, 1) else {
+                continue;
+            };
+            if !name.is_empty() && !names.iter().any(|n| n == name.as_ref()) {
+                names.push(name.into_owned());
             }
         }
         names
@@ -2228,14 +2300,196 @@ const KNOWN_MARKER_VARS: [&str; 12] = [
 /// file is built from this fragment.
 const QUOTED_STR: &str = r#"(?:\"([^\"]*)\"|'([^']*)')"#;
 
+/// The operator and decoded quoted operands of one marker
+/// comparison (`None` operand = bare-variable side), as extracted
+/// by `PythonCheck::comparison_op_and_quoted_operands`.
+struct ComparisonOperands<'a> {
+    op: &'a str,
+    lhs: Option<Cow<'a, str>>,
+    rhs: Option<Cow<'a, str>>,
+}
+
 /// The quoted value captured by [`QUOTED_STR`] starting at group
 /// `first`: the double-quoted alternative's group, or the
-/// single-quoted one.
-fn quoted_capture<'a>(caps: &'a fancy_regex::Captures<'_, str>, first: usize) -> &'a str {
-    caps.get(first)
+/// single-quoted one, with its escapes decoded (see
+/// [`decode_marker_string`]). `None` when an escape is malformed —
+/// the atom is invalid, not a definite value.
+fn quoted_capture<'t>(caps: &fancy_regex::Captures<'t, str>, first: usize) -> Option<Cow<'t, str>> {
+    let raw = caps
+        .get(first)
         .or_else(|| caps.get(first + 1))
         .map(|m| m.as_str())
-        .unwrap_or("")
+        .unwrap_or("");
+    decode_marker_string(raw)
+}
+
+/// Whether a reversed comparison's right-hand side names `key`:
+/// the bare variable matched (no quoted capture at group `first`),
+/// or the quoted name decodes to exactly `key`. `packaging`
+/// resolves a quoted string naming an environment key as the key,
+/// decoding escapes first, so `'sys_platfor\x6d'` names
+/// `sys_platform` (plusky CR 6405197909 comment 2); a quoted name
+/// for a different key, or a malformed escape, is not this
+/// comparison.
+fn quoted_rhs_names_key(caps: &fancy_regex::Captures<'_, str>, first: usize, key: &str) -> bool {
+    if caps.get(first).is_none() && caps.get(first + 1).is_none() {
+        return true;
+    }
+    matches!(quoted_capture(caps, first), Some(name) if name == key)
+}
+
+/// Decode a quoted marker string's escapes, once, with Python
+/// string-literal semantics: `packaging` runs `ast.literal_eval`
+/// over the quoted token before comparing, so `'3.\x312'` is the
+/// value `3.12`, not the raw source (plusky CR 6405197909
+/// comment 2). The supported forms are the Python ones — `\\`,
+/// `\'`, `\"`, the control escapes, `\ooo` octal, `\xhh`,
+/// `\uhhhh`, `\Uhhhhhhhh`, `\N{NAME}` (case-insensitive name or
+/// alias) and backslash-newline line continuation. An unknown
+/// escape keeps both characters (`'\q'` is `\q`). A malformed
+/// escape — `\x` without two hex digits, an out-of-range `\U`, an
+/// unknown `\N` name, a trailing lone backslash — is `None`: the
+/// literal does not parse, so `packaging` rejects the whole
+/// marker. One deliberate residue: a lone surrogate (`'\ud800'`)
+/// decodes to U+FFFD, since a Rust `String` cannot hold it — it
+/// compares unequal to every pinned environment value either way.
+/// Borrowed when the raw text has no backslash, the overwhelmingly
+/// common case.
+fn decode_marker_string(raw: &str) -> Option<Cow<'_, str>> {
+    if !raw.contains('\\') {
+        return Some(Cow::Borrowed(raw));
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        // A trailing lone backslash does not parse.
+        let esc = chars.next()?;
+        match esc {
+            '\\' => out.push('\\'),
+            '\'' => out.push('\''),
+            '"' => out.push('"'),
+            'a' => out.push('\u{7}'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'v' => out.push('\u{b}'),
+            // Line continuation: the backslash and the newline
+            // both vanish (LF, CR and CRLF forms).
+            '\n' => {}
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            // Octal: one to three digits, the value is the code
+            // point (`\165` is `u`, `\08` is NUL then `8`).
+            '0'..='7' => {
+                let mut value = esc.to_digit(8).unwrap();
+                for _ in 0..2 {
+                    match chars.peek().and_then(|c| c.to_digit(8)) {
+                        Some(digit) => {
+                            value = value * 8 + digit;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                out.push(char::from_u32(value).unwrap());
+            }
+            'x' => out.push(decode_hex_escape(&mut chars, 2)?),
+            'u' => out.push(decode_hex_escape(&mut chars, 4)?),
+            'U' => out.push(decode_hex_escape(&mut chars, 8)?),
+            'N' => {
+                if chars.next() != Some('{') {
+                    return None;
+                }
+                let mut name = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        c => name.push(c),
+                    }
+                }
+                // Python's name lookup is case-insensitive;
+                // canonical names are uppercase.
+                out.push(unicode_names2::character(&name.to_ascii_uppercase())?);
+            }
+            // Unknown escape: both characters stay, as written.
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    Some(Cow::Owned(out))
+}
+
+/// The character for a `\xhh` / `\uhhhh` / `\Uhhhhhhhh` escape:
+/// exactly `digits` hex digits, the value is the code point.
+/// `None` on a short or non-hex digit run or an out-of-range
+/// value; a lone surrogate decodes to U+FFFD (see
+/// [`decode_marker_string`]).
+fn decode_hex_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    digits: usize,
+) -> Option<char> {
+    let mut value: u32 = 0;
+    for _ in 0..digits {
+        value = value * 16 + chars.next()?.to_digit(16)?;
+    }
+    if (0xd800..0xe000).contains(&value) {
+        return Some(char::REPLACEMENT_CHARACTER);
+    }
+    char::from_u32(value)
+}
+
+/// Whether a marker mentions `extra`, mirroring the reference's
+/// `'extra' in str(req.marker)`: `packaging` renders the marker
+/// with quoted values decoded, so an escaped spelling mentions
+/// it too — `'' == '\x65xtra'` and `sys_platform != 'extr\x61'`
+/// both render with `extra` in the text. The raw substring check
+/// alone misses those, and the decoded comparison then holds and
+/// emits where the reference skips. Only quoted text changes
+/// under decoding, so each quoted span is decoded and the whole
+/// text re-checked; a malformed escape keeps its raw span (the
+/// evaluator rejects the marker either way).
+fn marker_mentions_extra(marker: &str) -> bool {
+    if marker.contains("extra") {
+        return true;
+    }
+    if !marker.contains('\\') {
+        return false;
+    }
+    let mut decoded = String::with_capacity(marker.len());
+    let mut rest = marker;
+    while let Some(start) = rest.find(['"', '\'']) {
+        decoded.push_str(&rest[..start]);
+        let quote = rest[start..].chars().next().unwrap();
+        let after = &rest[start + quote.len_utf8()..];
+        match after.find(quote) {
+            Some(end) => {
+                decoded.push(quote);
+                match decode_marker_string(&after[..end]) {
+                    Some(value) => decoded.push_str(&value),
+                    None => decoded.push_str(&after[..end]),
+                }
+                decoded.push(quote);
+                rest = &after[end + quote.len_utf8()..];
+            }
+            None => {
+                decoded.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded.contains("extra")
 }
 
 /// Whether `prefix` is a valid prefix specifier for `==` / `!=`
@@ -5378,6 +5632,252 @@ mod tests {
             let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
             assert_eq!(findings.len(), 1, "marker {marker}: {findings:?}");
             assert_eq!(findings[0].0, "python-missing-require");
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6405197909_cases() {
+        // plusky CR 6405197909 comment 1: `in` / `not` are operators,
+        // not operands. The token filter dropped them even in operand
+        // positions, so beside an unevaluated key the atom failed
+        // closed (`Some(false)`) instead of invalid, and a holding
+        // `or` sibling emitted a spurious warning. Both operand
+        // captures are validated independently of the operator;
+        // quoted `'in'` / `'not'` stay valid values.
+        // Comment 2: quoted captures were compared as raw source.
+        // `packaging` decodes the quoted string with Python literal
+        // semantics (`ast.literal_eval`) before comparing, so
+        // `'3.\x312'` is `3.12`; a malformed escape invalidates the
+        // whole marker. All rows probed against `packaging.markers`
+        // 26.3 (python_version pinned to 3.12, Linux).
+        for (marker, holds) in [
+            // The three keyword-operand cases: invalid, so the
+            // holding sibling does not rescue the marker.
+            (
+                "python_version == '3.12' or python_full_version ==not",
+                false,
+            ),
+            (
+                "python_version == '3.12' or python_full_version ==in",
+                false,
+            ),
+            ("python_version == '3.12' or in==platform_version", false),
+            // The three escape cases, both directions.
+            ("python_version == '3.\\x312'", true),
+            ("sys_platform == 'lin\\x75x'", true),
+            ("python_version != '3.\\x312'", false),
+            // A malformed escape beside an unevaluated key poisons
+            // the `or` the same way.
+            (
+                "python_version == '3.12' or python_full_version == '3.\\xzz'",
+                false,
+            ),
+            // Decoding happens before quoted-key resolution, in
+            // every reversed form.
+            ("'linux' == 'sys_platfor\\x6d'", true),
+            ("'3.12' == 'python_versio\\x6e'", true),
+            ("'3.1' in 'python_versio\\x6e'", true),
+            ("'posix' == 'os_nam\\x65'", true),
+            // An escaped `extra` still mentions `extra`: the
+            // reference skips on `'extra' in str(req.marker)`, and
+            // packaging renders the marker decoded, so the skip
+            // check must decode too — the atom itself holds
+            // (`extra` is `""`), only the skip suppresses it.
+            ("'' == '\\x65xtra'", false),
+            ("'' == 'extr\\x61'", false),
+            ("sys_platform != '\\x65xtra'", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                holds,
+                "marker: {marker}"
+            );
+        }
+        // Keyword operands are invalid in every position and form:
+        // glued or spaced, beside evaluated, unevaluated and `extra`
+        // keys, `and` / `or` included.
+        for marker in [
+            "python_full_version ==not",
+            "python_full_version ==in",
+            "in==platform_version",
+            "python_full_version == not",
+            "python_full_version == in",
+            "not == platform_version",
+            "in == platform_version",
+            "python_full_version ==\tnot",
+            "python_version==not",
+            "sys_platform==in",
+            "extra ==not",
+            "python_full_version ==and",
+            "and==platform_version",
+            "python_full_version ==or",
+            "not in 'x'",
+            "in in 'linux'",
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds_opt(marker, "3.12", ""),
+                None,
+                "marker: {marker}"
+            );
+        }
+        // Malformed escapes are invalid in every position: forward,
+        // reversed, quoted-key, beside an unevaluated key, and with
+        // no key at all. A decoded `;` in a `===` operand is invalid
+        // the same way a raw one is.
+        for marker in [
+            "sys_platform == 'lin\\xzzx'",
+            "'lin\\xzzx' == sys_platform",
+            "'lin\\xzzx' == 'sys_platform'",
+            "python_full_version == '3.\\xzz'",
+            "'a\\xzz' == 'b'",
+            "extra == 'te\\xzz'",
+            "sys_platform == 'linux\\'",
+            "sys_platform == 'lin\\x7x'",
+            "sys_platform == '\\u75'",
+            "python_version === 'bad\\x3bvalue'",
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds_opt(marker, "3.12", ""),
+                None,
+                "marker: {marker}"
+            );
+        }
+        // Quoted keywords are values, and supported escapes decode
+        // exactly once before comparison.
+        for (marker, holds) in [
+            ("sys_platform == 'in'", false),
+            ("'in' == sys_platform", false),
+            ("sys_platform != 'not'", true),
+            ("extra == 'in'", false),
+            ("sys_platform == 'lin\\x75x'", true),
+            // Decode once: `\\x75` is a literal backslash plus
+            // `x75`, not `u`.
+            ("sys_platform == 'lin\\\\x75x'", false),
+            // Unknown escapes stay literal, backslash included.
+            ("sys_platform == 'lin\\qux'", false),
+            ("sys_platform != 'lin\\qux'", true),
+            // Octal, unicode and named escapes decode too; the
+            // named lookup is case-insensitive.
+            ("sys_platform == 'lin\\165x'", true),
+            ("sys_platform == 'lin\\u0075x'", true),
+            ("sys_platform == 'lin\\U00000075x'", true),
+            ("sys_platform == 'lin\\N{LATIN SMALL LETTER U}x'", true),
+            ("sys_platform == 'lin\\N{latin small letter u}x'", true),
+            // Control escapes decode to the control character.
+            ("sys_platform == 'lin\\nux'", false),
+            ("sys_platform != 'lin\\nux'", true),
+            // An escaped quote of the other kind decodes.
+            ("sys_platform == \"lin\\'ux\"", false),
+            ("sys_platform == 'lin\\\"ux'", false),
+            // Decoding applies to every quoted-operand path:
+            // `~=`, `===`, `in`, the unevaluated fail-closed loop
+            // and the quoted-key fallthrough.
+            ("python_version ~= '3\\x2e10'", true),
+            ("python_version === '3\\x2e12'", true),
+            ("python_version in '3\\x2e12'", true),
+            ("'3\\x2e1' in python_version", true),
+            ("platform_version == '\\x23'", false),
+            ("'x' == 'platform_versio\\x6e'", false),
+        ] {
+            assert_eq!(
+                PythonCheck::marker_atom_holds_opt(marker, "3.12", ""),
+                Some(holds),
+                "marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_plusky_cr_6405197909_emission() {
+        // plusky CR 6405197909, emission level: `Requires-Dist:
+        // w6marker; <marker>` with only python3-other provided.
+        // The three keyword-operand markers are invalid and fire
+        // nothing; the two decoded comparisons hold and fire; the
+        // decoded `!=` does not hold and fires nothing — counts
+        // [0,0,0,1,1,0].
+        let config = Config::default();
+        for marker in [
+            "python_version == '3.12' or python_full_version ==not",
+            "python_version == '3.12' or python_full_version ==in",
+            "python_version == '3.12' or in==platform_version",
+            "python_version != '3.\\x312'",
+            // Siblings of the same classes.
+            "python_version == '3.12' or sys_platform ==not",
+            "python_version == '3.12' or python_full_version == '3.\\xzz'",
+            // Escaped `extra` mentions: skipped like the plain
+            // spelling, in key and value position alike.
+            "'' == '\\x65xtra'",
+            "sys_platform != '\\x65xtra'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert!(findings.is_empty(), "marker {marker}: {findings:?}");
+        }
+        for marker in [
+            "python_version == '3.\\x312'",
+            "sys_platform == 'lin\\x75x'",
+            "'linux' == 'sys_platfor\\x6d'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: w6marker; {marker}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            let findings = missing_require_findings_with_config(&reqs, &["python3-other"], &config);
+            assert_eq!(findings.len(), 1, "marker {marker}: {findings:?}");
+            assert_eq!(findings[0].0, "python-missing-require");
+        }
+    }
+
+    #[test]
+    fn marker_string_escape_decoding() {
+        // The decoder contract behind plusky CR 6405197909
+        // comment 2, probed against `packaging` 26.3
+        // (`ast.literal_eval` over the quoted token).
+        // No backslash: borrowed, untouched.
+        assert!(matches!(
+            decode_marker_string("linux"),
+            Some(Cow::Borrowed("linux"))
+        ));
+        for (raw, decoded) in [
+            (r"lin\x75x", "linux"),
+            (r"lin\\x75x", r"lin\x75x"),
+            (r"lin\qux", r"lin\qux"),
+            // Uppercase escape letters are unknown escapes.
+            (r"\X41", r"\X41"),
+            (r"lin\165x", "linux"),
+            (r"\08", "\u{0}8"),
+            (r"\777", "\u{1ff}"),
+            (r"a\nb\tc", "a\nb\tc"),
+            ("a\\\nb", "ab"),
+            ("a\\\r\nb", "ab"),
+            (r"\N{LATIN SMALL LETTER U}", "u"),
+            (r"\N{latin small letter u}", "u"),
+            // Name aliases resolve too, as in Python.
+            (r"\N{NULL}", "\u{0}"),
+            (r"\N{BEL}", "\u{7}"),
+            (r"\N{BYTE ORDER MARK}", "\u{feff}"),
+            // Lone surrogate: U+FFFD residue (a Rust `String`
+            // cannot hold the Python value).
+            (r"\ud800", "\u{fffd}"),
+        ] {
+            assert_eq!(
+                decode_marker_string(raw).as_deref(),
+                Some(decoded),
+                "raw: {raw:?}"
+            );
+        }
+        for raw in [
+            r"lin\xzzx",
+            r"lin\x7x",
+            r"\u75",
+            r"\U000075",
+            r"\U00110000",
+            r"\N{BOGUS NAME}",
+            r"\N",
+            r"\N{}",
+            r"\N{ABC",
+            "linux\\",
+        ] {
+            assert_eq!(decode_marker_string(raw), None, "raw: {raw:?}");
         }
     }
 
