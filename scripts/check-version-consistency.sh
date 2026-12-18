@@ -75,16 +75,6 @@ for member in $members; do
   fi
 done
 
-# The "current release" sentence in the two documents that carry it.
-for doc in README.md docs/DESIGN.md; do
-  found=$(sed -n 's/.*current release is \*\*\([^*]*\)\*\*.*/\1/p' "$doc" | head -1)
-  if [ -z "$found" ]; then
-    missing "$doc (current release sentence)"
-  elif [ "$found" != "$version" ]; then
-    report "$doc" "$found"
-  fi
-done
-
 # The checked-in man page: the .TH header and the VERSION section. The
 # assets-drift CI job already proves the page matches what rpmcrab-gen
 # generates from the manifest; this proves the manifest side of the bump

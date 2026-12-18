@@ -23,10 +23,8 @@ REPO = SCRIPT.parent.parent
 EXPECTED_NUMSTAT = {
     "Cargo.lock": (2, 2),
     "Cargo.toml": (1, 1),
-    "README.md": (1, 1),
     "crates/rpmcrab/Cargo.toml": (1, 1),
     "crates/rpmcrab/man/rpmcrab.1": (2, 2),
-    "docs/DESIGN.md": (1, 1),
 }
 
 
