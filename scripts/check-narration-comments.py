@@ -99,8 +99,10 @@ def comment_kind(path):
     if name in HASH_NAMES or ext in HASH_EXTS:
         if ext == ".py":
             return "python"
-        if ext in {".sh", ".bash", ".zsh", ".fish"}:
+        if ext in {".sh", ".bash", ".zsh"}:
             return "shell"
+        if ext == ".fish":
+            return "fish"
         if ext in {".yml", ".yaml"}:
             return "yaml"
         if ext == ".toml":
@@ -120,15 +122,20 @@ def extract_slash(text, path):
 
     String, raw-string, char and template literals are tracked so a
     comment marker inside one is not a comment. Block comments nest
-    in Rust and only there.
+    in Rust and only there. Single quotes open a string in JS/TS
+    and a char literal elsewhere; a backtick opens a template
+    literal in JS/TS, with ``${...}`` interpolation tracked, and a
+    raw string in Go.
     """
     ext = os.path.splitext(path)[1].lower()
     nested = ext == ".rs"
     multiline_string = ext == ".rs"
+    js_ts = ext in {".js", ".jsx", ".ts", ".tsx"}
     comments = {}
     depth = 0
     string = None
     raw_hashes = None
+    template_depths = []
     lines = text.split("\n")
     for lineno, line in enumerate(lines, 1):
         i = 0
@@ -146,7 +153,12 @@ def extract_slash(text, path):
                 i += 1
                 continue
             if string is not None:
-                if line[i] == "\\" and string != "`":
+                if string == "`" and js_ts and line.startswith("${", i):
+                    template_depths.append(1)
+                    string = None
+                    i += 2
+                    continue
+                if line[i] == "\\" and not (string == "`" and ext == ".go"):
                     i += 2
                     continue
                 if line[i] == string:
@@ -179,12 +191,13 @@ def extract_slash(text, path):
                 _add(comments, lineno, "")
                 i += 2
                 continue
-            raw = re.match(r"(?:br|r)(#+)\"", line[i:])
+            raw = re.match(r"(?:br|r)(#+)\"", line[i:]) if ext == ".rs" else None
             if raw and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
                 raw_hashes = len(raw.group(1))
                 i += raw.end()
                 continue
-            if line[i] == '"' or (line[i] == "`" and ext in {".js", ".jsx", ".ts", ".tsx"}):
+            if line[i] == '"' or (js_ts and line[i] in "'`") \
+                    or (ext == ".go" and line[i] == "`"):
                 string = line[i]
                 i += 1
                 continue
@@ -193,8 +206,14 @@ def extract_slash(text, path):
                 if char:
                     i += char.end()
                     continue
+            if template_depths and line[i] in "{}":
+                template_depths[-1] += 1 if line[i] == "{" else -1
+                if template_depths[-1] == 0:
+                    template_depths.pop()
+                    string = "`"
             i += 1
-        if string is not None and string != "`" and not multiline_string:
+        if string is not None and string != "`" and not multiline_string \
+                and not line.endswith("\\"):
             string = None
     return comments
 
@@ -206,24 +225,118 @@ def _hash_starts(line, i, kind):
     return i == 0 or line[i - 1] in " \t;|&()"
 
 
+def _heredoc_at(line, i):
+    """(delimiter, strip_tabs, end) for a heredoc opener at ``i``.
+
+    The delimiter is the full shell word after ``<<`` with quotes
+    and backslash escapes removed, so ``EOF-1``, ``E'O'F`` and
+    ``\\EOF`` each name the terminator line exactly. A word that
+    is empty or unterminated on the line is not a heredoc opener.
+    """
+    j = i + 2
+    strip_tabs = j < len(line) and line[j] == "-"
+    if strip_tabs:
+        j += 1
+    while j < len(line) and line[j] in " \t":
+        j += 1
+    delim = []
+    while j < len(line):
+        char = line[j]
+        if char in " \t;|&<>()":
+            break
+        if char == "'":
+            close = line.find("'", j + 1)
+            if close == -1:
+                return None
+            delim.append(line[j + 1:close])
+            j = close + 1
+            continue
+        if char == '"':
+            j += 1
+            closed = False
+            while j < len(line):
+                if line[j] == '"':
+                    closed = True
+                    j += 1
+                    break
+                if line[j] == "\\" and j + 1 < len(line) \
+                        and line[j + 1] in '$`"\\':
+                    delim.append(line[j + 1])
+                    j += 2
+                    continue
+                delim.append(line[j])
+                j += 1
+            if not closed:
+                return None
+            continue
+        if char == "\\":
+            if j + 1 >= len(line):
+                return None
+            delim.append(line[j + 1])
+            j += 2
+            continue
+        delim.append(char)
+        j += 1
+    if not delim:
+        return None
+    return "".join(delim), strip_tabs, j
+
+
+def _arith_command_at(line, i):
+    """Whether ``((`` at ``i`` opens an arithmetic command.
+
+    A nested subshell spells the same two characters; it closes
+    one parenthesis before a separator, where an arithmetic
+    command closes both. After ``for`` and the conditional
+    keywords the arithmetic reading is the only one.
+    """
+    prefix = line[:i].rstrip()
+    if prefix:
+        word = re.search(r"([A-Za-z_]+)$", prefix)
+        if word and word.group(1) in {
+                "for", "if", "while", "until", "elif",
+                "then", "do", "else", "time", "coproc"}:
+            return True
+        if prefix[-1] not in ";|&({!)}":
+            return False
+    rest = line[i + 2:]
+    close = rest.find("))")
+    semi = rest.find(";")
+    if close != -1 and (semi == -1 or close < semi):
+        return True
+    if close == -1 and re.search(r"\)\s*(?:;|&&|\|\||\|)", rest):
+        return False
+    return True
+
+
 def extract_hash(text, kind):
     """Comment text per line for hash-comment languages.
 
     Quoted strings are tracked per syntax; shell heredoc bodies and
     Python triple-quoted strings carry no comments. A hash inside a
     string, a URL fragment or a shell length expansion is not a
-    comment opener.
+    comment opener. In shell syntax a here-string (``<<<``) and an
+    arithmetic shift (``$((a<<b))``, ``${a[b<<c]}``) are not
+    heredoc openers, and a heredoc body ends only on its exact
+    delimiter line, tab-stripped for ``<<-``.
     """
     comments = {}
     string = None
     triple = False
     raw = False
     heredocs = []
+    # Shell expansion contexts: [kind, depth, resume_quote]. The
+    # kind is arith, arith-bracket, param, param-paren or cmdsub;
+    # a shift or hash inside arith and param frames is expansion
+    # syntax, not a heredoc opener or a comment. resume_quote is
+    # the double quote an expansion inside a quoted string returns
+    # to when its frame closes.
+    frames = []
     for lineno, line in enumerate(text.split("\n"), 1):
         if heredocs:
             delim, strip_tabs = heredocs[0]
             probe = line.lstrip("\t") if strip_tabs else line
-            if probe.strip() == delim:
+            if probe == delim:
                 heredocs.pop(0)
             continue
         i = 0
@@ -238,7 +351,25 @@ def extract_hash(text, kind):
                         continue
                     i += 1
                     continue
-                if line[i] == "\\" and not raw and string == '"':
+                if kind == "shell" and string == '"' and line[i] == "$" \
+                        and i + 1 < n and line[i + 1] in "({[":
+                    if line.startswith("$((", i):
+                        frames.append(["arith", 2, '"'])
+                        i += 3
+                    elif line.startswith("$[", i):
+                        frames.append(["arith-bracket", 1, '"'])
+                        i += 2
+                    elif line.startswith("$(", i):
+                        frames.append(["cmdsub", 1, '"'])
+                        i += 2
+                    else:
+                        frames.append(["param", 1, '"'])
+                        i += 2
+                    string = None
+                    raw = False
+                    continue
+                if line[i] == "\\" and not raw and (
+                        string == '"' or kind in {"shell", "fish", "python"}):
                     i += 2
                     continue
                 if line[i] == string:
@@ -248,16 +379,48 @@ def extract_hash(text, kind):
                     string = None
                 i += 1
                 continue
-            if kind == "shell" and line.startswith("<<<", i):
-                i += 3
+            top = frames[-1][0] if frames else None
+            if kind in {"shell", "fish"} and line[i] == "\\" and i + 1 < n:
+                i += 2
                 continue
-            if kind == "shell" and line.startswith("<<", i):
-                match = re.match(r"<<(-)?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line[i:])
-                if match:
-                    heredocs.append((match.group(3), bool(match.group(1))))
-                    i += match.end()
+            if kind == "shell":
+                if line.startswith("$((", i):
+                    frames.append(["arith", 2, None])
+                    i += 3
                     continue
-            if line[i] == "#" and _hash_starts(line, i, kind):
+                if line.startswith("$[", i):
+                    frames.append(["arith-bracket", 1, None])
+                    i += 2
+                    continue
+                if line.startswith("$(", i):
+                    frames.append(["cmdsub", 1, None])
+                    i += 2
+                    continue
+                if line.startswith("${", i):
+                    frames.append(["param", 1, None])
+                    i += 2
+                    continue
+                if top not in {"arith", "arith-bracket", "param",
+                               "param-paren"}:
+                    if line.startswith("((", i) and _arith_command_at(line, i):
+                        frames.append(["arith", 2, None])
+                        i += 2
+                        continue
+                    if line.startswith("<<<", i):
+                        i += 3
+                        continue
+                    if line.startswith("<<", i):
+                        heredoc = _heredoc_at(line, i)
+                        if heredoc is not None:
+                            delim, strip_tabs, end = heredoc
+                            heredocs.append((delim, strip_tabs))
+                            i = end
+                        else:
+                            i += 2
+                        continue
+            if line[i] == "#" and top not in {
+                    "arith", "arith-bracket", "param", "param-paren"} \
+                    and _hash_starts(line, i, kind):
                 _add(comments, lineno, line[i + 1:])
                 i = n
                 continue
@@ -284,11 +447,62 @@ def extract_hash(text, kind):
                     prefix = re.search(r"([A-Za-z]+)$", line[:i])
                     raw = bool(prefix and "r" in prefix.group(1).lower())
                 if kind == "shell" and quote == "'":
-                    raw = True
+                    # $'...' is ANSI-C quoting, where backslash
+                    # escapes apply; a plain single-quoted string
+                    # keeps every character literal.
+                    raw = not (i > 0 and line[i - 1] == "$")
                 i += 1
                 continue
+            if kind == "shell":
+                char = line[i]
+                if char == "(":
+                    if top in {"arith", "cmdsub", "param-paren"}:
+                        frames[-1][1] += 1
+                    elif top == "param":
+                        frames.append(["param-paren", 1, None])
+                    else:
+                        frames.append(["cmdsub", 1, None])
+                    i += 1
+                    continue
+                if char == ")":
+                    if top in {"arith", "cmdsub", "param-paren"}:
+                        frames[-1][1] -= 1
+                        if frames[-1][1] == 0:
+                            resume = frames.pop()[2]
+                            if resume is not None:
+                                string = resume
+                                raw = False
+                    i += 1
+                    continue
+                if char == "{" and top == "param":
+                    frames[-1][1] += 1
+                    i += 1
+                    continue
+                if char == "}" and top == "param":
+                    frames[-1][1] -= 1
+                    if frames[-1][1] == 0:
+                        resume = frames.pop()[2]
+                        if resume is not None:
+                            string = resume
+                            raw = False
+                    i += 1
+                    continue
+                if char == "[" and top == "arith-bracket":
+                    frames[-1][1] += 1
+                    i += 1
+                    continue
+                if char == "]" and top == "arith-bracket":
+                    frames[-1][1] -= 1
+                    if frames[-1][1] == 0:
+                        resume = frames.pop()[2]
+                        if resume is not None:
+                            string = resume
+                            raw = False
+                    i += 1
+                    continue
             i += 1
-        if string is not None and not triple:
+        if string is not None and not triple \
+                and kind not in {"shell", "fish"}:
             string = None
     return comments
 

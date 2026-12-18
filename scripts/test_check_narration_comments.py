@@ -374,6 +374,109 @@ def test_literal_bodies_pass():
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
+def test_herestring_comments_fail():
+    """A here-string is not a heredoc: comments after it are scanned."""
+    files = {
+        "tool.sh": (
+            'read -r value <<< "hello"\n'
+            "# Use the old parser for now.\n"
+            'echo "$value"\n'
+            "# A temporary fix.\n"
+        ),
+        "nospace.sh": 'read -r value <<<"hello"\n# An interim pin.\n',
+        "single.sh": "read -r value <<<'hello'\n# An interim pin.\n",
+        "bare.sh": "read -r value <<<hello\n# An interim pin.\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for location in ("tool.sh:2:", "tool.sh:4:", "nospace.sh:2:",
+                     "single.sh:2:", "bare.sh:2:"):
+        assert location in proc.stderr, (location, proc.stderr)
+
+
+def test_heredoc_delimiter_forms():
+    """The full delimiter word ends the body, in each quoted form."""
+    files = {
+        "dash.sh": "cat <<EOF-1\n# interim fix\nEOF-1\n# for now\n",
+        "dot.sh": "cat <<EOF.txt\n# interim fix\nEOF.txt\n# for now\n",
+        "escaped.sh": "cat <<\\EOF\n# interim fix\nEOF\n# for now\n",
+        "partial.sh": "cat <<E'O'F\n# interim fix\nEOF\n# for now\n",
+        "digits.sh": "cat <<123\n# interim fix\n123\n# for now\n",
+        "tabs.sh": "cat <<-EOF\n# interim fix\n\tEOF\n# for now\n",
+        "exact.sh": (
+            "cat <<EOF\n# interim fix\n  EOF\n# interim fix\n"
+            "EOF\n# for now\n"
+        ),
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        line = 6 if path == "exact.sh" else 4
+        assert f"{path}:{line}:" in proc.stderr, (path, proc.stderr)
+        assert f"{path}:2:" not in proc.stderr, (path, proc.stderr)
+
+
+def test_arithmetic_shift_comments_fail():
+    """A shift operator is not a heredoc opener."""
+    files = {
+        "expansion.sh": "echo $((a<<b))\n# for now\n",
+        "spaced.sh": "echo $((a << b))\n# for now\n",
+        "command.sh": "(( a << b ))\n# for now\n",
+        "loop.sh": "for ((i=0; i<1<<n; i++)); do echo $i; done\n# for now\n",
+        "subscript.sh": "echo ${a[b<<c]}\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:2:" in proc.stderr, (path, proc.stderr)
+
+
+def test_quoted_command_substitution_heredoc():
+    """A heredoc inside a quoted command substitution has a body."""
+    files = {
+        "tool.sh": (
+            'value="$(cat <<EOF\n'
+            "# interim fix\n"
+            "EOF\n"
+            ')"\n'
+            "# for now\n"
+        ),
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "tool.sh:5:" in proc.stderr, proc.stderr
+    assert "tool.sh:2:" not in proc.stderr, proc.stderr
+
+
+def test_fish_has_no_heredoc():
+    """Fish comments after a redirection are scanned."""
+    files = {"tool.fish": "echo x <<EOF\n# for now\n"}
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "tool.fish:2:" in proc.stderr, proc.stderr
+
+
+def test_js_ts_and_go_strings():
+    """Single-quoted and template strings are not comments."""
+    files = {
+        "clean.js": "const example = '// for now';\n",
+        "template.js": "const example = `one \\` // for now`;\n",
+        "trailing.js": "const example = '// for now'; // temporary fix\n",
+        "interp.js": "const x = `a ${'// for now'} c`; // temporary fix\n",
+        "interp-comment.js": "const x = `a ${/* for now */ b} c`;\n",
+        "raw.go": "package p\nvar s = `// for now`\n// temporary fix\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "clean.js" not in proc.stderr, proc.stderr
+    assert "template.js" not in proc.stderr, proc.stderr
+    assert "trailing.js:1:" in proc.stderr, proc.stderr
+    assert "interp.js:1:" in proc.stderr, proc.stderr
+    assert "interp-comment.js:1:" in proc.stderr, proc.stderr
+    assert "raw.go:3:" in proc.stderr, proc.stderr
+    assert "raw.go:2:" not in proc.stderr, proc.stderr
+
+
 def test_nested_block_comment_fails():
     """Rust block comments nest: text after the inner close is
     still comment text."""
