@@ -17,7 +17,8 @@
 //! retained findings by final level and suppressed findings at
 //! emit time, and it is the authoritative source (it also sees
 //! the run-level findings `after_checks` and the rpmlintrc audits
-//! emit on the main thread). [`Lint::metrics_snapshot`] fills the
+//! emit on the main thread).
+//! [`Lint::metrics_snapshot`](crate::lint::Lint::metrics_snapshot) fills the
 //! snapshot's findings fields from the filter; a bare
 //! [`Metrics::snapshot`] leaves them zero.
 
@@ -58,30 +59,30 @@ impl Metrics {
 
     /// Record one check dispatch: a loaded check called for one
     /// package or spec input, or an `after_checks` call.
-    pub fn record_check_run(&self) {
+    pub(crate) fn record_check_run(&self) {
         bump(&self.checks_run, 1);
     }
 
     /// Record `n` configured checks that were not loaded for the
     /// run (see [`MetricsSnapshot::checks_skipped`]).
-    pub fn record_checks_skipped(&self, n: u64) {
+    pub(crate) fn record_checks_skipped(&self, n: u64) {
         bump(&self.checks_skipped, n);
     }
 
     /// Record one RPM input (file or installed package) opened
     /// successfully.
-    pub fn record_package_parsed(&self) {
+    pub(crate) fn record_package_parsed(&self) {
         bump(&self.packages_parsed, 1);
     }
 
     /// Record one `.spec` input opened successfully.
-    pub fn record_specfile_parsed(&self) {
+    pub(crate) fn record_specfile_parsed(&self) {
         bump(&self.specfiles_parsed, 1);
     }
 
     /// Record one input that failed to open and became a fatal
     /// per-package result.
-    pub fn record_parse_failure(&self) {
+    pub(crate) fn record_parse_failure(&self) {
         bump(&self.parse_failures, 1);
     }
 
