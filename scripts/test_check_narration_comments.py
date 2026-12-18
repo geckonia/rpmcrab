@@ -506,6 +506,107 @@ def test_more_narration_shapes_fail():
         assert f"src/lib.rs:{2 + 2 * i}:" in proc.stderr, (comment, proc.stderr)
 
 
+def test_subscript_and_extglob_shift_comments_fail():
+    """A shift in an assignment subscript or extglob pattern is
+    not a heredoc opener."""
+    files = {
+        "subscript.sh": "a[1<<2]=x\n# for now\n",
+        "append.sh": "a[1<<2]+=x\n# for now\n",
+        "array.sh": "a=([1<<2]=x [5]=y)\n# for now\n",
+        "extglob.sh": "echo @(a<<b) ?(c<<d) +(e<<f) *(g<<h) !(i<<j)\n"
+                      "# for now\n",
+        "cond.sh": "[[ $x == @(a<<b) ]]\n# for now\n",
+        "case.sh": "case $x in @(a<<b)) echo hi;; esac\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:2:" in proc.stderr, (path, proc.stderr)
+
+
+def test_heredoc_delimiter_expansion_words():
+    """An expansion span in the delimiter word is literal text,
+    an empty quoted word is the empty delimiter, and a
+    continuation joins the word."""
+    files = {
+        "cmdsub.sh": "cat <<$(echo EOF)\n# interim fix\nEOF\n"
+                     "$(echo EOF)\n# for now\n",
+        "arith.sh": "cat <<$((1))\n# interim fix\n$((1))\n# for now\n",
+        "backtick.sh": "cat <<`echo EOF`\n# interim fix\n"
+                       "`echo EOF`\n# for now\n",
+        "empty.sh": 'cat <<""\n# interim fix\n\n# for now\n',
+        "continuation.sh": "cat <<EO\\\nF\n# interim fix\nEOF\n"
+                           "# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path, line in (("cmdsub.sh", 5), ("arith.sh", 4),
+                       ("backtick.sh", 4), ("empty.sh", 4),
+                       ("continuation.sh", 5)):
+        assert f"{path}:{line}:" in proc.stderr, (path, proc.stderr)
+        assert f"{path}:2:" not in proc.stderr, (path, proc.stderr)
+        assert f"{path}:3:" not in proc.stderr, (path, proc.stderr)
+
+
+def test_nested_subshell_and_time_arith():
+    """A nested subshell heredoc has a body; a shift after a
+    ``time`` prefix is arithmetic."""
+    files = {
+        "nested.sh": "((cat <<EOF); (cat))\n# interim fix\nEOF\n"
+                     "# for now\n",
+        "pipe.sh": "((cat <<EOF) | (cat))\n# interim fix\nEOF\n"
+                   "# for now\n",
+        "time.sh": "time -p ((a=1<<2))\n# for now\n",
+        "timedash.sh": "time -- ((a=1<<2))\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path, line in (("nested.sh", 4), ("pipe.sh", 4),
+                       ("time.sh", 2), ("timedash.sh", 2)):
+        assert f"{path}:{line}:" in proc.stderr, (path, proc.stderr)
+    assert "nested.sh:2:" not in proc.stderr, proc.stderr
+    assert "pipe.sh:2:" not in proc.stderr, proc.stderr
+
+
+def test_backtick_heredoc_and_escaped_dollar():
+    """A heredoc in a backtick substitution has a body, and an
+    escaped dollar opens a plain single-quoted string."""
+    files = {
+        "quoted.sh": 'echo "`cat <<EOF\nsay "hi\n# interim fix\n'
+                     'EOF\n`"\n# for now\n',
+        "bare.sh": "echo `cat <<EOF\nsay \"hi\n# interim fix\n"
+                   "EOF\n`\n# for now\n",
+        "escaped.sh": "echo \\$'a\\' # for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "quoted.sh:6:" in proc.stderr, proc.stderr
+    assert "quoted.sh:3:" not in proc.stderr, proc.stderr
+    assert "bare.sh:6:" in proc.stderr, proc.stderr
+    assert "bare.sh:3:" not in proc.stderr, proc.stderr
+    assert "escaped.sh:1:" in proc.stderr, proc.stderr
+
+
+def test_jsx_text_and_regex_literals():
+    """An apostrophe in JSX text opens no string, and quotes or
+    braces inside a regex literal move no frame."""
+    files = {
+        "text.jsx": "let e = <p>don't stop</p>; // for now\n",
+        "attr.jsx": "let e = <p title='// for now'>x</p>;\n",
+        "expr.jsx": "let e = <p>{/* for now */}x</p>;\n",
+        "regex.js": "let r = /'/; // for now\n",
+        "regex2.js": 'let r = /["`]/; // for now\n',
+        "template.js": "let s = `${/}/.test(x) /* for now */}`;\n",
+        "division.js": "let q = a / b / c; // for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in ("text.jsx", "expr.jsx", "regex.js", "regex2.js",
+                 "template.js", "division.js"):
+        assert f"{path}:1:" in proc.stderr, (path, proc.stderr)
+    assert "attr.jsx" not in proc.stderr, proc.stderr
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]
