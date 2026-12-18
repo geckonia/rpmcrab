@@ -24,3 +24,10 @@ kind = "behaviour"
 reason = "rpmcrab adds `--format json` (plus the `OutputFormat` config key): a machine-readable JSON report of the same findings the text report emits. The reference has no machine-readable output (upstream rpmlint#109 / rpmlint#1156), so every consumer greps human text. Additive surface only: the default text report is byte-identical with or without the feature. An unknown `--format` value is a CLI usage error (exit 2); an unknown `OutputFormat` config value warns on stderr and falls back to text; the library `render_report` path falls back to text silently for unknown formats."
 since = "0.1.0"
 upstream = "https://github.com/rpm-software-management/rpmlint/issues/109"
+
+[[divergence]]
+case = "global"
+check = "report"
+kind = "behaviour"
+reason = "The JSON summary carries a `metrics` object with the run's observability counters: check dispatches (`checks_run`), configured checks not loaded for the run (`checks_skipped`), RPM and spec inputs opened (`packages_parsed`, `specfiles_parsed`), inputs that failed to open (`parse_failures`), and retained findings by final severity plus suppressed findings (`findings_error`, `findings_warning`, `findings_info`, `findings_filtered`). The reference has no structured output and no run counters beyond the text footer; the counters ride the already-divergent JSON document, and the default text report is byte-identical with or without them."
+since = "0.4.7"

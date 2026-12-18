@@ -127,6 +127,12 @@ impl Renderer for JsonRenderer {
                 "packages": lint.packages_checked(),
                 "specfiles": lint.specfiles_checked,
                 "exit_code": lint.exit_code(),
+                // The run's observability counters (checks run /
+                // skipped, inputs parsed / failed, findings by
+                // severity): the JSON document is the machine
+                // surface, so the counters ride it instead of
+                // the byte-frozen text report.
+                "metrics": lint.metrics_snapshot().json_value(),
             },
         });
         let mut out = serde_json::to_string_pretty(&doc).expect("findings are JSON-serializable");

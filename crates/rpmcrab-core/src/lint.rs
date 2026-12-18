@@ -11,7 +11,8 @@
 //! unused-rpmlintrc-filter audit and the rpmlintrc `setBadness` report
 //! run once after all batches.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use crate::check::{Check, basename};
 use crate::color::Color;
@@ -19,6 +20,7 @@ use crate::config::Config;
 use crate::filter::{Filter, FilterError};
 use crate::finding::Finding;
 use crate::level::Level;
+use crate::metrics::{Metrics, MetricsSnapshot};
 use crate::report;
 use crate::worker::{self, TaskResult};
 
@@ -66,6 +68,9 @@ pub struct Lint {
     pub(crate) color: Color,
     pub(crate) width: usize,
     check_duration: Durations,
+    /// The run's observability counters, shared with the worker
+    /// threads that record check dispatches and input opens.
+    metrics: Arc<Metrics>,
     packages_checked: usize,
     /// How many `.spec` inputs have been validated. The footer's `specfiles`
     /// column is part of the frozen output (`lint.py:114`).
@@ -104,6 +109,19 @@ impl Lint {
     ) -> Result<Self, FilterError> {
         let filter = Filter::new(&config, color)?;
         let audit_rpmlintrc = true;
+        // Configured checks that were not loaded for this run
+        // (unimplemented, `--errors-only` drops, `--checks`
+        // narrowing), once per unique name: the run-level skip
+        // count, recorded once however many packages follow.
+        let loaded: HashSet<&str> = checks.iter().map(|c| c.name()).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let skipped = config
+            .checks
+            .iter()
+            .filter(|name| seen.insert(name.as_str()) && !loaded.contains(name.as_str()))
+            .count();
+        let metrics = Arc::new(Metrics::new());
+        metrics.record_checks_skipped(skipped as u64);
         Ok(Self {
             config,
             filter,
@@ -111,6 +129,7 @@ impl Lint {
             color,
             width,
             check_duration: Durations::default(),
+            metrics,
             packages_checked: 0,
             specfiles_checked: 0,
             audit_rpmlintrc,
@@ -145,7 +164,14 @@ impl Lint {
         if tasks.is_empty() {
             return;
         }
-        let results = worker::run_tasks(tasks, jobs, &self.config, make_checks, self.color);
+        let results = worker::run_tasks_with_metrics(
+            tasks,
+            jobs,
+            &self.config,
+            make_checks,
+            self.color,
+            Arc::clone(&self.metrics),
+        );
         self.finish_batch(results, run_after_checks);
     }
 
@@ -169,6 +195,7 @@ impl Lint {
             &|| crate::check::load(&self.config, selected),
             self.color,
             worker::Startup::WhilePending,
+            Arc::clone(&self.metrics),
         );
         self.finish_batch(results, run_after_checks);
     }
@@ -188,8 +215,14 @@ impl Lint {
         if tasks.is_empty() {
             return;
         }
-        let results =
-            worker::run_tasks_partitioned(tasks, partitions, &self.config, make_checks, self.color);
+        let results = worker::run_tasks_partitioned(
+            tasks,
+            partitions,
+            &self.config,
+            make_checks,
+            self.color,
+            Arc::clone(&self.metrics),
+        );
         self.finish_batch(results, run_after_checks);
     }
 
@@ -202,6 +235,7 @@ impl Lint {
         }
         if run_after_checks {
             for check in &mut self.checks {
+                self.metrics.record_check_run();
                 check.after_checks(&self.config, &mut self.filter);
             }
         }
@@ -446,6 +480,29 @@ impl Lint {
     /// extraction directory comes from here).
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The run's observability counters, shared with the worker
+    /// threads. Read them through [`Lint::metrics_snapshot`],
+    /// which fills the findings fields from the filter.
+    pub fn metrics(&self) -> &Arc<Metrics> {
+        &self.metrics
+    }
+
+    /// The run's observability counters as a snapshot: the
+    /// check/input counters the workers recorded, with the
+    /// findings fields filled from the filter — the authoritative
+    /// findings counter, which also sees the run-level findings
+    /// `after_checks` and the rpmlintrc audits emit here on the
+    /// main thread. The JSON report carries this snapshot as
+    /// `summary.metrics`.
+    pub fn metrics_snapshot(&self) -> MetricsSnapshot {
+        let mut snapshot = self.metrics.snapshot();
+        snapshot.findings_error = self.filter.printed(Level::Error);
+        snapshot.findings_warning = self.filter.printed(Level::Warning);
+        snapshot.findings_info = self.filter.printed(Level::Info);
+        snapshot.findings_filtered = self.filter.filtered_out;
+        snapshot
     }
 
     /// How many packages have been validated. `Lint.validate_files` warns about
