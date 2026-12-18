@@ -9,7 +9,7 @@
 
 use std::any::Any;
 use std::path::PathBuf;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use crate::check::Check;
@@ -17,6 +17,7 @@ use crate::color::Color;
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::lint::Durations;
+use crate::metrics::Metrics;
 use crate::pkg::spec::SpecPkg;
 use crate::pkg::{Package, Pkg};
 
@@ -111,6 +112,10 @@ pub struct Worker<'a> {
     config: &'a Config,
     checks: Vec<Box<dyn Check>>,
     color: Color,
+    /// The run's observability counters: check dispatches and
+    /// input opens are recorded here, through the shared store
+    /// the caller passed with [`Worker::with_metrics`].
+    metrics: Arc<Metrics>,
     extract_dir: PathBuf,
     installed_db: Option<librpm::db::Db>,
     spare_decoder: bool,
@@ -123,11 +128,20 @@ impl<'a> Worker<'a> {
             config,
             checks,
             color,
+            metrics: Arc::new(Metrics::new()),
             extract_dir: config.extract_dir(),
             installed_db: None,
             spare_decoder: false,
             needs_magic: true,
         }
+    }
+
+    /// Record this worker's counters into the run's shared
+    /// store instead of a private one: the caller keeps the
+    /// `Arc` and reads the snapshot after the batch.
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Check one package (`worker.py:check_package`). A panic anywhere in the
@@ -215,8 +229,12 @@ impl<'a> Worker<'a> {
                 let display_name = path.display().to_string();
                 if path.extension().is_some_and(|e| e == "spec") {
                     match SpecPkg::open(&path) {
-                        Ok(pkg) => (Package::Spec(pkg), display_name, None, true),
+                        Ok(pkg) => {
+                            self.metrics.record_specfile_parsed();
+                            (Package::Spec(pkg), display_name, None, true)
+                        }
                         Err(e) => {
+                            self.metrics.record_parse_failure();
                             return TaskResult::fatal(
                                 filter,
                                 display.to_string(),
@@ -237,11 +255,13 @@ impl<'a> Worker<'a> {
                         self.needs_magic,
                     ) {
                         Ok(pkg) => {
+                            self.metrics.record_package_parsed();
                             let name = pkg.name.clone();
                             let arch = (!pkg.arch.is_empty()).then(|| pkg.arch.clone());
                             (Package::Rpm(Box::new(pkg)), name, arch, false)
                         }
                         Err(e) => {
+                            self.metrics.record_parse_failure();
                             return TaskResult::fatal(
                                 filter,
                                 display.to_string(),
@@ -259,10 +279,12 @@ impl<'a> Worker<'a> {
                 let display_name = name.clone();
                 match self.installed_pkg(&name, index) {
                     Ok(pkg) => {
+                        self.metrics.record_package_parsed();
                         let arch = (!pkg.arch.is_empty()).then(|| pkg.arch.clone());
                         (Package::Rpm(Box::new(pkg)), display_name, arch, false)
                     }
                     Err(e) => {
+                        self.metrics.record_parse_failure();
                         return TaskResult::fatal(
                             filter,
                             display.to_string(),
@@ -296,8 +318,10 @@ impl<'a> Worker<'a> {
 
         // The check dispatch runs inside `pkg::guarded`, so a librpm decoder
         // panic becomes a fatal read error instead of aborting the run.
+        let metrics = Arc::clone(&self.metrics);
         let checked = crate::pkg::guarded(|| {
             for check in &mut self.checks {
+                metrics.record_check_run();
                 let start = Instant::now();
                 match &mut package {
                     Package::Rpm(pkg) => check.check(pkg, self.config, &mut filter),
@@ -407,7 +431,35 @@ pub fn run_tasks(
     make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
     color: Color,
 ) -> Vec<TaskResult> {
-    run_tasks_with_startup(tasks, jobs, config, make_checks, color, Startup::All)
+    run_tasks_with_metrics(
+        tasks,
+        jobs,
+        config,
+        make_checks,
+        color,
+        Arc::new(Metrics::new()),
+    )
+}
+
+/// [`run_tasks`], recording the batch's check dispatches and
+/// input opens into the caller's shared counters.
+pub fn run_tasks_with_metrics(
+    tasks: Vec<Task>,
+    jobs: usize,
+    config: &Config,
+    make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
+    color: Color,
+    metrics: Arc<Metrics>,
+) -> Vec<TaskResult> {
+    run_tasks_with_startup(
+        tasks,
+        jobs,
+        config,
+        make_checks,
+        color,
+        Startup::All,
+        metrics,
+    )
 }
 
 pub(crate) enum Startup {
@@ -423,6 +475,7 @@ pub(crate) fn run_tasks_with_startup(
     make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
     color: Color,
     startup: Startup,
+    metrics: Arc<Metrics>,
 ) -> Vec<TaskResult> {
     // Never more workers than tasks, and never more than the machine's
     // parallelism: each worker builds a full check set up front, so excess
@@ -432,7 +485,7 @@ pub(crate) fn run_tasks_with_startup(
         .map(|n| n.get())
         .unwrap_or(usize::MAX);
     let jobs = jobs.max(1).min(max_parallel);
-    run_clamped(tasks, jobs, config, make_checks, color, startup)
+    run_clamped(tasks, jobs, config, make_checks, color, startup, metrics)
 }
 
 fn run_clamped(
@@ -442,6 +495,7 @@ fn run_clamped(
     make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
     color: Color,
     startup: Startup,
+    metrics: Arc<Metrics>,
 ) -> Vec<TaskResult> {
     // One `info` line per task as its work starts (upstream rpmlint#255).
     // `Copy`, so each worker thread gets its own.
@@ -451,7 +505,7 @@ fn run_clamped(
     let jobs = jobs.min(tasks.len().max(1));
     let configured = matches!(startup, Startup::WhilePending);
     let new_worker = |checks, index| {
-        let mut worker = Worker::new(config, checks, color);
+        let mut worker = Worker::new(config, checks, color).with_metrics(Arc::clone(&metrics));
         worker.spare_decoder = index < spare;
         // Public factories always receive fully classified files.
         if configured {
@@ -522,6 +576,7 @@ pub(crate) fn run_tasks_partitioned(
     config: &Config,
     make_checks: &dyn Fn() -> Vec<Box<dyn Check>>,
     color: Color,
+    metrics: Arc<Metrics>,
 ) -> Vec<TaskResult> {
     // Every task is checked exactly once: a missing or repeated index
     // would silently drop or duplicate a package's findings.
@@ -542,7 +597,8 @@ pub(crate) fn run_tasks_partitioned(
     let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
     let mut results: Vec<(usize, TaskResult)> = Vec::with_capacity(tasks.len());
     for partition in partitions {
-        let mut worker = Worker::new(config, make_checks(), color);
+        let mut worker =
+            Worker::new(config, make_checks(), color).with_metrics(Arc::clone(&metrics));
         for &i in partition {
             let task = tasks[i].take().expect("index checked above");
             results.push((i, worker.check_package(task)));
@@ -614,6 +670,7 @@ mod tests {
                 },
                 Color::for_tty(false),
                 startup,
+                Arc::new(Metrics::new()),
             );
             assert_eq!(results.len(), 2);
             for result in results {
@@ -707,6 +764,7 @@ mod tests {
             },
             Color::for_tty(false),
             Startup::WhilePending,
+            Arc::new(Metrics::new()),
         );
         assert_eq!(calls.get(), 2);
         assert_eq!(results.len(), task_count);

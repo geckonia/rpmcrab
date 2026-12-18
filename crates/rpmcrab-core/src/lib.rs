@@ -25,6 +25,7 @@ pub mod filter;
 pub mod finding;
 pub mod level;
 pub mod lint;
+pub mod metrics;
 pub mod pkg;
 pub mod render;
 pub mod report;

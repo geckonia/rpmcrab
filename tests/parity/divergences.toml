@@ -5633,6 +5633,13 @@ upstream = "https://github.com/rpm-software-management/rpmlint/issues/109"
 
 [[divergence]]
 case = "global"
+check = "report"
+kind = "behaviour"
+reason = "The JSON summary carries a `metrics` object with the run's observability counters: check dispatches (`checks_run`), configured checks not loaded for the run (`checks_skipped`), RPM and spec inputs opened (`packages_parsed`, `specfiles_parsed`), inputs that failed to open (`parse_failures`), and retained findings by final severity plus suppressed findings (`findings_error`, `findings_warning`, `findings_info`, `findings_filtered`). The reference has no structured output and no run counters beyond the text footer; the counters ride the already-divergent JSON document, and the default text report is byte-identical with or without them."
+since = "0.4.7"
+
+[[divergence]]
+case = "global"
 check = "rpmlintrc-discovery"
 kind = "behaviour"
 reason = "Deliberate divergence (plusky/rpmcrab#830): with no -r files and nothing found in the RpmlintrcSearchPaths locations, rpmlintrc auto-discovery looks beside every positional argument in turn -- a file argument's directory, a directory argument itself -- and loads every file found; the reference gates the beside-argument lookup on exactly one positional argument (lint.py:209-216), so its multi-package runs discover no rpmlintrc beside the arguments. Filters are session-scoped once loaded in both implementations, so a package's name-scoped rpmlintrc filters apply identically whether the package is checked alone or in a multi-package run. An rpmlintrc found beside several arguments is deduplicated by path and loads once, so the unused-rpmlintrc-filter audit accounts its patterns exactly as it accounts an rpmlintrc loaded any other way."
