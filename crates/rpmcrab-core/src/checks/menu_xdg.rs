@@ -1180,6 +1180,17 @@ impl Check for MenuXDGCheck {
         "MenuXDGCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        if self.validator.is_present() {
+            Vec::new()
+        } else {
+            vec![
+                "desktop-file-validate not found: invalid-desktopfile external validation not checked"
+                    .to_string(),
+            ]
+        }
+    }
+
     fn check_source(&mut self, pkg: &Pkg, _config: &Config, _out: &mut Filter) {
         // A source package opens its build's gate: the run holds
         // the build only when a source package's spelling equals

@@ -94,6 +94,10 @@ pub struct TagsCheck {
     pkg_config_re: Regex,
     tag_re: Regex,
     spellchecker: Option<crate::spellcheck::Spellchecker>,
+    /// Mini-mode disables spellchecking deliberately (reference
+    /// parity); a missing dictionary disables it by accident. Only
+    /// the latter is a skipped check (#1753).
+    spellcheck_disabled: bool,
     /// `SOURCERPM` spellings of the source packages the run holds.
     obs_sources: HashSet<String>,
     /// Build keys in first-seen order, so the deferred
@@ -312,6 +316,7 @@ impl TagsCheck {
             } else {
                 crate::spellcheck::Spellchecker::new()
             },
+            spellcheck_disabled: config.mini_mode,
             obs_sources: HashSet::new(),
             obs_order: Vec::new(),
             obs_builds: HashMap::new(),
@@ -2310,6 +2315,14 @@ impl Check for TagsCheck {
 
     fn name(&self) -> &'static str {
         "TagsCheck"
+    }
+
+    fn skipped(&self) -> Vec<String> {
+        if self.spellchecker.is_none() && !self.spellcheck_disabled {
+            vec!["en_US hunspell dictionary not found: spelling-error not checked".to_string()]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The reference defines only `check()`, so it runs for source and binary

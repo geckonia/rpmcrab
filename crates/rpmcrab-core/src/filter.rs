@@ -348,23 +348,39 @@ impl Filter {
         }
 
         // Suppression at emit time, on the de-coloured match string.
-        if finding.check != "unused-rpmlintrc-filter"
-            && !self.blocked_filters.contains(&finding.check)
-        {
-            if self.filter_titles.contains(&finding.check) {
-                self.filtered_out += 1;
-                return;
-            }
-            let match_string = finding.match_string();
-            // A renamed finding is also matched rendered under its former
-            // name (`filter_alias`), so a filter written against the
-            // reference tag keeps suppressing it — and counts as used.
-            let alias_string = finding
-                .filter_alias
-                .map(|alias| finding.match_string_as(alias));
-            for pat in self.filters.iter() {
-                if pat.matches(&finding, &match_string, alias_string.as_deref()) {
-                    self.used_filters.insert(pat.source.clone());
+        // Run-level meta findings are exempt: they describe the run, not
+        // the package they are rendered on (the last processed one, for
+        // want of a package-less rendering), so a package's rpmlintrc
+        // must not suppress them -- and whether one is filtered must
+        // not depend on which package happened to be last (#1758 macOS
+        // CI: a blanket rpmlintrc filtered `check-skipped` standalone
+        // but not in a pair, drifting the filtered count).
+        const RUN_LEVEL_META: [&str; 3] = [
+            "unused-rpmlintrc-filter",
+            "rpmlintrc-uses-setbadness",
+            "check-skipped",
+        ];
+        let suppressible = !RUN_LEVEL_META.contains(&finding.check.as_str())
+            && !self.blocked_filters.contains(&finding.check);
+        if suppressible && self.filter_titles.contains(&finding.check) {
+            self.filtered_out += 1;
+            return;
+        }
+        // Patterns are evaluated even for unsuppressible findings, for
+        // used-marking only: a filter that matches one did match an
+        // emitted finding, so the unused-rpmlintrc-filter audit must
+        // not call it unused on top of the unsuppressible warning.
+        let match_string = finding.match_string();
+        // A renamed finding is also matched rendered under its former
+        // name (`filter_alias`), so a filter written against the
+        // reference tag keeps suppressing it — and counts as used.
+        let alias_string = finding
+            .filter_alias
+            .map(|alias| finding.match_string_as(alias));
+        for pat in self.filters.iter() {
+            if pat.matches(&finding, &match_string, alias_string.as_deref()) {
+                self.used_filters.insert(pat.source.clone());
+                if suppressible {
                     self.filtered_out += 1;
                     return;
                 }
@@ -1102,6 +1118,28 @@ mod tests {
         assert_eq!(f.filtered_out, 0);
         assert_eq!(f.printed(Level::Warning), 1);
         assert_eq!(f.unused_filters(&c.filters), vec!["script-without-shebang"]);
+    }
+
+    #[test]
+    fn run_level_meta_findings_are_unfilterable() {
+        // Rendered on the last package but describing the run: a
+        // blanket package filter must not suppress them, so the
+        // filtered count cannot depend on argument order.
+        for check in [
+            "unused-rpmlintrc-filter",
+            "rpmlintrc-uses-setbadness",
+            "check-skipped",
+        ] {
+            let mut c = cfg();
+            c.filters = vec!["pkg.*".to_string(), check.to_string()];
+            let mut f = Filter::new(&c, Color::for_tty(false)).unwrap();
+            f.add_info(finding(check, Level::Warning));
+            assert_eq!(f.printed(Level::Warning), 1, "{check}");
+            assert_eq!(f.filtered_out, 0, "{check}");
+            // The matching patterns still count as used, so the
+            // unused-rpmlintrc-filter audit stays truthful.
+            assert!(f.unused_filters(&c.filters).is_empty(), "{check}");
+        }
     }
 
     #[test]

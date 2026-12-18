@@ -1,0 +1,8 @@
+check-skipped="""
+A sub-check could not run because an external input it needs (a tool
+such as dash, checkbashisms, bash, strings, ar, desktop-file-validate,
+appstream-util, rpm, a decompressor, /bin/sh, /bin/bash,
+/usr/bin/perl or the file tool, or the en_US hunspell dictionary) is not installed, so its findings are absent from this
+report. A clean result only means the checks that ran found nothing.
+Install the named input and re-run to get the full check set.
+"""

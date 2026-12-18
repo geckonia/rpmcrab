@@ -9237,6 +9237,20 @@ impl Check for BinariesCheck {
         "BinariesCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.strings.is_present() {
+            out.push("strings not found: forbidden-function check not checked".to_string());
+        }
+        if !self.ar.is_present() {
+            out.push(
+                "ar not found: archive standard-ness not checked, archives treated as non-standard"
+                    .to_string(),
+            );
+        }
+        out
+    }
+
     fn check_binary(&mut self, pkg: &Pkg, config: &Config, out: &mut Filter) {
         self.hardening_rollup = HardeningRollup::default();
         self.ldconf_dirs = shipped_ldconf_dirs(pkg);

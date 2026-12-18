@@ -187,6 +187,17 @@ pub trait Check: Send {
         None
     }
 
+    /// Sub-checks that cannot run because an external input they need
+    /// (a tool, a dictionary) is absent, as human-readable reasons.
+    /// The run reports each as a `check-skipped` warning once, after
+    /// all batches (`Lint::report_skipped_checks`), so a clean result
+    /// means the checks ran: degrading instead of crashing is right,
+    /// degrading silently is not (#1753). The default is nothing
+    /// skipped; a check that probes external inputs overrides this.
+    fn skipped(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Add to the run-lifetime `checked_files` counter. The counter is never
     /// reset between packages; the worker reports per-package deltas instead
     /// (`rpmlint#1595` dropped the `reset` clearing).

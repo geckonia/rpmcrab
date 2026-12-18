@@ -2732,6 +2732,27 @@ impl Check for PostCheck {
         "PostCheck"
     }
 
+    fn skipped(&self) -> Vec<String> {
+        [
+            (
+                "/bin/sh",
+                "shell-syntax-error-in scriptlet syntax not checked",
+            ),
+            (
+                "/bin/bash",
+                "shell-syntax-error-in scriptlet syntax not checked",
+            ),
+            (
+                "/usr/bin/perl",
+                "perl-syntax-error-in scriptlet syntax not checked",
+            ),
+        ]
+        .iter()
+        .filter(|(prog, _)| !std::path::Path::new(prog).exists())
+        .map(|(prog, what)| format!("{prog} not found: {what}"))
+        .collect()
+    }
+
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
         // `-v` descriptions, mirroring the reference's `post_details_dict`
         // which `__init__` installs unconditionally.

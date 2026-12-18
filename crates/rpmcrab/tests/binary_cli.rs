@@ -2251,7 +2251,21 @@ fn errors_only_json_finding_set_matches_full_run() {
         serde_json::from_str(&String::from_utf8_lossy(&full.stdout)).expect("JSON");
     let eo_doc: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&eo.stdout)).expect("JSON");
-    assert_eq!(full_doc["findings"], eo_doc["findings"]);
+    // `check-skipped` is environment- and selection-dependent: it
+    // fires only for checks the run selected whose external tool is
+    // absent (macOS CI has no checkbashisms), and `--errors-only`
+    // selects fewer checks, so the two runs legitimately differ in
+    // exactly those findings. Everything else must match.
+    let strip_skipped = |doc: &serde_json::Value| -> Vec<serde_json::Value> {
+        doc["findings"]
+            .as_array()
+            .expect("findings array")
+            .iter()
+            .filter(|f| f["check"] != "check-skipped")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(strip_skipped(&full_doc), strip_skipped(&eo_doc));
     assert_eq!(eo_doc["checks"], 47);
     assert_eq!(
         eo_doc["summary"]["exit_code"].as_i64(),
