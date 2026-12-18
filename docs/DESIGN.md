@@ -56,7 +56,7 @@ produces is not.
 | # | Decision | Choice | Reason |
 |---|----------|--------|--------|
 | 1 | Crate name | `rpmcrab` | Free on crates.io; no Rust rpmlint exists. |
-| 2 | Repository | `plusky/rpmcrab` | Personal workspace, scarabeusiv as collaborator. Transfer to an org is a later, non-breaking decision. |
+| 2 | Repository | `geckonia/rpmcrab` | Org repo (transferred from the personal `plusky/rpmcrab` workspace). |
 | 3 | RPM backend | `librpm` FFI | See §3.1. |
 | 4 | Parity rule | Freeze output, diverge findings | External consumers grep the output. |
 | 5 | Licence | GPL-2.0-or-later | Matches rpmlint; config/description data carries over unambiguously. |

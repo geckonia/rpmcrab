@@ -1,9 +1,9 @@
 # rpmcrab
 
-<img src="https://raw.githubusercontent.com/plusky/rpmcrab/main/docs/assets/logo.svg"
+<img src="https://raw.githubusercontent.com/geckonia/rpmcrab/main/docs/assets/logo.svg"
      align="right" width="130" alt="rpmcrab logo">
 
-[![CI](https://github.com/plusky/rpmcrab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/plusky/rpmcrab/actions/workflows/ci.yml)
+[![CI](https://github.com/geckonia/rpmcrab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/geckonia/rpmcrab/actions/workflows/ci.yml)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/License-GPL--2.0--or--later-blue.svg)](LICENSE)
 [![rustc 1.89+](https://img.shields.io/badge/rustc-1.89+-orange.svg)](https://www.rust-lang.org)
 
