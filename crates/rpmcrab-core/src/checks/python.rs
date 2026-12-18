@@ -1160,10 +1160,11 @@ impl PythonCheck {
         // the key it resembles: the var regexes above are anchored, so
         // they no longer evaluate it as that key — and it is invalid,
         // not holding, because `packaging` rejects the unknown key
-        // outright. (A genuinely unknown variable such as `foo` is
-        // invalid too — the unrecognized-name check above rejects it
-        // before this point; this check stays as the named guard for
-        // names that embed a known key.)
+        // outright. (The unrecognized-name check above already
+        // rejects these names before this point, so this check is a
+        // backstop for the class, not the live guard — it stays so a
+        // lookalike can never be evaluated as the key it resembles
+        // even if that check ever changes.)
         if Self::mentions_lookalike_var(atom) {
             return None;
         }
@@ -1451,16 +1452,16 @@ impl PythonCheck {
     /// or an unknown word (`python_version == foo`) stays invalid
     /// (the guard below), and `~=` (always) / `===` on a
     /// non-version key are UndefinedComparison there, so they stay
-    /// invalid too. A known but unevaluated left-hand variable
+    /// invalid too. Without this the guard returned `None` for the
+    /// right branch and poisoned the whole `or`
+    /// (`python_version == '3.12' or python_version ==
+    /// python_version` lost its warning; plusky CR 6400524969
+    /// comment 4). A known but unevaluated left-hand variable
     /// (`python_full_version`, `platform_release`, ...) is false,
     /// not invalid, per the fail-closed policy for those keys — so a
     /// valid sibling in an `or` still counts (plusky CR 6401833728
     /// comment 1); `~=` stays invalid there as well, because the
-    /// right-hand NAME is not a version specifier. Without this the guard returned `None` for the
-    /// right branch and poisoned the whole `or`
-    /// (`python_version == '3.12' or python_version ==
-    /// python_version` lost its warning; plusky CR 6400524969
-    /// comment 4).
+    /// right-hand NAME is not a version specifier.
     fn variable_comparison_holds(atom: &str, python_version: &str, extra: &str) -> Option<bool> {
         // The variables the port evaluates, with their pinned
         // environment values (mirrors the dispatch above).
