@@ -79,22 +79,20 @@ fn fixture_spec(deps: usize, files: usize, changelog: usize) -> String {
     spec
 }
 
-/// Write the fixture for one size to a temp file that outlives
-/// the benchmark group. The directory is leaked on purpose: the
-/// benchmark process exits right after, and the OS temp cleaner
-/// owns the rest.
-fn fixture_path(deps: usize, files: usize, changelog: usize) -> PathBuf {
+/// Write the fixture for one size to a temp file. The returned
+/// guard owns the directory; callers keep it alive until the
+/// benchmark for that size has finished.
+fn fixture(deps: usize, files: usize, changelog: usize) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir for the fixture spec");
     let path = dir.path().join("benchprobe.spec");
     std::fs::write(&path, fixture_spec(deps, files, changelog)).expect("write fixture spec");
-    std::mem::forget(dir);
-    path
+    (dir, path)
 }
 
 fn bench_spec_parse(c: &mut Criterion) {
     let mut group = c.benchmark_group("spec_parse");
     for (label, deps, files, changelog) in [("small", 10, 50, 10), ("large", 200, 2_000, 200)] {
-        let path = fixture_path(deps, files, changelog);
+        let (_dir, path) = fixture(deps, files, changelog);
         group.bench_with_input(BenchmarkId::from_parameter(label), &path, |b, path| {
             b.iter(|| {
                 let pkg = SpecPkg::open(black_box(path)).expect("fixture spec opens");
@@ -112,7 +110,7 @@ fn bench_spec_check(c: &mut Criterion) {
     };
     let mut group = c.benchmark_group("spec_check");
     for (label, deps, files, changelog) in [("small", 10, 50, 10), ("large", 200, 2_000, 200)] {
-        let path = fixture_path(deps, files, changelog);
+        let (_dir, path) = fixture(deps, files, changelog);
         group.bench_with_input(BenchmarkId::from_parameter(label), &path, |b, path| {
             // Setup is untimed: a fresh check and filter per
             // iteration, as a worker builds them per package, so
