@@ -693,8 +693,14 @@ committed aggregate in step with the sources.
 
 ### 7.1 Crates
 
-Virtual workspace, `resolver = "2"`, members under `crates/`, `[lints]
+Virtual workspace, `resolver = "3"`, members under `crates/`, `[lints]
 workspace = true`, `unsafe_code = "forbid"`, no `[workspace.dependencies]`.
+The declared `rust-version` is a consumer floor, not a tracking of
+current stable: `rpmcrab-core` is a published library and the binary
+is distro-packaged, so consumers and packagers build it with
+toolchains older than stable; the floor rises only when the code
+needs a newer toolchain, and resolver 3 keeps `cargo update` from
+raising it implicitly through dependency selection.
 
 - **`rpmcrab-core`** — the domain, no CLI concern. RPM model (via `librpm`),
   config loader+merger, filter/suppress engine, scoring, the report renderer,
