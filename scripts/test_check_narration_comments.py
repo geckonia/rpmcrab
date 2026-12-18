@@ -607,6 +607,131 @@ def test_jsx_text_and_regex_literals():
     assert "attr.jsx" not in proc.stderr, proc.stderr
 
 
+def test_extglob_heredoc_delimiter():
+    """An extglob span in the delimiter word is literal text."""
+    files = {
+        "at.sh": "cat <<@(EOF)\n# interim fix\n@(EOF)\n# for now\n",
+        "question.sh": "cat <<?(EOF)\n# interim fix\n?(EOF)\n"
+                       "# for now\n",
+        "suffix.sh": "cat <<EOF@(x)\n# interim fix\nEOF@(x)\n"
+                     "# for now\n",
+        "quoted.sh": 'cat <<"E"@(OF)\n# interim fix\nE@(OF)\n'
+                     "# for now\n",
+        "nested.sh": "cat <<@(a@(b))\n# interim fix\n@(a@(b))\n"
+                     "# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:4:" in proc.stderr, (path, proc.stderr)
+        assert f"{path}:2:" not in proc.stderr, (path, proc.stderr)
+
+
+def test_subscript_assignment_position():
+    """A subscript shift is an assignment only in assignment
+    position; in argument position the shift opens a heredoc
+    whose body is literal."""
+    heredoc = {
+        "echo.sh": "echo a[1<<2]=x\n# interim fix\n2]=x\n# for now\n",
+        "declare.sh": "declare a[1<<2]=x\n# interim fix\n2]=x\n"
+                      "# for now\n",
+        "local.sh": "f() { local a[1<<2]=x\n# interim fix\n2]=x\n"
+                    "# for now\n}\n",
+        "value.sh": "x=a[1<<2]=y\n# interim fix\n2]=y\n# for now\n",
+        "redir.sh": "FOO=1 >/tmp/x a[1<<2]=x\n# interim fix\n2]=x\n"
+                    "# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, heredoc)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in heredoc:
+        assert f"{path}:4:" in proc.stderr, (path, proc.stderr)
+        assert f"{path}:2:" not in proc.stderr, (path, proc.stderr)
+    assignment = {
+        "plain.sh": "a[1<<2]=x\n# for now\n",
+        "sequence.sh": "FOO=1 a[1<<2]=x b[1<<2]=y\n# for now\n",
+        "redir-first.sh": ">/tmp/x a[1<<2]=x\n# for now\n",
+        "then.sh": "if true; then a[1<<2]=x; fi\n# for now\n",
+        "case.sh": "case x in x) a[1<<2]=x;; esac\n# for now\n",
+        "cmdsub.sh": "echo $(a[1<<2]=x)\n# for now\n",
+        "time.sh": "time -p a[1<<2]=x\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, assignment)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in assignment:
+        assert f"{path}:2:" in proc.stderr, (path, proc.stderr)
+
+
+def test_js_division_after_value():
+    """Division after a regex or JSX value, or after a
+    keyword-named property, is division, not a regex or tag."""
+    files = {
+        "regex.js": "let n = /x/ / 2; // for now\n",
+        "property.js": "let n = a.return / b; // for now\n",
+        "optional.js": "let n = a?.case / b; // for now\n",
+        "template.js": "let s = `${/x/ / 2}`; // for now\n",
+        "jsx.jsx": "let n = <p/> / 2; // for now\n",
+        "element.jsx": "let n = <p>x</p> / 2; // for now\n",
+        "compare.jsx": "let n = a.return <p> 1; // for now\n",
+        "comment.js": "let n = /x/ /* c */ / 2; // for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:1:" in proc.stderr, (path, proc.stderr)
+
+
+def test_jsx_text_in_js_files():
+    """JSX text in a .js file opens no string at an apostrophe."""
+    files = {
+        "text.js": "let e = <p>don't stop</p>; // for now\n",
+        "attr.js": "let e = <p title='x'>don't</p>; // for now\n",
+        "cast.ts": "let x = <string>y; // for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path in files:
+        assert f"{path}:1:" in proc.stderr, (path, proc.stderr)
+
+
+def test_claimed_language_literals():
+    """Nested block comments, text blocks, Ruby and Perl block
+    comments and end markers, and continued strings lex as
+    their languages define them."""
+    files = {
+        "nested.kt": "/* outer /* inner */ for now */\n",
+        "nested.swift": "/* outer /* inner */ for now */\n",
+        "Text.java": 'String s = """\n// interim fix\n""";\n'
+                     "// for now\n",
+        "raw.kt": 'val s = """\n// interim fix\n"""\n// for now\n',
+        "raw.swift": 'let s = #"""\n// interim fix\n"""#\n'
+                     "// for now\n",
+        "raw.cpp": 'auto s = R"delim(\n// interim fix\n)delim";\n'
+                   "// for now\n",
+        "block.rb": "=begin\nfor now\n=end\n# temporary fix\n",
+        "pod.pl": "=pod\nfor now\n=cut\n# temporary fix\n",
+        "heredoc.rb": "puts <<~EOS\n# interim fix\nEOS\n# for now\n",
+        "heredoc.pl": "print <<EOF;\n# interim fix\nEOF\n# for now\n",
+        "continued.py": 's = "abc\\\n# interim fix"\n# for now\n',
+        "regex.awk": "/a # interim fix/ { print }\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, files)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    for path, line in (("nested.kt", 1), ("nested.swift", 1),
+                       ("Text.java", 4), ("raw.kt", 4),
+                       ("raw.swift", 4), ("raw.cpp", 4),
+                       ("block.rb", 2), ("pod.pl", 2),
+                       ("heredoc.rb", 4), ("heredoc.pl", 4),
+                       ("continued.py", 3), ("regex.awk", 2)):
+        assert f"{path}:{line}:" in proc.stderr, (path, proc.stderr)
+    ended = {
+        "end.rb": "puts 1\n__END__\n# for now\n",
+        "end.pl": "print 1;\n__END__\n# for now\n",
+        "data.pl": "print 1;\n__DATA__\n# for now\n",
+    }
+    proc = _run({"src/lib.rs": CLEAN_RS}, ended)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]
