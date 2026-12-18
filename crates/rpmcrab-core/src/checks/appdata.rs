@@ -83,6 +83,9 @@ pub struct AppDataCheck {
     file_regex: Regex,
     checked_files: usize,
     tool: Tool,
+    /// A checked package held a dispatchable appdata file, so
+    /// `appstream-util` was actually needed (`check-skipped` gate).
+    tool_needed: bool,
 }
 
 /// Parse a tag name starting at `i`; leaves `i` just past the name.
@@ -358,6 +361,7 @@ impl AppDataCheck {
             file_regex: file_regex().clone(),
             checked_files: 0,
             tool,
+            tool_needed: false,
         }
     }
 
@@ -464,7 +468,7 @@ impl Check for AppDataCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        if self.tool.is_present() {
+        if !self.tool_needed || self.tool.is_present() {
             Vec::new()
         } else {
             vec![
@@ -486,6 +490,7 @@ impl Check for AppDataCheck {
                 continue;
             }
             self.checked_files += 1;
+            self.tool_needed = true;
             let detail = match self.validate(&pkgfile.path) {
                 NativeOutcome::Ok => continue,
                 // The reference reports the bare filename.

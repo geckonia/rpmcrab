@@ -24,7 +24,28 @@ use std::sync::OnceLock;
 pub struct PostCheck {
     valid_shells: Vec<String>,
     empty_shells: Vec<String>,
+    /// Bitmask of syntax-check interpreters checked scriptlets
+    /// actually named (`/bin/sh`, `/bin/bash`, `/usr/bin/perl`, in
+    /// that order): the `check-skipped` gate. `Cell` because
+    /// `check_scriptlet` takes `&self`.
+    interpreters_needed: std::cell::Cell<u8>,
 }
+
+/// The syntax-check interpreters, in `interpreters_needed` bit order.
+const SYNTAX_INTERPRETERS: [(&str, &str); 3] = [
+    (
+        "/bin/sh",
+        "shell-syntax-error-in scriptlet syntax not checked",
+    ),
+    (
+        "/bin/bash",
+        "shell-syntax-error-in scriptlet syntax not checked",
+    ),
+    (
+        "/usr/bin/perl",
+        "perl-syntax-error-in scriptlet syntax not checked",
+    ),
+];
 
 /// Scanner state `PostCheck::heredoc_delimiters` threads across the
 /// lines of a scriptlet: shell quotes and arithmetic expansions span
@@ -111,6 +132,7 @@ impl PostCheck {
                 ],
             ),
             empty_shells: get_list("ValidEmptyShells", &["/sbin/ldconfig"]),
+            interpreters_needed: std::cell::Cell::new(0),
         }
     }
 
@@ -2373,6 +2395,15 @@ impl PostCheck {
         result.map(|o| o.status.success())
     }
 
+    /// Record that a checked scriptlet named this syntax-check
+    /// interpreter, so its absence is reported (`check-skipped`).
+    fn note_interpreter_needed(&self, prog: &str) {
+        if let Some(index) = SYNTAX_INTERPRETERS.iter().position(|(p, _)| *p == prog) {
+            self.interpreters_needed
+                .set(self.interpreters_needed.get() | (1 << index));
+        }
+    }
+
     /// Check one scriptlet. Returns `(finding, details)` pairs.
     /// Mirrors the reference's `check_aux`, which only runs when the
     /// scriptlet body is non-empty.
@@ -2576,6 +2607,7 @@ impl PostCheck {
         }
 
         if prog == "/bin/sh" || prog == "/bin/bash" {
+            self.note_interpreter_needed(prog);
             if let Some(ok) = Self::syntax_ok(prog, &["-n"], script)
                 && !ok
             {
@@ -2598,6 +2630,9 @@ impl PostCheck {
             }
         }
 
+        if prog == "/usr/bin/perl" {
+            self.note_interpreter_needed(prog);
+        }
         if prog == "/usr/bin/perl"
             && let Some(ok) = Self::syntax_ok(prog, &["-wc"], script)
             && !ok
@@ -2733,24 +2768,15 @@ impl Check for PostCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        [
-            (
-                "/bin/sh",
-                "shell-syntax-error-in scriptlet syntax not checked",
-            ),
-            (
-                "/bin/bash",
-                "shell-syntax-error-in scriptlet syntax not checked",
-            ),
-            (
-                "/usr/bin/perl",
-                "perl-syntax-error-in scriptlet syntax not checked",
-            ),
-        ]
-        .iter()
-        .filter(|(prog, _)| !std::path::Path::new(prog).exists())
-        .map(|(prog, what)| format!("{prog} not found: {what}"))
-        .collect()
+        SYNTAX_INTERPRETERS
+            .iter()
+            .enumerate()
+            .filter(|(index, (prog, _))| {
+                self.interpreters_needed.get() & (1 << index) != 0
+                    && !std::path::Path::new(prog).exists()
+            })
+            .map(|(_, (prog, what))| format!("{prog} not found: {what}"))
+            .collect()
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
@@ -3025,6 +3051,7 @@ mod tests {
                 "/usr/bin/perl".to_string(),
             ],
             empty_shells: vec!["/sbin/ldconfig".to_string()],
+            interpreters_needed: std::cell::Cell::new(0),
         }
     }
 
@@ -3895,6 +3922,7 @@ mod tests {
         let check = PostCheck {
             valid_shells: vec!["/sbin/ldconfig".to_string()],
             empty_shells: vec!["/sbin/ldconfig".to_string()],
+            interpreters_needed: std::cell::Cell::new(0),
         };
         let found = check.check_scriptlet("/sbin/ldconfig", "ldconfig", "%post", &[], &[]);
         assert!(found.iter().any(|(l, f, d)| *l == Level::Error

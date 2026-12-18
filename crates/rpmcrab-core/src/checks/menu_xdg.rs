@@ -156,6 +156,9 @@ pub struct MenuXDGCheck {
     file_regex: Regex,
     checked_files: usize,
     validator: Tool,
+    /// A checked package held a dispatchable desktop file, so the
+    /// validator was actually needed (`check-skipped` gate).
+    validator_needed: bool,
     sources: HashSet<String>,
     order: Vec<String>,
     builds: HashMap<String, DesktopBuild>,
@@ -178,6 +181,7 @@ impl MenuXDGCheck {
                 .expect("static regex"),
             checked_files: 0,
             validator,
+            validator_needed: false,
             sources: HashSet::new(),
             order: Vec::new(),
             builds: HashMap::new(),
@@ -1181,7 +1185,7 @@ impl Check for MenuXDGCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        if self.validator.is_present() {
+        if !self.validator_needed || self.validator.is_present() {
             Vec::new()
         } else {
             vec![
@@ -1217,6 +1221,7 @@ impl Check for MenuXDGCheck {
                 continue;
             }
             self.checked_files += 1;
+            self.validator_needed = true;
             // The reference decodes the validator output as UTF-8
             // (`text=True`) under its en_US.UTF-8 locale, where the validator
             // echoes the offending bytes raw; the decode raises and the outer

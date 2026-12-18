@@ -187,13 +187,18 @@ pub trait Check: Send {
         None
     }
 
-    /// Sub-checks that cannot run because an external input they need
-    /// (a tool, a dictionary) is absent, as human-readable reasons.
-    /// The run reports each as a `check-skipped` warning once, after
-    /// all batches (`Lint::report_skipped_checks`), so a clean result
-    /// means the checks ran: degrading instead of crashing is right,
-    /// degrading silently is not (#1753). The default is nothing
-    /// skipped; a check that probes external inputs overrides this.
+    /// Sub-checks that could not run on the packages this instance
+    /// checked because an external input they needed (a tool, a
+    /// dictionary) is absent, as human-readable reasons. A reason is
+    /// recorded only when checked input actually needed the absent
+    /// input — tool availability alone does not establish that — so
+    /// a spec-only run never reports payload tools it never reached.
+    /// Workers collect these per package; the run reports each once,
+    /// after all batches (`Lint::report_skipped_checks`), so a clean
+    /// result means the checks ran: degrading instead of crashing is
+    /// right, degrading silently is not (#1753). The default is
+    /// nothing skipped; a check that probes external inputs
+    /// overrides this and records need at its applicable paths.
     fn skipped(&self) -> Vec<String> {
         Vec::new()
     }

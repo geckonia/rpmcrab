@@ -526,6 +526,30 @@ fn is_switch_line(line: &str, self_vars: &[String]) -> bool {
 /// non-ghost files seen, so the caller can credit its
 /// `checked_files` count (the reference counts every non-ghost file,
 /// even ones the later gates skip).
+/// Whether `pkgfile` would be handed to a script tool by
+/// [`dispatch_script_files`]: a non-ghost regular file whose magic
+/// the predicate accepts and whose name is not a generator template.
+/// The script checks use this to record that a tool was needed even
+/// when the tool is absent and dispatch never runs.
+pub(crate) fn script_dispatch_eligible(
+    pkg: &Pkg,
+    pkgfile: &PkgFile,
+    is_script: impl Fn(&str) -> bool,
+) -> bool {
+    !pkg.ghost_files.contains(&pkgfile.name)
+        && is_reg(pkgfile.mode)
+        && is_script(&pkgfile.magic)
+        && !is_template_script(&pkgfile.name)
+}
+
+/// Whether the package holds at least one script the dispatch would
+/// hand to the tool.
+pub(crate) fn has_dispatchable_script(pkg: &Pkg, is_script: impl Fn(&str) -> bool) -> bool {
+    pkg.files
+        .iter()
+        .any(|pkgfile| script_dispatch_eligible(pkg, pkgfile, &is_script))
+}
+
 pub(crate) fn dispatch_script_files<T>(
     pkg: &Pkg,
     is_script: impl Fn(&str) -> bool,
@@ -546,13 +570,7 @@ where
             continue;
         }
         counted += 1;
-        if !is_reg(pkgfile.mode) {
-            continue;
-        }
-        if !is_script(&pkgfile.magic) {
-            continue;
-        }
-        if is_template_script(&pkgfile.name) {
+        if !script_dispatch_eligible(pkg, pkgfile, &is_script) {
             continue;
         }
         let key = pkgfile.md5.clone().unwrap_or_else(|| pkgfile.name.clone());

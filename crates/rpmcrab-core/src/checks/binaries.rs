@@ -4699,6 +4699,11 @@ pub struct BinariesCheck {
     checked_files: usize,
     strings: Tool,
     ar: Tool,
+    /// Checked input actually reached the `strings` / `ar` paths
+    /// (`check-skipped` gate); `Cell` because those paths take
+    /// `&self`.
+    strings_needed: std::cell::Cell<bool>,
+    ar_needed: std::cell::Cell<bool>,
     system_lib_paths: Vec<String>,
     system_libraries: SystemLibraries,
     pie_exec_patterns: Vec<String>,
@@ -6511,6 +6516,8 @@ impl BinariesCheck {
             checked_files: 0,
             strings,
             ar,
+            strings_needed: std::cell::Cell::new(false),
+            ar_needed: std::cell::Cell::new(false),
             system_lib_paths: get_strings("SystemLibPaths"),
             system_libraries: SystemLibraries::system(),
             pie_exec_patterns: get_strings("PieExecutables"),
@@ -7022,6 +7029,7 @@ impl BinariesCheck {
         if pkgfile.path.ends_with(".bca") {
             return false;
         }
+        self.ar_needed.set(true);
         if !self.ar.is_present() {
             // Without `ar` the standard-ness test cannot run; treat the
             // archive as non-standard so no ELF checks run on unverifiable
@@ -9005,6 +9013,7 @@ impl BinariesCheck {
         if forbidden_calls.is_empty() {
             return;
         }
+        self.strings_needed.set(true);
         if !self.strings.is_present() {
             log::debug!("BinariesCheck: strings not found, skipping forbidden-function check");
             return;
@@ -9239,10 +9248,10 @@ impl Check for BinariesCheck {
 
     fn skipped(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if !self.strings.is_present() {
+        if self.strings_needed.get() && !self.strings.is_present() {
             out.push("strings not found: forbidden-function check not checked".to_string());
         }
-        if !self.ar.is_present() {
+        if self.ar_needed.get() && !self.ar.is_present() {
             out.push(
                 "ar not found: archive standard-ness not checked, archives treated as non-standard"
                     .to_string(),

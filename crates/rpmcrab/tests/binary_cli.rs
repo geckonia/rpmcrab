@@ -3814,3 +3814,57 @@ fn spelling_suggestions_are_reproducible_across_spawns() {
     );
     assert!(default[0].contains("packag"), "{}", default[0]);
 }
+
+/// A spec-only run with no tools on PATH: `check-skipped` names only
+/// the input the checked spec actually needed (`rpm` for
+/// specfile-error). Payload tools the spec dispatch never reaches —
+/// `file` libmagic classification, `strings`/`ar`, `dash` — stay
+/// silent, so `--strict` does not fail a spec for absent payload
+/// tooling (#1758 review).
+#[test]
+#[cfg(unix)]
+fn spec_only_run_reports_only_needed_skipped_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("simple.spec");
+    std::fs::write(
+        &spec,
+        "Name: simple\nVersion: 1\nRelease: 1\nSummary: simple\nLicense: MIT\n\
+         %description\nsimple\n%prep\n%build\n%install\n%check\n%files\n\
+         %changelog\n* Fri Dec 18 2026 Tom <t@example.com> - 1-1\n- init\n",
+    )
+    .unwrap();
+    let empty = dir.path().join("empty-bin");
+    std::fs::create_dir(&empty).unwrap();
+    let path = empty.to_str().unwrap();
+
+    let out = rpmcrab_env(
+        &["--checks", "SpecCheck", spec.to_str().unwrap()],
+        &[("PATH", path)],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("check-skipped SpecCheck: rpm not found: specfile-error not checked"),
+        "the needed rpm absence is reported: {stdout}"
+    );
+    assert!(
+        !stdout.contains("file not found"),
+        "no payload classification was needed: {stdout}"
+    );
+
+    for checks in ["BinariesCheck", "BashismsCheck", "FilelistCheck"] {
+        let out = rpmcrab_env(
+            &["--strict", "--checks", checks, spec.to_str().unwrap()],
+            &[("PATH", path)],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("check-skipped"),
+            "{checks} on a spec needs no payload tool: {stdout}"
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{checks} on a spec must not fail for absent payload tools: {stdout}"
+        );
+    }
+}

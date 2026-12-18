@@ -97,6 +97,10 @@ pub struct TagsCheck {
     /// parity); a missing dictionary disables it by accident. Only
     /// the latter is a skipped check (#1753).
     spellcheck_disabled: bool,
+    /// Checked input held spellcheckable-language summary or
+    /// description text, so the dictionary was actually needed
+    /// (`check-skipped` gate).
+    spellcheck_needed: bool,
     /// `SOURCERPM` spellings of the source packages the run holds.
     obs_sources: HashSet<String>,
     /// Build keys in first-seen order, so the deferred
@@ -316,6 +320,7 @@ impl TagsCheck {
                 crate::spellcheck::Spellchecker::new()
             },
             spellcheck_disabled: config.mini_mode,
+            spellcheck_needed: false,
             obs_sources: HashSet::new(),
             obs_order: Vec::new(),
             obs_builds: HashMap::new(),
@@ -1413,6 +1418,9 @@ impl TagsCheck {
         self.unexpanded_macro(out, pkg, &format!("Summary({lang})"), summary);
         // Spellcheck via `spellbook`; skipped in mini-mode (checker is
         // None) and for languages the checker has no dictionary for.
+        if crate::spellcheck::spellcheckable_language(lang) {
+            self.spellcheck_needed = true;
+        }
         if let Some(checker) = &self.spellchecker
             && crate::spellcheck::spellcheckable_language(lang)
         {
@@ -1574,6 +1582,9 @@ impl TagsCheck {
         self.unexpanded_macro(out, pkg, &format!("%description -l {lang}"), description);
         // Spellcheck via `spellbook`; skipped in mini-mode (checker is
         // None) and for languages the checker has no dictionary for.
+        if crate::spellcheck::spellcheckable_language(lang) {
+            self.spellcheck_needed = true;
+        }
         if let Some(checker) = &self.spellchecker
             && crate::spellcheck::spellcheckable_language(lang)
         {
@@ -2316,7 +2327,7 @@ impl Check for TagsCheck {
     }
 
     fn skipped(&self) -> Vec<String> {
-        if self.spellchecker.is_none() && !self.spellcheck_disabled {
+        if self.spellcheck_needed && self.spellchecker.is_none() && !self.spellcheck_disabled {
             vec!["en_US hunspell dictionary not found: spelling-error not checked".to_string()]
         } else {
             Vec::new()
