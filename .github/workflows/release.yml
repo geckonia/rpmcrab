@@ -3,10 +3,16 @@
 #
 # Triggered by a `v`-prefixed tag (v0.9.0). The version is the tag minus the
 # `v` and must equal [workspace.package] version in Cargo.toml, or the run
-# fails before building anything. A manual workflow_dispatch run only builds
-# (dry-run): artifacts land on the run, no release is created. After a
-# release is published, the post-release-bump job opens the X.Y.(Z+1)
-# development bump PR.
+# fails before building anything. A manual workflow_dispatch run builds by
+# default (dry-run): artifacts land on the run and no release is created.
+# Setting publish_crates on a manual run from main publishes that exact
+# tree version to crates.io without creating a GitHub release, then opens
+# the same X.Y.(Z+1) development bump PR as a tagged release. Publishing
+# burns the version: once crates.io has it, main must move to the next
+# development version, and that version must never be tagged from a
+# different tree. An already-published version is accepted only when it
+# is not yanked and its crates.io checksum matches the package built
+# from this exact tree.
 #
 # Signing: when the `GPG_PRIVATE_KEY` secret holds the dedicated signing
 # SUBKEY (ASCII-armored; never the primary key), every tarball and the
@@ -15,9 +21,16 @@
 # every artifact to unsigned. Shipping unsigned takes the explicit
 # opt-in repository variable `ALLOW_UNSIGNED_RELEASE=true`.
 #
-# Deliberately not here: crates.io publish (registry versions burn the
-# version number; re-add once the release cadence is settled) and OBS
-# submission (separate packaging track, M4).
+# crates.io publishing uses Trusted Publishing (OIDC), never a stored
+# registry token. Configuration is a precondition, not a follow-up:
+# before this workflow is merged or first used, the crate owner must
+# configure both rpmcrab-core and rpmcrab on crates.io for repository
+# geckonia/rpmcrab, workflow release.yml, environment release, and a
+# repository admin must create the release environment with a
+# deployment policy allowing main and v* tags. Until then the publish
+# job fails closed and a tagged GitHub release is deliberately blocked
+# rather than letting the registries diverge. OBS submission remains a
+# separate packaging track (M4).
 name: release
 on:
   push:
@@ -26,8 +39,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (e.g. 0.9.0). Dry-run only: no release is created.'
+        description: 'Version to build (e.g. 0.9.0). Must equal the manifest version.'
         required: true
+      publish_crates:
+        description: 'Publish this exact main tree version to crates.io (no GitHub release).'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,10 +65,18 @@ jobs:
       - name: Derive and check the version
         id: version
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH_CRATES: ${{ inputs.publish_crates }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && \
+             [ "$PUBLISH_CRATES" = "true" ] && \
+             [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "publish_crates is only allowed from main, not $GITHUB_REF" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             version="$INPUT_VERSION"
           else
             # Strip the leading `v`: v0.9.0 -> 0.9.0.
@@ -130,6 +156,10 @@ jobs:
   # job depends on this one, so a failed gate blocks publication.
   # Method and thresholds: benchmarks/release-corpus/README.md.
   benchmark:
+    # A manual crates.io publish publishes an already-decided tree
+    # version; benchmark noise must not block that recovery path.
+    # Tagged runs still benchmark before publishing or releasing.
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish_crates) }}
     needs: [check-version, build]
     # Pinned runner image: the A/B comparison happens on one runner by
     # design, and a fixed OS image keeps the environment comparable
@@ -216,10 +246,119 @@ jobs:
           path: ${{ github.workspace }}/bench-results/
           if-no-files-found: error
 
-  release:
-    # Tag pushes only: a dispatch run is a dry-run and stops after build.
-    if: github.event_name == 'push'
+  # Publish the library first, then the binary crate that depends on the
+  # exact same version. Trusted Publishing exchanges the workflow OIDC
+  # identity for a short-lived crates.io token; no registry secret is
+  # stored in GitHub. A rerun can complete a partial publish: an
+  # already-live version is accepted only when it is not yanked and its
+  # registry checksum matches this exact tree's package. Missing crates
+  # are dry-run packaged together before any upload burns a version.
+  publish-crates:
+    if: >-
+      ${{ !cancelled() &&
+      needs.check-version.result == 'success' &&
+      needs.build.result == 'success' &&
+      (needs.benchmark.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_crates &&
+      github.ref == 'refs/heads/main' &&
+      needs.benchmark.result == 'skipped')) &&
+      (github.event_name == 'push' ||
+      (inputs.publish_crates && github.ref == 'refs/heads/main')) }}
     needs: [check-version, build, benchmark]
+    concurrency:
+      group: crates-io-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: 1.99.0
+      - name: Install RPM development headers
+        run: sudo apt-get update && sudo apt-get install -y librpm-dev
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish rpmcrab-core and rpmcrab
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          status_for() {
+            crate="$1"
+            curl --silent --show-error \
+              --output "/tmp/${crate}-version.json" \
+              --write-out '%{http_code}' \
+              --header 'User-Agent: geckonia-rpmcrab-release (https://github.com/geckonia/rpmcrab)' \
+              "https://crates.io/api/v1/crates/${crate}/${VERSION}"
+          }
+          verify_existing() {
+            crate="$1"
+            metadata=$(python3 -c \
+              'import json,sys; v=json.load(open(sys.argv[1]))["version"]; print(str(v["yanked"]).lower(), v["checksum"])' \
+              "/tmp/${crate}-version.json")
+            # shellcheck disable=SC2086 # two fixed fields: yanked, checksum
+            set -- $metadata
+            yanked="$1"
+            registry_checksum="$2"
+            if [ "$yanked" = "true" ]; then
+              echo "${crate} ${VERSION} is yanked on crates.io; refusing to treat it as published" >&2
+              exit 1
+            fi
+            cargo package --locked --no-verify --package "$crate"
+            local_checksum=$(sha256sum \
+              "target/package/${crate}-${VERSION}.crate" | awk '{print $1}')
+            if [ "$local_checksum" != "$registry_checksum" ]; then
+              echo "${crate} ${VERSION} already exists on crates.io with checksum ${registry_checksum}, but this tree packages to ${local_checksum}; refusing to diverge" >&2
+              exit 1
+            fi
+            echo "${crate} ${VERSION} is already on crates.io with this tree's checksum"
+          }
+          core_status=$(status_for rpmcrab-core)
+          bin_status=$(status_for rpmcrab)
+          for entry in "rpmcrab-core:${core_status}" "rpmcrab:${bin_status}"; do
+            crate="${entry%%:*}"
+            status="${entry##*:}"
+            case "$status" in
+              200) verify_existing "$crate" ;;
+              404) ;;
+              *)
+                echo "crates.io version check for ${crate} ${VERSION} returned HTTP ${status}" >&2
+                cat "/tmp/${crate}-version.json" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$core_status" = "404" ] && [ "$bin_status" = "404" ]; then
+            cargo publish --dry-run --locked \
+              --package rpmcrab-core --package rpmcrab
+          elif [ "$core_status" = "404" ]; then
+            cargo publish --dry-run --locked --package rpmcrab-core
+          elif [ "$bin_status" = "404" ]; then
+            cargo publish --dry-run --locked --package rpmcrab
+          fi
+          if [ "$core_status" = "404" ]; then
+            cargo publish --locked --package rpmcrab-core
+          fi
+          if [ "$bin_status" = "404" ]; then
+            cargo publish --locked --package rpmcrab
+          fi
+
+  release:
+    # Tag pushes only, and only after crates.io has the same version: a
+    # dispatch run never creates a GitHub release.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+      needs.publish-crates.result == 'success' }}
+    needs: [check-version, build, benchmark, publish-crates]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -348,15 +487,22 @@ jobs:
 
   # Opens the post-release development bump (X.Y.Z -> X.Y.(Z+1)) as a PR
   # with auto-merge on, so main stops carrying the shipped version as
-  # soon as the release is out. The PR still needs its human approval,
+  # soon as a tagged release or manual crates.io publish is out. The PR
+  # still needs its human approval,
   # and CI on a bot-opened PR waits for a maintainer's "Approve and run
   # workflows". Lives here rather than in a workflow triggered by the
   # release event, because events the GITHUB_TOKEN creates start no other
   # workflow. A failure leaves the published release as it is: re-running
   # the job updates the same branch and PR.
   post-release-bump:
-    if: github.event_name == 'push'
-    needs: [check-version, release]
+    if: >-
+      ${{ !cancelled() &&
+      ((github.event_name == 'push' &&
+      needs.release.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_crates &&
+      github.ref == 'refs/heads/main' &&
+      needs.publish-crates.result == 'success')) }}
+    needs: [check-version, publish-crates, release]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -411,6 +557,7 @@ jobs:
         if: steps.current.outputs.bump
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           NEXT: ${{ steps.next.outputs.next }}
           RELEASED: ${{ needs.check-version.outputs.version }}
         run: |
@@ -448,7 +595,11 @@ jobs:
               ;;
             *) echo "::error::git ls-remote failed ($rc)" >&2; exit 1 ;;
           esac
-          body="v$RELEASED is out; main moves to $NEXT for post-release development. Opened by the release workflow."
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            body="$RELEASED is published on crates.io; main moves to $NEXT for post-release development. Opened by the release workflow."
+          else
+            body="v$RELEASED is out; main moves to $NEXT for post-release development. Opened by the release workflow."
+          fi
           # --head matches fork PRs by branch name too: only this repo's
           # own branch may receive auto-merge.
           pr=$(gh pr list --head "$branch" --json number,isCrossRepository \
