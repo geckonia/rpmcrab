@@ -302,15 +302,25 @@ jobs:
           }
           verify_existing() {
             crate="$1"
-            metadata=$(python3 -c \
-              'import json,sys; v=json.load(open(sys.argv[1]))["version"]; print(str(v["yanked"]).lower(), v["checksum"])' \
-              "/tmp/${crate}-version.json")
-            # shellcheck disable=SC2086 # two fixed fields: yanked, checksum
-            set -- $metadata
-            yanked="$1"
-            registry_checksum="$2"
-            if [ "$yanked" = "true" ]; then
-              echo "${crate} ${VERSION} is yanked on crates.io; refusing to treat it as published" >&2
+            # Only an explicit JSON false means not yanked. Anything else
+            # (true, null, 0, "false", a missing key) is a yanked or
+            # malformed registry response and fails closed before any
+            # checksum is emitted. The checksum is printed alone and
+            # compared whole below, never word-split.
+            if ! registry_checksum=$(python3 - "/tmp/${crate}-version.json" <<'EOF'
+          import json
+          import sys
+
+          v = json.load(open(sys.argv[1]))["version"]
+          if v["yanked"] is not False:
+              sys.exit("yanked flag is not boolean false")
+          checksum = v["checksum"]
+          if not isinstance(checksum, str):
+              sys.exit("checksum is not a string")
+          print(checksum)
+          EOF
+            ); then
+              echo "${crate} ${VERSION} is yanked on crates.io or its yank status is malformed; refusing to treat it as published" >&2
               exit 1
             fi
             cargo package --locked --no-verify --package "$crate"
