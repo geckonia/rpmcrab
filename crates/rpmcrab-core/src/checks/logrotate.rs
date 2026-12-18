@@ -703,8 +703,8 @@ mod tests {
 
     /// A two-level glob pattern derives a "directory" ending in a glob
     /// component; when the literal ancestor is packaged the stanza is
-    /// satisfied and nothing fires (the pre-fix code charged the glob
-    /// string, which no package can ever ship).
+    /// satisfied and nothing fires: the glob string itself is not
+    /// a path any package ships.
     #[test]
     fn glob_pattern_with_packaged_ancestor_is_satisfied() {
         let rendered = run_logrotate_with_extras(

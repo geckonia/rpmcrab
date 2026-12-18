@@ -14218,8 +14218,8 @@ description = "explicit priority string bypasses the system crypto policy"
     #[test]
     fn forbidden_function_fires_for_dynsym_import() {
         // libcryptobad.so is stripped: SSL_CTX_set_cipher_list exists only as
-        // an undefined import in .dynsym. The pre-fix scan of .symtab alone
-        // could never see it, so this test fails with the bug live.
+        // an undefined import in .dynsym, so the scan must read .dynsym
+        // imports, not .symtab alone.
         // NOTE: this depends on the fixture carrying the import as FUNC via
         // the __asm__(".type ..., @function") hack in build.sh. If the hack
         // ever stops working the symbol reverts to NOTYPE and this test goes

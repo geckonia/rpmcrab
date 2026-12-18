@@ -2350,7 +2350,7 @@ mod tests {
         std::fs::write(&rpm_path, &rpm).unwrap();
 
         let out = tempfile::tempdir().unwrap();
-        // Pre-fix this fails: the fixup follows the self-loop, ELOOPs, and
+        // The fixup must not follow the self-loop: following it ELOOPs and
         // aborts the whole extraction with an Io error.
         extract(&rpm_path, out.path(), true).unwrap();
 

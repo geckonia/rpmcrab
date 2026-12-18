@@ -1,8 +1,7 @@
 # Monthly refresh of the vendored distro configs from upstream rpmlint.
 #
-# Upstream owns these configs until rpmlint is fully superseded, so this job
-# re-resolves the pins to the latest upstream commits and opens a PR when the
-# regenerated files differ. The PR body carries the provenance (old/new SHAs,
+# Upstream owns these configs. This job re-resolves the pins to the
+# latest upstream commits and opens a PR when the regenerated files differ. The PR body carries the provenance (old/new SHAs,
 # prune log) for review. No-op months produce no PR.
 #
 # The checked-in files stay the build's source of truth; the generator never

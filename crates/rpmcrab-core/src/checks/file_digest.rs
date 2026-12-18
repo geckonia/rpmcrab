@@ -2469,7 +2469,7 @@ last</e></root>"#,
             ),
             // `xml:space="preserve"` keeps interior whitespace verbatim
             // (reference `ET.canonicalize(strip_text=True)` behaviour); the
-            // pre-fix corpus case above has no interior whitespace and stays
+            // corpus case above has no interior whitespace and stays
             // blind to this. Digests pinned from the reference.
             (
                 "xml-space-preserve-ws.xml",
