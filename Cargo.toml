@@ -3,7 +3,13 @@
 # no [workspace.dependencies] table: path deps carry explicit `version =` so
 # that cargo-deny's `wildcards = "deny"` accepts them.
 [workspace]
-resolver = "2"
+# Resolver 3 (the edition-2024 default, restated because this is a
+# virtual workspace): `cargo update` — including the weekly
+# lockfile-refresh — prefers dependency versions compatible with
+# the declared `rust-version` instead of silently raising the
+# effective MSRV. Requires Cargo 1.84+, already implied by the
+# 1.89 floor below.
+resolver = "3"
 members = [
   "crates/rpmcrab",
   "crates/rpmcrab-core",
