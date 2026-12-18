@@ -49,7 +49,8 @@ use pep440_rs::Version as Pep440Version;
 
 use super::{
     compare_versions, compare_versions_with_local, decode_marker_string, pep440_parse,
-    pep440_parse_strict, pep440_parse_with_local, pep440_same_public, rank_normalize_versions,
+    pep440_parse_strict, pep440_parse_with_local, pep440_same_public, python_strip,
+    rank_normalize_versions,
 };
 
 /// Strict PEP 440 validity for a metadata operand, with
@@ -76,13 +77,24 @@ fn lenient_version_with_local(text: &str) -> Option<Pep440Version> {
 /// `.*`: a plain release, strictly parsed, with no local
 /// segment and no whitespace anywhere.
 fn prefix_is_valid(prefix: &str) -> bool {
-    if prefix.contains('+') || prefix.chars().any(char::is_whitespace) {
+    if prefix.contains('+')
+        || prefix
+            .chars()
+            .any(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    {
         return false;
     }
     match strict_version(prefix) {
         Some(v) => v.pre().is_none() && v.post().is_none() && v.dev().is_none(),
         None => false,
     }
+}
+
+/// Whether the marker parses at all (validity only, no
+/// evaluation): packaging rejects a requirement whose marker
+/// does not parse.
+pub(super) fn is_valid(marker: &str) -> bool {
+    Parser::new(marker).parse().is_some()
 }
 
 /// Evaluate a marker in the pinned environment, with `extra`
@@ -602,11 +614,11 @@ fn python_version_forward(op: Op, env: &str, want: &str) -> Option<bool> {
         if !arbitrary_equality_operand_is_valid(want) {
             return None;
         }
-        return Some(env == want.trim());
+        return Some(env == python_strip(want));
     }
     // Trim specifier whitespace before recognising wildcards;
     // the original operand is kept for the string fallback.
-    if let Some(prefix) = want.trim().strip_suffix(".*") {
+    if let Some(prefix) = python_strip(want).strip_suffix(".*") {
         if !matches!(op, Op::Eq | Op::Ne) {
             // An ordering operator with a `.*` operand is not a
             // valid specifier: the string table applies.
@@ -737,6 +749,10 @@ fn python_version_reversed(op: Op, want: &str, env: &str) -> Option<bool> {
         return reversed_compatible_release_holds(env, want);
     }
     if op == Op::Arbitrary {
+        // Reversed arbitrary equality compares the candidate
+        // raw: packaging 26.3 does not strip it (the corpus
+        // pins `' 3.12' === python_version` false), unlike the
+        // forward specifier operand.
         return Some(want == env);
     }
     // PEP 440 exclusion, mirrored: the bound is the environment
@@ -803,10 +819,9 @@ fn compatible_release_operand_is_valid(operand: &str) -> bool {
 /// operand: everything except whitespace, `;` and `)`, after
 /// trimming surrounding whitespace.
 fn arbitrary_equality_operand_is_valid(operand: &str) -> bool {
-    !operand
-        .trim()
+    !python_strip(operand)
         .chars()
-        .any(|c| c.is_whitespace() || c == ';' || c == ')')
+        .any(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c) || c == ';' || c == ')')
 }
 
 /// Whether `version` satisfies `~= operand`: `>= operand` and

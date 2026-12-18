@@ -276,7 +276,7 @@ impl PythonCheck {
     fn parse_requirements(
         content: &str,
         is_metadata: bool,
-        python_version: &str,
+        _python_version: &str,
     ) -> Vec<Requirement> {
         if is_metadata {
             // The Requires-Dist fields of the header block, read
@@ -285,49 +285,89 @@ impl PythonCheck {
             // line, and folded continuation lines are not headers.
             return Self::metadata_headers(content, "Requires-Dist")
                 .iter()
-                .map(|req| Self::split_marker(req))
+                .filter_map(|req| Self::split_marker_opt(req))
                 .collect();
         }
         let mut out = Vec::new();
         let mut section: Option<String> = None;
-        for line in content.lines() {
-            // Detection (section, comment, empty) uses the
-            // Unicode-trimmed view `importlib.metadata` strips
-            // to; the requirement text itself keeps space/tab
-            // trimming only, so Unicode whitespace at a marker's
-            // edges stays and the parser rejects it, matching
-            // packaging.
-            let detected = line.trim();
-            let line = line.trim_matches([' ', '\t']);
+        for line in Self::python_splitlines(content) {
+            // `importlib.metadata` strips the whole requires.txt
+            // line (Sectioned.read maps str.strip over
+            // str.splitlines) before parsing, so Python
+            // whitespace at the line edges never reaches the
+            // requirement or its marker. Inside the marker the
+            // stricter space/tab rule still applies, as it does
+            // for Requires-Dist.
+            let detected = Self::python_strip(line);
+            let line = detected;
             // requires.txt: sections like `[section]`, `[section:marker]`,
             // or `[:marker]`. The reference (`importlib.metadata`) synthesizes
             // `extra == "<section>"` markers for named sections.
             if detected.starts_with('[') && detected.ends_with(']') {
-                let inner = &detected[1..detected.len() - 1];
+                // importlib Sectioned.read strips every bracket
+                // character from both ends (`value.strip('[]')`).
+                let inner = detected.trim_matches(['[', ']']);
                 section = Some(inner.to_string());
                 continue;
             }
             if detected.is_empty() || detected.starts_with('#') {
                 continue;
             }
-            // Skip section-gated requirements with unmet markers.
-            if let Some(sec) = &section
-                && sec.starts_with(':')
-                && !Self::marker_holds(&sec[1..], python_version)
+            // importlib `quoted_marker` partitions the section on
+            // the first `:`: an empty extra with markers gates on
+            // the markers alone (`[:marker]`); an empty extra and
+            // empty markers (`[]`, `[:]`) is no condition at all.
+            let (sec_extra, sec_markers) = match &section {
+                Some(sec) => match sec.split_once(':') {
+                    Some((n, m)) => (n, m),
+                    None => (sec.as_str(), ""),
+                },
+                None => ("", ""),
+            };
+            // Whitespace-only section markers synthesize an
+            // empty marker expression (`( ) and extra == ...`),
+            // which packaging rejects: the requirement drops.
+            if section.is_some()
+                && !sec_markers.is_empty()
+                && Self::python_strip(sec_markers).is_empty()
             {
                 continue;
             }
-            let mut req = Self::split_marker(line);
+            // A named-section marker that does not parse makes
+            // the synthesized requirement packaging-invalid.
+            if section.is_some() && !sec_markers.is_empty() && !marker::is_valid(sec_markers) {
+                continue;
+            }
+            // The synthesized `extra == "<section>"` marker must
+            // parse too: a quote or trailing backslash in the
+            // section name makes it packaging-invalid.
+            if section.is_some()
+                && !sec_extra.is_empty()
+                && !marker::is_valid(&format!("extra == \"{sec_extra}\""))
+            {
+                continue;
+            }
+            let Some(mut req) = Self::split_marker_opt(line) else {
+                continue;
+            };
+            // `[:marker]` appends the marker as a second `;`
+            // part in importlib: with a marker of its own the
+            // requirement is packaging-invalid and drops;
+            // without one it carries the section marker, holds
+            // or not (the leftover check still sees it).
+            if section.is_some() && sec_extra.is_empty() && !sec_markers.is_empty() {
+                if req.marker.is_some() {
+                    continue;
+                }
+                req.marker = Some(sec_markers.to_string());
+            }
             // Synthesize `extra == "<section>"` for named sections, matching
             // `importlib.metadata`: `[extra]` → `extra == "extra"`,
-            // `[extra:marker]` → `(marker) and extra == "extra"`.
-            if let Some(sec) = &section
-                && !sec.starts_with(':')
-            {
-                let (name, marker) = match sec.split_once(':') {
-                    Some((n, m)) => (n, Some(m)),
-                    None => (sec.as_str(), None),
-                };
+            // `[extra:marker]` → `(marker) and extra == "extra"`;
+            // empty markers (`[extra:]`) add no marker condition.
+            if section.is_some() && !sec_extra.is_empty() {
+                let name = sec_extra;
+                let marker = (!sec_markers.is_empty()).then_some(sec_markers);
                 let extra_marker = format!("extra == \"{name}\"");
                 // The reference (`_convert_egg_info_reqs_to_simple_reqs`)
                 // appends the section condition as a second `;`-part to the
@@ -349,30 +389,532 @@ impl PythonCheck {
                     (None, None) => Some(extra_marker),
                 };
             }
+            // A section marker carrying whitespace packaging
+            // rejects makes the whole requirement invalid, as a
+            // whitespace-invalid marker on the line itself does.
+            if let Some(m) = &req.marker
+                && !Self::marker_whitespace_valid(m)
+            {
+                continue;
+            }
             out.push(req);
         }
         out
     }
 
+    /// Python `str.strip`: Unicode whitespace plus U+001C..U+001F,
+    /// which Rust `trim` (Unicode White_Space) does not remove.
+    fn python_strip(s: &str) -> &str {
+        python_strip(s)
+    }
+
+    /// Python `str.splitlines`: also splits on U+000B, U+000C,
+    /// U+001C..U+001E, U+0085, U+2028, U+2029 and a lone CR,
+    /// where Rust `lines` splits only on LF and CRLF.
+    fn python_splitlines(content: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut chars = content.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            let boundary = match c {
+                '\n'
+                | '\u{b}'
+                | '\u{c}'
+                | '\u{1c}'..='\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}' => Some(i + c.len_utf8()),
+                '\r' => Some(match chars.peek() {
+                    Some(&(j, '\n')) => {
+                        chars.next();
+                        j + 1
+                    }
+                    _ => i + 1,
+                }),
+                _ => None,
+            };
+            if let Some(end) = boundary {
+                out.push(&content[start..i]);
+                start = end;
+            }
+        }
+        if start < content.len() {
+            out.push(&content[start..]);
+        }
+        out
+    }
+
+    fn is_python_whitespace(c: char) -> bool {
+        c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+    }
+
+    /// The `@` of a `name[extras] @ url` head, when the prefix
+    /// has that shape (no specifier operator, brackets closed).
+    fn url_at(head: &str) -> Option<usize> {
+        head.find('@').filter(|&at| {
+            let prefix = head[..at].trim_matches([' ', '\t']);
+            !prefix.is_empty()
+                && !prefix.contains(['<', '>', '=', '!', '~', '(', '@'])
+                && (!prefix.contains('[') || prefix.ends_with(']'))
+        })
+    }
+
+    /// Whether every non-space/tab Python whitespace character in
+    /// a requirement head sits where packaging allows it: after a
+    /// complete specifier operator (outside extras brackets,
+    /// before a version), or inside a URL token.
+    fn head_whitespace_valid(head: &str) -> bool {
+        let url_at = Self::url_at(head);
+        for (i, c) in head.char_indices() {
+            if !Self::is_python_whitespace(c) || matches!(c, ' ' | '\t') {
+                continue;
+            }
+            if url_at.is_some_and(|at| i > at) {
+                continue;
+            }
+            // A whitespace run after the operator is one gap:
+            // `>= \u{a0}1` is as valid as `>=\u{a0}1`. The
+            // operator must be complete and outside brackets, and
+            // a version must follow (`>\u{a0}=1` splits it).
+            let before = head[..i].trim_end_matches(Self::is_python_whitespace);
+            // A folding newline after a specifier comma or the
+            // legacy parenthesis is the pinned folded-specifier
+            // leniency (`foo (>=1.0,` + fold + `<2.0)`); other
+            // non-space/tab whitespace there stays invalid.
+            if c == '\n'
+                && before.ends_with(',')
+                && head[..i].matches('(').count() > head[..i].matches(')').count()
+            {
+                continue;
+            }
+            let after = head[i..].trim_start_matches(Self::is_python_whitespace);
+            let in_brackets = before.matches('[').count() > before.matches(']').count();
+            if !in_brackets
+                && (before.ends_with("===")
+                    || (!after.is_empty()
+                        && after.chars().next().is_some_and(|v| v.is_alphanumeric())
+                        && ["==", ">=", "<=", "!=", "~=", ">", "<"]
+                            .iter()
+                            .any(|op| before.ends_with(op))))
+            {
+                continue;
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Whether a marker carries no non-space/tab Python
+    /// whitespace outside quoted strings, which packaging
+    /// rejects in a marker.
+    fn marker_whitespace_valid(marker: &str) -> bool {
+        let mut quote: Option<char> = None;
+        for c in marker.chars() {
+            match quote {
+                Some(q) => {
+                    // A backslash does not escape the delimiter
+                    // for tokenisation (see marker::parse_quoted).
+                    if c == q {
+                        quote = None;
+                    }
+                }
+                None => {
+                    if matches!(c, '\'' | '"') {
+                        quote = Some(c);
+                    } else if Self::is_python_whitespace(c) && !matches!(c, ' ' | '\t') {
+                        return false;
+                    }
+                }
+            }
+        }
+        // An unterminated quoted string is invalid for packaging.
+        quote.is_none()
+    }
+
+    /// Packaging name/extras shape: identifier
+    /// `\b[A-Z0-9][A-Z0-9._-]*\b` — a trailing `_` is a word
+    /// character and stays part of the name, a trailing `.` or
+    /// `-` does not.
+    fn packaging_name_valid(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        !bytes.is_empty()
+            && bytes[0].is_ascii_alphanumeric()
+            && (bytes[bytes.len() - 1].is_ascii_alphanumeric() || bytes[bytes.len() - 1] == b'_')
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+
+    /// Release segment count of a syntactically valid version
+    /// (epoch and pre/post/dev/local stripped).
+    fn release_segment_count(version: &str) -> usize {
+        let core = version.split('+').next().unwrap_or("");
+        let core = core.trim_start_matches(['v', 'V']);
+        let core = core.split_once('!').map_or(core, |(_, rest)| rest);
+        let release: String = core
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
+            .collect();
+        release
+            .trim_end_matches(['.', '_'])
+            .split(['.', '_'])
+            .filter(|seg| !seg.is_empty())
+            .count()
+    }
+
+    /// Strict PEP 440 version syntax, for versions whose
+    /// segments overflow the numeric parser. `plain` requires a
+    /// bare release (wildcard prefix).
+    fn version_syntax_valid(version: &str, plain: bool) -> bool {
+        let core = version.split('+').next().unwrap_or("");
+        let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
+        let core = match core.split_once('!') {
+            Some((epoch, rest)) => {
+                if epoch.is_empty() || !epoch.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                rest
+            }
+            None => core,
+        };
+        let bytes = core.as_bytes();
+        let mut idx = 0;
+        let mut segments = 0;
+        loop {
+            let start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                idx += 1;
+            }
+            if idx == start {
+                return false;
+            }
+            segments += 1;
+            if idx < bytes.len()
+                && matches!(bytes[idx], b'.' | b'_')
+                && bytes.get(idx + 1).is_some_and(|b| b.is_ascii_digit())
+            {
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        if segments == 0 {
+            return false;
+        }
+        if plain {
+            return idx == bytes.len();
+        }
+        let tail = core[idx..].to_ascii_lowercase();
+        if tail.is_empty() {
+            return true;
+        }
+        let groups: [&[&str]; 3] = [
+            &["alpha", "beta", "preview", "pre", "rc", "a", "b", "c"],
+            &["post", "rev", "r"],
+            &["dev"],
+        ];
+        let mut rest = tail.as_str();
+        let mut group = 0;
+        while !rest.is_empty() {
+            if group > 2 {
+                return false;
+            }
+            let after_sep = rest.strip_prefix(['.', '_', '-']).unwrap_or(rest);
+            if after_sep.starts_with(['.', '_', '-']) {
+                return false;
+            }
+            if group <= 1
+                && rest.starts_with('-')
+                && after_sep.bytes().next().is_some_and(|b| b.is_ascii_digit())
+            {
+                let digits = after_sep.bytes().take_while(|b| b.is_ascii_digit()).count();
+                rest = &after_sep[digits..];
+                group = 2;
+                continue;
+            }
+            let Some(label) = groups[group].iter().find(|l| after_sep.starts_with(**l)) else {
+                if group < 2
+                    && groups[group + 1..]
+                        .iter()
+                        .flat_map(|g| g.iter())
+                        .any(|l| after_sep.starts_with(l))
+                {
+                    group += 1;
+                    continue;
+                }
+                return false;
+            };
+            rest = &after_sep[label.len()..];
+            let had_sep = rest.starts_with(['.', '_', '-']);
+            if had_sep {
+                rest = &rest[1..];
+                if rest.starts_with(['.', '_', '-']) {
+                    let after = &rest[1..];
+                    let implicit = group == 0
+                        && rest.starts_with('-')
+                        && after.bytes().next().is_some_and(|b| b.is_ascii_digit());
+                    let labelled = group < 2
+                        && groups[group + 1..]
+                            .iter()
+                            .flat_map(|g| g.iter())
+                            .any(|l| after.starts_with(l));
+                    if !implicit && !labelled {
+                        return false;
+                    }
+                    if implicit {
+                        let d = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+                        rest = &after[d..];
+                        group = 2;
+                    } else {
+                        rest = after;
+                        group += 1;
+                    }
+                    continue;
+                }
+            }
+            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if had_sep && digits == 0 && !rest.is_empty() {
+                let implicit_next = group == 0
+                    && rest.starts_with('-')
+                    && rest[1..].bytes().next().is_some_and(|b| b.is_ascii_digit());
+                let next_ok = implicit_next
+                    || (group < 2
+                        && groups[group + 1..]
+                            .iter()
+                            .flat_map(|g| g.iter())
+                            .any(|l| rest.starts_with(l)));
+                if implicit_next {
+                    let d = rest[1..].bytes().take_while(|b| b.is_ascii_digit()).count();
+                    rest = &rest[1 + d..];
+                    group = 2;
+                    continue;
+                }
+                if !next_ok {
+                    return false;
+                }
+                group += 1;
+                continue;
+            }
+            rest = &rest[digits..];
+            group += 1;
+        }
+        true
+    }
+
+    /// One specifier clause (`>=1.0`, `==1.*`, `===foo`).
+    fn specifier_clause_valid(clause: &str) -> bool {
+        let clause = clause.trim_matches(Self::is_python_whitespace);
+        let Some(op) = ["===", "==", "!=", "<=", ">=", "~=", "<", ">"]
+            .iter()
+            .find(|op| clause.starts_with(**op))
+        else {
+            return false;
+        };
+        let version = python_strip(&clause[op.len()..]);
+        if *op == "===" {
+            // Arbitrary equality: any single token, empty allowed.
+            return !version.chars().any(|c| matches!(c, ' ' | '\t' | ')'));
+        }
+        if version.is_empty() || version.chars().any(|c| matches!(c, ' ' | '\t')) {
+            return false;
+        }
+        // Underscore is not a release separator in PEP 440
+        // (tail underscores like 1.0_a1 stay valid).
+        {
+            let core = version.split('+').next().unwrap_or("");
+            let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
+            let core = core.split_once('!').map_or(core, |(_, r)| r);
+            let release: String = core
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
+                .collect();
+            let bytes = core.as_bytes();
+            if bytes[..release.len()].iter().enumerate().any(|(i, b)| {
+                *b == b'_'
+                    && bytes
+                        .get(i + 1)
+                        .is_none_or(|n| n.is_ascii_digit() || matches!(n, b'.' | b'_'))
+            }) {
+                return false;
+            }
+        }
+        if let Some(prefix) = version.strip_suffix(".*") {
+            // Wildcard only for ==/!=, on a plain release prefix.
+            return matches!(*op, "==" | "!=")
+                && !prefix.contains('+')
+                && (pep440_parse(prefix).is_some_and(|v| {
+                    v.pre().is_none() && v.post().is_none() && v.dev().is_none()
+                }) || Self::version_syntax_valid(prefix, true));
+        }
+        if version.contains(".*") {
+            return false;
+        }
+        // A local segment is only allowed for ==/!=.
+        if let Some((_, local)) = version.split_once('+')
+            && (!matches!(*op, "==" | "!=")
+                || local.is_empty()
+                || !local
+                    .split(['.', '_', '-'])
+                    .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric())))
+        {
+            return false;
+        }
+        match pep440_parse(version) {
+            // Compatible release needs at least two segments.
+            Some(parsed) => *op != "~=" || parsed.release().len() >= 2,
+            // pep440_parse overflows on huge segments packaging
+            // accepts; fall back to strict syntax.
+            None => {
+                Self::version_syntax_valid(version, false)
+                    && (*op != "~=" || Self::release_segment_count(version) >= 2)
+            }
+        }
+    }
+
+    /// Whether packaging would accept the requirement at all:
+    /// name/extras shape, bracket structure, specifier clauses
+    /// (or a non-empty URL), and a marker that parses. Invalid
+    /// requirements drop, as the reference drops them — this is
+    /// what keeps splitline fragments (`w6marker>=` + U+001C +
+    /// `1`) from surviving with garbage names.
+    fn requirement_valid(
+        head: &str,
+        name: &str,
+        extras: &[String],
+        specifier: &str,
+        marker: Option<&str>,
+    ) -> bool {
+        if !Self::packaging_name_valid(name)
+            || !extras.iter().all(|e| Self::packaging_name_valid(e))
+        {
+            return false;
+        }
+        // Bracket structure of the extras bracket only (the one
+        // right after the name): no empty extra (`[extra,]`,
+        // `[,extra]`), no second extras bracket (`[extra][x]`).
+        // Brackets inside a URL token or a `===` version are not
+        // extras brackets and stay untouched.
+        if let Some(after_name) = head.strip_prefix(name) {
+            let after_name = after_name.trim_start_matches([' ', '\t']);
+            if let Some(bracketed) = after_name.strip_prefix('[')
+                && let Some(close) = bracketed.find(']')
+            {
+                let inner = &bracketed[..close];
+                // Empty and whitespace-only brackets are valid
+                // (`foo[]`, `foo[ ]`); an empty segment beside a
+                // comma is not.
+                if inner.contains(',')
+                    && inner
+                        .split(',')
+                        .any(|e| e.trim_matches([' ', '\t']).is_empty())
+                {
+                    return false;
+                }
+                if bracketed[close + 1..]
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with('[')
+                {
+                    return false;
+                }
+            }
+        }
+        let specifier = specifier.trim_matches([' ', '\t']);
+        if let Some(url) = specifier.strip_prefix('@') {
+            if url.trim_matches([' ', '\t']).is_empty() {
+                return false;
+            }
+        } else if !specifier.is_empty() {
+            // A trailing comma is allowed; empty clauses are not.
+            let clauses: Vec<&str> = specifier.split(',').collect();
+            let last = clauses.len() - 1;
+            for (i, clause) in clauses.iter().enumerate() {
+                if clause.trim_matches(Self::is_python_whitespace).is_empty() {
+                    if i != last || last == 0 {
+                        return false;
+                    }
+                } else if !Self::specifier_clause_valid(clause) {
+                    return false;
+                }
+            }
+        }
+        // A `;`-joined marker whose tail mentions `extra` is
+        // the deliberate leftover divergence (the reference
+        // drops it, the port keeps it so the leftover check
+        // fires); any other invalid marker drops.
+        marker.is_none_or(|m| {
+            marker::is_valid(m)
+                || m.split_once(';')
+                    .is_some_and(|(_, tail)| marker_mentions_extra(tail))
+        })
+    }
+
     /// Split `name[extras]; marker` into its parts, keeping the version
     /// specifier: `foo[bar]>=1.0` -> name `foo`, extras `["bar"]`,
-    /// specifier `">=1.0"`.
-    fn split_marker(req: &str) -> Requirement {
-        let mut parts = req.splitn(2, ';');
-        let head = parts.next().unwrap_or("").trim_matches([' ', '\t']);
+    /// specifier `">=1.0"`. `None` when packaging would reject
+    /// the requirement for its whitespace (`InvalidRequirement`):
+    /// the reference drops such a requirement rather than
+    /// trimming the whitespace away and emitting it. Packaging
+    /// allows Unicode whitespace after a specifier operator and
+    /// inside a URL token, and quoted whitespace in a marker.
+    fn split_marker_opt(req: &str) -> Option<Requirement> {
+        // A URL token runs to the next space/tab, so a `;`
+        // inside it is not a marker separator; the separator is
+        // space/tab then `;`, and junk between the token and it
+        // is invalid. Other heads split at the first `;`.
+        // The URL `@` precedes the first `;`; an `@` after it is
+        // marker text, not a URL separator.
+        let head_region = &req[..req.find(';').unwrap_or(req.len())];
+        let (head, marker) = if let Some(at) = Self::url_at(head_region) {
+            let after_at = req[at + 1..].trim_start_matches([' ', '\t']);
+            let token_end = after_at.find([' ', '\t']).unwrap_or(after_at.len());
+            let rest = &after_at[token_end..];
+            let marker = if rest.is_empty() {
+                None
+            } else {
+                let sep = rest.trim_start_matches([' ', '\t']);
+                Some(sep.strip_prefix(';')?.to_string())
+            };
+            (
+                req[..req.len() - rest.len()].trim_matches([' ', '\t']),
+                marker,
+            )
+        } else {
+            let mut parts = req.splitn(2, ';');
+            let head = parts.next().unwrap_or("").trim_matches([' ', '\t']);
+            (head, parts.next().map(str::to_string))
+        };
+        if !Self::head_whitespace_valid(head) {
+            return None;
+        }
         let (name, extras, specifier) = Self::split_head(head);
         // Space/tab only, as in the marker grammar: Unicode
         // whitespace at the marker edges stays and the parser
         // rejects it, matching packaging.
-        let marker = parts
-            .next()
-            .map(|m| m.trim_matches([' ', '\t']).to_string());
-        Requirement {
+        let marker = marker.map(|m| m.trim_matches([' ', '\t']).to_string());
+        if let Some(m) = &marker
+            && !Self::marker_whitespace_valid(m)
+        {
+            return None;
+        }
+        if !Self::requirement_valid(head, &name, &extras, &specifier, marker.as_deref()) {
+            return None;
+        }
+        Some(Requirement {
             name,
             marker,
             extras,
             specifier,
-        }
+        })
+    }
+
+    #[cfg(test)]
+    fn split_marker(req: &str) -> Requirement {
+        Self::split_marker_opt(req).unwrap_or(Requirement {
+            name: String::new(),
+            marker: None,
+            extras: Vec::new(),
+            specifier: String::new(),
+        })
     }
 
     /// One header field of a dist-info METADATA: the first of
@@ -397,19 +939,67 @@ impl PythonCheck {
         // The blank-line terminator is detected on the
         // Unicode-trimmed view, as the email parser sees it;
         // header names and values keep space/tab trimming only.
-        for line in content.lines().take_while(|l| !l.trim().is_empty()) {
+        // A space/tab-led line is a folded continuation, never
+        // the blank separator, whatever follows the lead.
+        // The email parser splits on universal newlines (LF,
+        // CRLF and lone CR alike); Rust `lines()` misses lone CR.
+        let mut lines: Vec<&str> = Vec::new();
+        {
+            // Scan terminators directly: splitting on CR/LF
+            // would yield an empty piece between the two halves
+            // of a CRLF, and that piece is not a blank line.
+            let bytes = content.as_bytes();
+            let mut start = 0;
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                    lines.push(&content[start..i]);
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                    i += 1;
+                    start = i;
+                } else {
+                    i += 1;
+                }
+            }
+            if start < content.len() {
+                lines.push(&content[start..]);
+            }
+        }
+        for line in lines {
+            if !line.starts_with([' ', '\t']) && python_strip(line).is_empty() {
+                break;
+            }
             if line.starts_with([' ', '\t']) {
                 if let Some((_, value)) = fields.last_mut() {
-                    value.push(' ');
-                    value.push_str(line.trim_matches([' ', '\t']));
+                    // The email parser's value keeps the folding
+                    // newline; joining with a space would make
+                    // packaging-invalid values parse. The
+                    // importlib adapter also strips the
+                    // continuation's leading whitespace.
+                    value.push('\n');
+                    value.push_str(line.trim_start_matches([' ', '\t']));
                 }
                 continue;
             }
-            if let Some((name, value)) = line.split_once(':') {
-                fields.push((
-                    name.trim_matches([' ', '\t']).to_string(),
+            match line.split_once(':') {
+                // A line that is not a header (no colon, or a
+                // name character outside printable ASCII)
+                // starts the body: it and everything after it
+                // are not headers.
+                None => break,
+                Some((name, _)) if !name.bytes().all(|b| (33..=126).contains(&b)) => break,
+                // Empty name: a placeholder field so a following
+                // continuation appends here, not to the previous
+                // real field.
+                Some(("", value)) => {
+                    fields.push((String::new(), value.trim_matches([' ', '\t']).to_string()))
+                }
+                Some((name, value)) => fields.push((
+                    name.to_string(),
                     value.trim_matches([' ', '\t']).to_string(),
-                ));
+                )),
             }
         }
         fields
@@ -428,12 +1018,14 @@ impl PythonCheck {
     /// split on `]` instead of trimming a trailing one that may not be
     /// there.
     fn split_head(head: &str) -> (String, Vec<String>, String) {
-        let name_end = head.find(|c| "<>=!~ [(,".contains(c)).unwrap_or(head.len());
-        let name = head[..name_end].trim().to_string();
+        let name_end = head
+            .find(|c| "<>=!~ [(,\t@".contains(c))
+            .unwrap_or(head.len());
+        let name = head[..name_end].trim_matches([' ', '\t']).to_string();
         // A spaced head (`name [extra] >= 1`) leaves the bracket
         // behind the space: trim before testing for it, or the
         // extras are silently dropped (#1177 item 3).
-        let mut rest = head[name_end..].trim_start();
+        let mut rest = head[name_end..].trim_start_matches([' ', '\t']);
         let mut extras = Vec::new();
         if let Some(bracketed) = rest.strip_prefix('[') {
             let (extra_part, after) = match bracketed.split_once(']') {
@@ -442,15 +1034,21 @@ impl PythonCheck {
             };
             extras = extra_part
                 .split(',')
-                .map(|e| e.trim().to_string())
+                .map(|e| e.trim_matches([' ', '\t']).to_string())
                 .filter(|e| !e.is_empty())
                 .collect();
             rest = after;
         }
-        let mut specifier = rest.trim().to_string();
+        let mut specifier = rest.trim_matches([' ', '\t']).to_string();
         // The legacy parenthesised form: `name (>=1.0)`.
         if specifier.len() >= 2 && specifier.starts_with('(') && specifier.ends_with(')') {
-            specifier = specifier[1..specifier.len() - 1].trim().to_string();
+            let inner = specifier[1..specifier.len() - 1].trim_matches([' ', '\t']);
+            // Parentheses wrap a version specifier only, never a
+            // direct URL: leave those in place so validity
+            // rejects the clause.
+            if !inner.starts_with('@') {
+                specifier = inner.to_string();
+            }
         }
         (name, extras, specifier)
     }
@@ -735,6 +1333,14 @@ fn compare_versions(a: &str, b: &str) -> Option<i32> {
     })
 }
 
+/// Python `str.strip`: Unicode whitespace plus U+001C..U+001F,
+/// which Rust `trim` (Unicode White_Space) does not remove.
+/// Packaging's Version and specifier parsing strip Python
+/// whitespace, so version operands use this, not `trim`.
+fn python_strip(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
 /// Parse a PEP 440 version string keeping its local segment;
 /// `None` when it is not one. `pep440_parse` drops the local
 /// segment (`#1024`); this one does not, for comparisons where the
@@ -742,7 +1348,7 @@ fn compare_versions(a: &str, b: &str) -> Option<i32> {
 /// local environment value (`"3.12" == python_version` at env
 /// `3.12+foo` is false, not a match on the stripped `3.12`).
 fn pep440_parse_with_local(text: &str) -> Option<Pep440Version> {
-    let text = text.trim();
+    let text = python_strip(text);
     if text.is_empty() {
         return None;
     }
@@ -756,7 +1362,7 @@ fn pep440_parse_with_local(text: &str) -> Option<Pep440Version> {
 /// for the comparison itself, where the lenient parse is deliberate
 /// (`1.0_1` is real in the wild; see `pep440_parse`).
 fn pep440_parse_strict(text: &str) -> Option<Pep440Version> {
-    let text = text.trim();
+    let text = python_strip(text);
     if text.is_empty() {
         return None;
     }
@@ -939,7 +1545,7 @@ fn compare_versions_with_local(a: &str, b: &str) -> Option<i32> {
 /// in the wild). The local segment is stripped before the
 /// normalisation so a `+local_1` suffix cannot leak into the public part.
 fn pep440_parse(text: &str) -> Option<Pep440Version> {
-    let text = text.trim();
+    let text = python_strip(text);
     if text.is_empty() {
         return None;
     }
@@ -1933,10 +2539,14 @@ impl PythonCheck {
     fn metadata_floor(req: &Requirement) -> Option<(Pep440Version, String)> {
         let mut best: Option<(Pep440Version, String)> = None;
         for clause in req.specifier.split(',') {
-            let clause = clause.trim();
+            let clause = Self::python_strip(clause);
             let Some((op, ver)) = ["===", "==", ">=", "<=", "!=", "~=", ">", "<"]
                 .iter()
-                .find_map(|op| clause.strip_prefix(op).map(|v| (*op, v.trim())))
+                .find_map(|op| {
+                    clause
+                        .strip_prefix(op)
+                        .map(|v| (*op, Self::python_strip(v)))
+                })
             else {
                 continue;
             };
@@ -2126,10 +2736,14 @@ impl PythonCheck {
     /// ceiling by design, so it is not unparsable here.
     fn metadata_ceiling_has_unparsable(req: &Requirement) -> bool {
         for clause in req.specifier.split(',') {
-            let clause = clause.trim();
+            let clause = Self::python_strip(clause);
             let Some((op, ver)) = ["===", "==", ">=", "<=", "!=", "~=", ">", "<"]
                 .iter()
-                .find_map(|op| clause.strip_prefix(op).map(|v| (*op, v.trim())))
+                .find_map(|op| {
+                    clause
+                        .strip_prefix(op)
+                        .map(|v| (*op, Self::python_strip(v)))
+                })
             else {
                 continue;
             };
@@ -2170,10 +2784,14 @@ impl PythonCheck {
             }
         };
         for clause in req.specifier.split(',') {
-            let clause = clause.trim();
+            let clause = Self::python_strip(clause);
             let Some((op, ver)) = ["===", "==", ">=", "<=", "!=", "~=", ">", "<"]
                 .iter()
-                .find_map(|op| clause.strip_prefix(op).map(|v| (*op, v.trim())))
+                .find_map(|op| {
+                    clause
+                        .strip_prefix(op)
+                        .map(|v| (*op, Self::python_strip(v)))
+                })
             else {
                 continue;
             };
@@ -5688,11 +6306,726 @@ mod tests {
 
     #[test]
     fn requires_txt_section_markers_are_respected() {
-        // python_version < "3.10" does not hold for 3.12.
+        // python_version < "3.10" does not hold for 3.12: the
+        // requirement carries the section marker (importlib
+        // appends it), so it never emits, but the leftover
+        // check still sees it.
         let content = "backcall\n[:python_version < \"3.10\"]\ntyping_extensions\n";
         let reqs = PythonCheck::parse_requirements(content, false, "3.12");
-        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[0].name, "backcall");
+        assert_eq!(reqs[1].name, "typing_extensions");
+        assert!(!PythonCheck::marker_holds(
+            reqs[1].marker.as_deref().unwrap(),
+            "3.12"
+        ));
+    }
+
+    #[test]
+    fn requires_txt_line_is_unicode_trimmed_like_importlib() {
+        // CR 6408081707: importlib.metadata strips the whole
+        // requires.txt line (str.strip) before parsing, so Unicode
+        // whitespace at the line edges never reaches the marker
+        // parser. Inside the marker, and for Requires-Dist, the
+        // stricter space/tab rule still applies.
+        for suffix in ["", "\t", "\u{a0}", "\u{2003}"] {
+            let content = format!("w6marker; python_version == '3.12'{suffix}\n");
+            let reqs = PythonCheck::parse_requirements(&content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "suffix {suffix:?}");
+            assert_eq!(reqs[0].name, "w6marker", "suffix {suffix:?}");
+            let marker = reqs[0].marker.as_deref().expect("marker");
+            assert!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                "suffix {suffix:?} marker {marker:?}"
+            );
+        }
+        // Leading Unicode whitespace is stripped the same way.
+        let reqs = PythonCheck::parse_requirements(
+            "\u{a0}w6marker; python_version == '3.12'\n",
+            false,
+            "3.12",
+        );
+        assert_eq!(reqs[0].name, "w6marker");
+        // Interior Unicode whitespace makes the requirement
+        // invalid for packaging; it is dropped, not emitted.
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker; python_version\u{a0}== '3.12'\n",
+            false,
+            "3.12",
+        );
+        assert!(reqs.is_empty());
+        // Requires-Dist keeps the strict rule at the marker edge.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker; python_version == '3.12'\u{a0}\n",
+            true,
+            "3.12",
+        );
+        assert!(reqs.is_empty());
+    }
+
+    #[test]
+    fn requires_txt_python_strip_and_splitlines() {
+        // Python str.strip also removes U+001C..U+001F, which
+        // Unicode White_Space (Rust trim) does not; importlib
+        // strips them at requires.txt line edges.
+        for suffix in ["\u{1c}", "\u{1f}"] {
+            let content = format!("w6marker; python_version == '3.12'{suffix}\n");
+            let reqs = PythonCheck::parse_requirements(&content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "suffix {suffix:?}");
+            assert_eq!(reqs[0].name, "w6marker", "suffix {suffix:?}");
+            let marker = reqs[0].marker.as_deref().expect("marker");
+            assert!(
+                PythonCheck::marker_holds(marker, "3.12"),
+                "suffix {suffix:?}"
+            );
+        }
+        // A lone U+001F line and a U+001F-prefixed comment are
+        // empty/comment lines after stripping, not requirements.
+        let reqs =
+            PythonCheck::parse_requirements("\u{1f}\n\u{1f}# comment\nw6marker\n", false, "3.12");
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, "w6marker");
+        // Python str.splitlines also splits on U+2028/U+2029,
+        // U+000B/U+000C, U+0085, U+001C..U+001E and a lone CR.
+        for sep in [
+            "\u{2028}", "\u{2029}", "\u{b}", "\u{c}", "\u{85}", "\u{1c}", "\r",
+        ] {
+            let content = format!("w6marker{sep}otherreq\n");
+            let reqs = PythonCheck::parse_requirements(&content, false, "3.12");
+            let names: Vec<&str> = reqs.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["w6marker", "otherreq"], "sep {sep:?}");
+        }
+    }
+
+    #[test]
+    fn unicode_whitespace_in_requirement_head_is_invalid() {
+        // Packaging rejects Unicode whitespace in the requirement
+        // head; the reference drops such requirements instead of
+        // trimming the whitespace away and emitting them.
+        for content in [
+            "w6marker\u{a0}; python_version == '3.12'\n",
+            "w6marker[\u{a0}extra]; python_version == '3.12'\n",
+            "w6marker \u{a0}>=1; python_version == '3.12'\n",
+        ] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert!(
+                reqs.is_empty(),
+                "egg-info {content:?} -> {} reqs",
+                reqs.len()
+            );
+        }
+        for value in [
+            "\u{a0}w6marker; python_version == '3.12'",
+            "w6marker\u{a0}; python_version == '3.12'",
+            "w6marker[\u{a0}extra]; python_version == '3.12'",
+            "w6marker \u{a0}>=1; python_version == '3.12'",
+        ] {
+            let content = format!("Metadata-Version: 2.1\nRequires-Dist: {value}\n");
+            let reqs = PythonCheck::parse_requirements(&content, true, "3.12");
+            assert!(
+                reqs.is_empty(),
+                "Requires-Dist {value:?} -> {} reqs",
+                reqs.len()
+            );
+        }
+    }
+
+    #[test]
+    fn packaging_valid_head_whitespace_is_kept() {
+        // Packaging allows Unicode whitespace after a specifier
+        // operator and inside a URL token; only the positions it
+        // rejects make the requirement invalid.
+        for content in [
+            "w6marker>=\u{a0}1\n",
+            "w6marker>=\u{2003}1, <\u{a0}2\n",
+            "w6marker (>= \u{a0}1)\n",
+            "w6marker @ https://example.com/x\u{a0}y.whl\n",
+            "w6marker @\u{a0}https://example.com/x.whl\n",
+        ] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "egg-info {content:?}");
+            assert_eq!(reqs[0].name, "w6marker", "egg-info {content:?}");
+        }
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker>=\u{a0}1\n",
+            true,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, "w6marker");
+    }
+
+    #[test]
+    fn whitespace_invalid_marker_drops_requirement() {
+        // A marker carrying Unicode whitespace outside quotes is
+        // an InvalidRequirement for packaging; the reference
+        // drops it, so a sole such requirement leaves the
+        // distribution with no requirements at all. Quoted
+        // whitespace stays valid.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker; python_version == '3.12'\u{a0}\n",
+            true,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "Requires-Dist trailing NBSP");
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker; python_version\u{a0}== '3.12'\n",
+            false,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "egg-info interior NBSP");
+        let reqs = PythonCheck::parse_requirements(
+            "[extra:\u{a0}python_version == '3.12']\nw6marker\n",
+            false,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "section marker NBSP");
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker; sys_platform == 'linux\u{a0}'\n",
+            false,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1, "quoted NBSP is valid");
+    }
+
+    #[test]
+    fn empty_and_colon_only_sections_are_plain() {
+        // importlib quoted_marker: an empty extra and empty
+        // markers produce no condition; empty markers with a
+        // named extra produce only the extra condition.
+        for content in ["[]\nw6marker\n", "[:]\nw6marker\n"] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "{content:?}");
+            assert_eq!(reqs[0].name, "w6marker", "{content:?}");
+            assert!(
+                reqs[0].marker.is_none(),
+                "{content:?} -> {:?}",
+                reqs[0].marker
+            );
+        }
+        for (content, marker) in [
+            ("[extra:]\nw6marker\n", "extra == \"extra\""),
+            ("[ :]\nw6marker\n", "extra == \" \""),
+        ] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "{content:?}");
+            assert_eq!(reqs[0].marker.as_deref(), Some(marker), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_sibling_whitespace_cases() {
+        // Whitespace-only section marker: importlib synthesizes
+        // `( ) and extra == "extra"`, packaging-invalid, dropped.
+        for content in ["[extra: ]\nw6marker\n", "[ : ]\nw6marker\n"] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert!(reqs.is_empty(), "{content:?}");
+        }
+        // Section brackets strip like importlib strip('[]').
+        for content in ["[]]\nw6marker\n", "[[]\nw6marker\n"] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "{content:?}");
+            assert!(reqs[0].marker.is_none(), "{content:?}");
+        }
+        // URL token runs to space/tab; a `;` inside it is not a
+        // marker separator, and junk after it is invalid.
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker @ https://example.com/x;\u{a0}y\n",
+            false,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].marker.is_none());
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker @ https://example.com/x;python_version=='2.7'\n",
+            false,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].marker.is_none());
+        for content in [
+            "w6marker @\u{a0} https://example.com/x\n",
+            "w6marker @ https://example.com/x \u{a0}; python_version == '3.12'\n",
+            "w6marker>\u{a0}=1\n",
+            "w6marker==\u{a0}=1\n",
+            "w6marker[extra>=\u{a0}]\n",
+        ] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert!(reqs.is_empty(), "{content:?} -> {} reqs", reqs.len());
+        }
+        // In Requires-Dist the trailing NBSP is not stripped.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker[extra@x]\u{a0}\n",
+            true,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "extra@x trailing NBSP");
+        // Escaped quote does not extend the quoted string for
+        // whitespace purposes: the NBSP is outside it.
+        let reqs = PythonCheck::parse_requirements(
+            "w6marker; sys_platform == 'lin\\'\u{a0}x'\n",
+            false,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "escaped quote NBSP");
+        // Floor/ceiling see U+001C after the operator.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker>=\u{1c}1, <\u{1c}2\n",
+            true,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        assert!(PythonCheck::metadata_floor(&reqs[0]).is_some());
+    }
+
+    #[test]
+    fn ocr_round4_whitespace_cases() {
+        // `@` inside a marker is not a URL separator.
+        let reqs =
+            PythonCheck::parse_requirements("w6marker; sys_platform in 'win32@x'\n", false, "3.12");
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, "w6marker");
+        assert!(reqs[0].marker.is_some());
+        // `===` arbitrary version may start with punctuation.
+        for content in ["w6marker===\u{a0}-foo\n", "w6marker===\u{a0}*\n"] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "{content:?}");
+        }
+        // Unterminated quoted marker string is invalid.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker; sys_platform == 'linux\u{a0}\n",
+            true,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "unterminated quote");
+        // Packaging Version strips Python whitespace incl.
+        // U+001C/U+001F around a quoted marker version.
+        for marker in [
+            "python_version == '\u{1c}3.12'",
+            "python_version == '3.12\u{1f}'",
+        ] {
+            assert!(PythonCheck::marker_holds(marker, "3.12"), "{marker:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round5_whitespace_cases() {
+        // `===` with an empty arbitrary version after Python
+        // whitespace is packaging-valid.
+        for content in [
+            "w6marker===\u{a0}; python_version == '3.12'\n",
+            "w6marker>=1,===\u{a0}\n",
+            "w6marker[extra]===\u{a0}\n",
+        ] {
+            let reqs = PythonCheck::parse_requirements(content, false, "3.12");
+            assert_eq!(reqs.len(), 1, "{content:?}");
+        }
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\nRequires-Dist: w6marker===\u{a0}\n",
+            true,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        // Reversed `===` compares the candidate raw (packaging
+        // 26.3, corpus-pinned), unlike the forward operand.
+        assert!(!PythonCheck::marker_holds(
+            "'\u{1c}3.12' === python_version",
+            "3.12"
+        ));
+    }
+
+    #[test]
+    fn ocr_round6_whitespace_cases() {
+        // Wildcard prefix with interior U+001C is an invalid
+        // specifier for packaging: the marker does not hold.
+        assert!(!PythonCheck::marker_holds(
+            "python_version == '3\u{1c}.*'",
+            "3.12"
+        ));
+        // A U+001C-only line ends the METADATA header block.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\n\u{1c}\nRequires-Dist: w6marker\n",
+            true,
+            "3.12",
+        );
+        assert!(reqs.is_empty(), "U+001C blank line terminates headers");
+    }
+
+    #[test]
+    fn ocr_round15_huge_fold_header_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        // Huge version segments are packaging-valid.
+        for good in [
+            "w==999999999999999999999",
+            "w>=18446744073709551616",
+            "w==999999999999999999999!1",
+            "w~=999999999999999999999.1",
+            "w==999999999999999999999.*",
+            "w==999999999999999999999a..post1",
+            "w==999999999999999999999a--1",
+            "w==1a..post999999999999999999999",
+            "w==1.0_a1",
+            "w==999999999999999999999_a1",
+        ] {
+            assert_eq!(reqs(&format!("{good}\n"), false).len(), 1, "{good:?}");
+        }
+        for bad in [
+            "w==vv1",
+            "w==vV1.2",
+            "w~=vv1.2",
+            "w==vv1!1",
+            "w==vv1.*",
+            "w==1a1a1",
+            "w==1post1pre1",
+            "w==1dev1post1",
+            "w==1a1.post1.post2",
+            "w==999999999999999999999a1a1",
+            "w==1---a1",
+            "w==1_0",
+            "w==1.0_1",
+            "w~=1_0",
+            "w==1_0.*",
+            "w==1__a1",
+            "w==1a..1",
+            "w==1a1---",
+            "w==1a1-",
+        ] {
+            assert!(
+                reqs(
+                    &format!(
+                        "{bad}
+"
+                    ),
+                    false
+                )
+                .is_empty(),
+                "{bad:?}"
+            );
+        }
+        // Empty-name header: its continuation must not append to
+        // the previous field.
+        let kept = reqs(
+            "Metadata-Version: 2.1\nRequires-Dist: first\n: junk\n cont\nRequires-Dist: second\n",
+            true,
+        );
+        assert_eq!(
+            kept.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        // Fold leniency only for the pinned parenthesised form.
+        assert!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: w6marker >=1,\n <2\n",
+                true
+            )
+            .is_empty()
+        );
+        assert!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: w6marker (\n >=1)\n",
+                true
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: foo (>=1.0,\n <2.0)\n",
+                true
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ocr_round14_invalid_marker_cases() {
+        let reqs =
+            |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
+        // [:invalid] section marker drops like the named form.
+        for bad in [
+            "[:garbage]\nw6marker\n",
+            "[:python_version==]\nw6marker\n",
+            "[:()]\nw6marker\n",
+            "[::]\nw6marker\n",
+        ] {
+            assert!(reqs(bad, false).is_empty(), "{bad:?}");
+        }
+        // Plain ;-joined marker without an extra condition is
+        // packaging-invalid and drops; the extra-mentioning
+        // joined form is the pinned leftover divergence.
+        assert!(reqs("w6marker; python_version == '3.12'; garbage\n", false).is_empty());
+        assert!(reqs("w6marker;; python_version == '3.12'\n", false).is_empty());
+        assert!(
+            reqs(
+                "Metadata-Version: 2.1\nRequires-Dist: w6marker; sys_platform == 'a;b'; garbage\n",
+                true
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            reqs(
+                "w6marker; sys_platform == 'win32'; extra == 'test'\n",
+                false
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ocr_round13_section_name_paren_cases() {
+        let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
+        // [:marker] appends a second ; part in importlib: a
+        // requirement with its own marker drops; without one it
+        // carries the section marker (holds or not).
+        assert!(
+            reqs("[:python_version == '3.12']\nw6marker; python_version == '3.12'\n").is_empty()
+        );
+        let kept = reqs("[:python_version == '2.7']\nw6marker\n");
+        assert_eq!(kept.len(), 1);
+        assert!(!PythonCheck::marker_holds(
+            kept[0].marker.as_deref().unwrap(),
+            "3.12"
+        ));
+        // Trailing underscore is part of a packaging identifier.
+        for good in [
+            "w_",
+            "w__",
+            "w_a_",
+            "w._",
+            "w-_",
+            "9_",
+            "w[e_]",
+            "w_[e_]>=1",
+        ] {
+            assert_eq!(reqs(&format!("{good}\n")).len(), 1, "{good:?}");
+        }
+        // === arbitrary version token excludes ')'.
+        for bad in ["w===a)", "w===)", "w===a)b", "w>=1,===a)", "w (===a))"] {
+            assert!(reqs(&format!("{bad}\n")).is_empty(), "{bad:?}");
+        }
+        // Parenthesised direct URL is invalid.
+        for bad in ["w (@ https://e/x)", "w[extra] (@ https://e/x)"] {
+            assert!(reqs(&format!("{bad}\n")).is_empty(), "{bad:?}");
+        }
+        // Section extra name that makes the synthesized marker
+        // invalid drops.
+        for bad in [
+            "[a\"b\"c]\nw6marker\n",
+            "[\"a\"]\nw6marker\n",
+            "[a\\]\nw6marker\n",
+        ] {
+            assert!(reqs(bad).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round12_extras_fold_url_cases() {
+        let names = |content: &str, meta: bool| {
+            PythonCheck::parse_requirements(content, meta, "3.12")
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>()
+        };
+        // Whitespace-only extras bracket is packaging-valid.
+        assert_eq!(names("foo[ ]\n", false), ["foo"]);
+        assert_eq!(names("foo[\t]\n", false), ["foo"]);
+        for bad in ["foo[,]", "foo[ , ]", "foo[,bar]", "foo[bar,]"] {
+            assert!(names(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+        }
+        // Folded URL Requires-Dist follows the PathDistribution
+        // pipeline: continuation leading whitespace is stripped.
+        assert!(names(
+            "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\n ; python_version==\'3.12\'\n",
+            true
+        )
+        .is_empty());
+        assert_eq!(
+            names(
+                "Metadata-Version: 2.1\nRequires-Dist: foo @ https://e/a\n junk\n",
+                true
+            ),
+            ["foo"]
+        );
+        assert_eq!(
+            names(
+                "Metadata-Version: 2.1\nRequires-Dist: foo @\n https://e/a\n",
+                true
+            ),
+            ["foo"]
+        );
+    }
+
+    #[test]
+    fn ocr_round11_bracket_fold_section_cases() {
+        let names = |content: &str, meta: bool| {
+            PythonCheck::parse_requirements(content, meta, "3.12")
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>()
+        };
+        // Brackets inside a URL token or === version are not the
+        // extras bracket.
+        for good in [
+            "w @ https://x/[,]",
+            "w @ https://x/[a][b]",
+            "w[extra] @ https://x/[,]",
+            "w===a[b][c]",
+            "w[extra]===a[b]",
+            "w (===a[b][c])",
+        ] {
+            assert_eq!(names(&format!("{good}\n"), false).len(), 1, "{good:?}");
+        }
+        for bad in ["w[extra,]", "w[extra][other]", "w===a[,]"] {
+            assert!(names(&format!("{bad}\n"), false).is_empty(), "{bad:?}");
+        }
+        // Folded Requires-Dist: the email value keeps the
+        // newline, which packaging rejects outside the
+        // after-operator position.
+        for bad in [
+            "Metadata-Version: 2.1\nRequires-Dist: w;\n python_version==\'3.12\'\n",
+            "Metadata-Version: 2.1\nRequires-Dist: w\n >=1\n",
+            "Metadata-Version: 2.1\nRequires-Dist: w; python_version\n == \'3.12\'\n",
+        ] {
+            assert!(names(bad, true).is_empty(), "{bad:?}");
+        }
+        assert_eq!(
+            names("Metadata-Version: 2.1\nRequires-Dist: w>=\n 1\n", true),
+            ["w"]
+        );
+        // Named-section marker that does not parse drops.
+        for bad in [
+            "[extra:garbage]\nw\n",
+            "[extra:python_version==]\nw\n",
+            "[extra:()]\nw\n",
+        ] {
+            assert!(names(bad, false).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round10_fragment_validity_cases() {
+        // Splitline fragments packaging rejects drop, as the
+        // reference drops them; valid fragments stay.
+        let names = |content: &str| {
+            PythonCheck::parse_requirements(content, false, "3.12")
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("w6marker>=\u{1c}1\n"), ["1"]);
+        assert_eq!(names("[extra\u{1c}]\nw6marker\n"), ["w6marker"]);
+        assert!(names("w6marker; sys_platform == 'lin\u{1c}ux'\n").is_empty());
+        assert!(names("w6marker;\u{1c}python_version == '3.12'\n").is_empty());
+        // The same validity rule for plain invalid requirements.
+        for bad in [
+            "w6marker>=",
+            "]",
+            "ux'",
+            "python_version == '3.12'",
+            "w6marker[extra@x]",
+            "w6marker[extra,]",
+            "w6marker~=1",
+            "w6marker>=1.*",
+            "w6marker>=1+local",
+            "w6marker@",
+            "-w6marker",
+            "w6marker-",
+            "w6marker; garbage",
+            "w6marker;",
+            "w6marker[extra][other]",
+        ] {
+            assert!(names(&format!("{bad}\n")).is_empty(), "{bad:?}");
+        }
+        for good in [
+            "w6marker",
+            "w6marker[]",
+            "w6marker>=1,",
+            "w6marker=== ",
+            "w6marker==1.*",
+            "w6marker==1+local",
+            "w6marker~=1.0",
+            "w6marker ( >=1 )",
+            "w6marker[extra]>=1",
+            "1",
+        ] {
+            assert_eq!(names(&format!("{good}\n")).len(), 1, "{good:?}");
+        }
+    }
+
+    #[test]
+    fn ocr_round9_whitespace_cases() {
+        // A header name with any character outside printable
+        // ASCII (33..=126) is not a header either: the email
+        // parser treats the line as the body start. Covers
+        // non-space/tab Python whitespace in/leading the name
+        // and non-ASCII letters.
+        for bad in [
+            "Requires-Dist\u{a0}: w6marker",
+            "\u{a0}Requires-Dist: w6marker",
+            "Requires-Dist\u{2003}: w6marker",
+            "Requires-Dist\u{1c}: w6marker",
+            "Requires-Dist\u{e9}: w6marker",
+        ] {
+            let content = format!("Metadata-Version: 2.1\n{bad}\nRequires-Dist: other\n");
+            assert!(
+                PythonCheck::metadata_headers(&content, "Requires-Dist").is_empty(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_round8_whitespace_cases() {
+        // Direct-URL name extraction with no space before `@`, and
+        // a tab before the spaced `@`: packaging parses the name
+        // `w6marker` in both.
+        for req in [
+            "w6marker@https://example.com/x",
+            "w6marker@@https://example.com/x",
+            "w6marker\t@ https://example.com/x",
+        ] {
+            let parsed = PythonCheck::split_marker(req);
+            assert_eq!(parsed.name, "w6marker", "{req:?}");
+        }
+        // METADATA with lone-CR line endings: email/importlib use
+        // universal newlines.
+        let content = "Metadata-Version: 2.1\rRequires-Dist: w6marker\r";
+        assert_eq!(
+            PythonCheck::metadata_headers(content, "Requires-Dist"),
+            ["w6marker"]
+        );
+        // A header name with space/tab before the colon is not a
+        // header: the email parser treats the line as the body
+        // start, swallowing following headers too.
+        for bad in ["Requires-Dist : w6marker", "Requires-Dist\t: w6marker"] {
+            let content = format!("Metadata-Version: 2.1\n{bad}\nRequires-Dist: other\n");
+            assert!(
+                PythonCheck::metadata_headers(&content, "Requires-Dist").is_empty(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_round7_whitespace_cases() {
+        // A space/tab-led line is a folded continuation, never
+        // the blank separator, even when only U+001C follows.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\n \u{1c}\nRequires-Dist: w6marker\n",
+            true,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, "w6marker");
+        // Space/tab-only lines are continuations too.
+        let reqs = PythonCheck::parse_requirements(
+            "Metadata-Version: 2.1\n \nRequires-Dist: w6marker\n",
+            true,
+            "3.12",
+        );
+        assert_eq!(reqs.len(), 1);
     }
 
     #[test]
