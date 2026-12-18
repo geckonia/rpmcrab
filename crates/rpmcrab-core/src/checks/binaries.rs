@@ -22892,7 +22892,7 @@ description = "explicit priority string bypasses the system crypto policy"
             Some(&librpm::verify::VerifyOptions::skip_verification()),
         )
         .expect("open fixture header");
-        let mut pkg = Pkg::installed(header).expect("build installed package");
+        let mut pkg = Pkg::installed(header, true).expect("build installed package");
         pkg.name = "testpkg".to_string();
         pkg.arch = "x86_64".to_string();
         pkg.files = vec![

@@ -1418,7 +1418,7 @@ impl TagsCheck {
         self.unexpanded_macro(out, pkg, &format!("Summary({lang})"), summary);
         // Spellcheck via `spellbook`; skipped in mini-mode (checker is
         // None) and for languages the checker has no dictionary for.
-        if crate::spellcheck::spellcheckable_language(lang) {
+        if !summary.trim().is_empty() && crate::spellcheck::spellcheckable_language(lang) {
             self.spellcheck_needed = true;
         }
         if let Some(checker) = &self.spellchecker
@@ -1582,7 +1582,7 @@ impl TagsCheck {
         self.unexpanded_macro(out, pkg, &format!("%description -l {lang}"), description);
         // Spellcheck via `spellbook`; skipped in mini-mode (checker is
         // None) and for languages the checker has no dictionary for.
-        if crate::spellcheck::spellcheckable_language(lang) {
+        if !description.trim().is_empty() && crate::spellcheck::spellcheckable_language(lang) {
             self.spellcheck_needed = true;
         }
         if let Some(checker) = &self.spellchecker
@@ -7839,5 +7839,31 @@ mod rich_dep_emission_tests {
         let hits = named(&results, "explicit-lib-dependency");
         assert_eq!(hits.len(), 1, "all: {results:?}");
         assert!(hits[0].1.ends_with(" libfoo-7_0"), "line: {}", hits[0].1);
+    }
+
+    /// Empty summary/description text needs no dictionary, so a
+    /// missing en_US dictionary is not a skipped check for it
+    /// (`check-skipped` fires only where the input was needed);
+    /// real text in a spellcheckable language still records the need.
+    #[test]
+    fn empty_text_does_not_need_the_dictionary() {
+        let pkg = rich_fixture_pkg("i18n-two-locale-1.0-1.noarch.rpm");
+        let config = rich_test_config(&[], false);
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        let mut check = TagsCheck::new(&config);
+        check.spellchecker = None;
+        check.spellcheck_disabled = false;
+        check.check_summary(&pkg, &mut out, "", "C", &[]);
+        check.check_description(&pkg, &mut out, "  \n", "C", &[]);
+        assert!(
+            check.skipped().is_empty(),
+            "empty text needed no dictionary: {:?}",
+            check.skipped()
+        );
+        check.check_summary(&pkg, &mut out, "hello world", "C", &[]);
+        assert_eq!(
+            check.skipped(),
+            vec!["en_US hunspell dictionary not found: spelling-error not checked".to_string()]
+        );
     }
 }
