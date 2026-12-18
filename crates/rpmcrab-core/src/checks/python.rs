@@ -3767,11 +3767,8 @@ mod tests {
         // table maps `<` / `>` to always-false (probed at env
         // 3.12 and 3.13), so plusky's "both evaluate false" is
         // exactly what the reference does - there is no
-        // string-fallback tension here. (An earlier version of
-        // this comment claimed the raw oracle said true; that
-        // was wrong - OCR NO-GO on 8fc9da04.)
+        // string-fallback tension here.
         for (marker, holds) in [
-            // Missed (comments 1, 3, 4, 5).
             ("python_version == '3.* '", true),
             ("python_version in'3.12'", true),
             ("sys_platform == 'linux' or python_version in'3.10'", true),
@@ -3819,12 +3816,10 @@ mod tests {
             ("sys_platform not in 'win32'", true),
             ("sys_platform not in'win32'", true),
             ("'win32' not in sys_platform", true),
-            // String ordering operators, forward and reversed
-            // (comment 5): `packaging`'s `_operators` table maps
-            // `<` / `>` to always-false and `<=` / `>=` to string
-            // equality — never lexicographic ordering (OCR NO-GO on
-            // 01a6ed77; the first version of this test pinned
-            // ordering and was wrong). The `or` rows still hold or
+            // String ordering operators, forward and reversed:
+            // `packaging`'s `_operators` table maps `<` / `>` to
+            // always-false and `<=` / `>=` to string equality —
+            // never lexicographic ordering. The `or` rows still hold or
             // fail on their left side alone.
             ("sys_platform < 'win32'", false),
             ("sys_platform > 'darwin'", false),
@@ -3852,7 +3847,7 @@ mod tests {
             ("python_version === ' 3.12'", true),
             ("'3.12 ' === python_version", false),
             // Whitespace INSIDE a forward `===` operand makes the
-            // specifier invalid (OCR NO-GO on 8fc9da04): the atom is
+            // specifier invalid: the atom is
             // invalid, so it must not join an `or` branch that
             // holds. The reversed form compares the candidate
             // as-is, so its whitespace rows stay definite false.
@@ -3935,8 +3930,8 @@ mod tests {
         // pinned at composition level, not just as single atoms.
         // All rows probed against `packaging.markers` 26.3.
         for (marker, env, holds) in [
-            // Forward `===` with internal whitespace is invalid
-            // (OCR NO-GO on 8fc9da04), so the holding right side
+            // Forward `===` with internal whitespace is invalid,
+            // so the holding right side
             // does not rescue the expression.
             (
                 "python_version === '3. 12' or python_version == '3.12'",

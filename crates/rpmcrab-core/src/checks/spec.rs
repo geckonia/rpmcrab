@@ -3113,7 +3113,7 @@ pub struct SpecCheck {
     /// arm covers it at either level, so a strip in a subshell
     /// with no `if` still fires.
     strip_paren_depth: i32,
-    /// #1675 (fix round): `if` depth opened inside an open
+    /// #1675: `if` depth opened inside an open
     /// subshell inside `%install`, for the manual-strip scan: a
     /// strip stays quiet only while this or `strip_if_depth`
     /// covers it. An `if` inside parens opens this depth, its
@@ -3129,13 +3129,13 @@ pub struct SpecCheck {
     /// a pattern instead of closing a subshell, so it must not drain
     /// `strip_paren_depth`.
     strip_case_pat: bool,
-    /// #1675 (fix round): whether the manual-strip scan sits
+    /// #1675: whether the manual-strip scan sits
     /// inside a `case` arm body inside `%install`: a pattern `)`
     /// opens it, `;;`/`;&` or `esac` closes it. A strip in an arm
     /// body runs only when the pattern matches, so it stays
     /// quiet like a strip in an `if` arm.
     strip_case_arm: bool,
-    /// #1675 (fix round): the (pattern, arm) state of enclosing
+    /// #1675: the (pattern, arm) state of enclosing
     /// `case` levels inside `%install`, outermost first: a nested
     /// `case` pushes the outer level's state here and its `esac`
     /// pops it back, so an inner `esac` cannot clear the outer
@@ -3749,8 +3749,8 @@ impl SpecCheck {
         let stderr = match String::from_utf8(output.stderr) {
             Ok(stderr) => stderr,
             Err(e) => {
-                // Level follows specfile-error's temporary W levelling
-                // (issue #699, pending #702; see the stderr loop below).
+                // Level follows specfile-error's W levelling
+                // (issue #699; see the stderr loop below).
                 self.info(
                     out,
                     pkg,
@@ -3780,10 +3780,10 @@ impl SpecCheck {
             if line.contains("warning:") {
                 self.info(out, pkg, Level::Warning, "specfile-warning", &[line]);
             } else {
-                // TEMPORARY W (issue #699 levelling pass, ledgered in
-                // tests/parity/divergences.toml): pending #702, which
-                // gives the spec parser the distro macro context (Factory
-                // prjconf plus the macro-providing packages). The
+                // W level (issue #699 levelling, ledgered in
+                // tests/parity/divergences.toml). The parse environment
+                // lacks the distro macro context (Factory prjconf plus
+                // the macro-providing packages). The
                 // 20261018 Factory sweep's 22,528 firings across 6,876
                 // srcpkgs are overwhelmingly missing-context artefacts
                 // (unknown tags for macros the parse environment lacks),
@@ -3821,8 +3821,8 @@ impl SpecCheck {
             // finding that survived the filter, that report is the
             // only one: the fallback detail is the bare spec path,
             // so emitting it too would state the same failure twice
-            // (ledgered). The level is specfile-error's temporary W
-            // (issue #699, pending #702).
+            // (ledgered). The level is specfile-error's W
+            // (issue #699 levelling).
             if !parse_failure_reported {
                 self.info(out, pkg, Level::Warning, "specfile-error", &[spec_file]);
             }
@@ -4715,7 +4715,7 @@ impl SpecCheck {
         let mut sub_if = self.strip_subshell_if_depth;
         let mut fired = false;
         for stmt in split_statements(code, paren) {
-            // #1675 (fix round): the paren depth that matters is
+            // #1675: the paren depth that matters is
             // the depth at each `if`/`fi` word, not at the
             // statement's start -- a `)` closing a prior-line
             // subshell frees a top-level `if` on the same line,
@@ -8398,8 +8398,7 @@ fn strip_use_of(stmt: &str) -> Option<StripUse> {
                 // `--block-signal`/`--default-signal`/
                 // `--ignore-signal` take an OPTIONAL value
                 // (`--block-signal[=SIG]`), so the bare form
-                // never consumes the next word (OCR NO-GO on
-                // 1336e5b6).
+                // never consumes the next word.
                 skip_next = true;
             }
             i += 1;
@@ -8706,7 +8705,7 @@ struct Stmt {
 /// and parenthesis depth (operators inside `$(...)` or a subshell do
 /// not split). The recorded operator is the one *preceding* each
 /// statement. `initial` is the open-subshell depth the line
-/// continues with (#1675 fix round): a `;` splits once a `)` has
+/// continues with (#1675): a `;` splits once a `)` has
 /// closed that depth back to 0, so `fi ); strip ...` is two
 /// statements instead of one.
 #[allow(unused_assignments)] // the final cut! assigns an operator nothing reads
@@ -8882,7 +8881,7 @@ fn strip_command_word(stmt: &str, pattern_pos: bool) -> Option<&str> {
 }
 
 /// Raw words of a statement with byte offsets and whether each
-/// starts inside single or double quotes (#1675 fix round).
+/// starts inside single or double quotes (#1675).
 /// Words are whitespace-delimited; a word starting inside quotes
 /// is prose, not a command.
 fn strip_words(stmt: &str) -> Vec<(usize, usize, bool)> {
@@ -8923,7 +8922,7 @@ fn strip_words(stmt: &str) -> Vec<(usize, usize, bool)> {
 }
 
 /// A word with brace-group decoration and statement separators
-/// stripped, for keyword matching (#1675 fix round). A `%` word
+/// stripped, for keyword matching (#1675). A `%` word
 /// is a macro, not shell, so it is left alone.
 fn strip_trim(w: &str) -> &str {
     if w.starts_with('%') {
@@ -8934,7 +8933,7 @@ fn strip_trim(w: &str) -> &str {
 }
 
 /// The index just after the last `;`/`&`/`|` outside quotes in
-/// `w`, or 0 if there is none (#1675 fix round): the word after
+/// `w`, or 0 if there is none (#1675): the word after
 /// that separator starts a new command, so `hi;if` carries an
 /// `if` in command position.
 fn after_last_separator(w: &str) -> usize {
@@ -8962,7 +8961,7 @@ fn after_last_separator(w: &str) -> usize {
 }
 
 /// Whether the word at `idx` in `words` is in command position
-/// (#1675 fix round): the first command word, or one after a
+/// (#1675): the first command word, or one after a
 /// separator (`;`, `&&`, `||`, `|`, `&`), after `then`/`else`/
 /// `elif`/`do`, after a `(` or a word ending in `)` (a case
 /// pattern or a subshell close). `first_idx` is the index of the
@@ -8991,9 +8990,9 @@ fn strip_in_command_position(
 }
 
 /// The byte offsets of every `case` word in command position
-/// in a statement, in order (#1675 fix round; #1704: more than
-/// one -- a second `case` sharing the statement was untracked
-/// before). The first command word follows
+/// in a statement, in order (#1675; #1704: a statement can
+/// carry more than one `case` word, and each is tracked).
+/// The first command word follows
 /// `strip_command_word`'s skips (`!`, `env`, `if`, `do`,
 /// `then`/`else`/`elif`, assignments, and -- at pattern position
 /// -- a word ending in `)`); a later `case` counts after a
@@ -9110,7 +9109,7 @@ fn subst_case_offset(word: &str) -> Option<usize> {
 
 /// Every `if`/`fi` word in command position in a statement, with
 /// the byte offset its word starts at, for the manual-strip scan
-/// (#1675 fix round). The first command word follows
+/// (#1675). The first command word follows
 /// `effective_keyword`'s skips (`!`, `env`, `do`, `then`/`else`/
 /// `elif`, assignments) but looks inside a leading `(` instead of
 /// stopping there, so `( if ...` still yields its `if`. Later
@@ -17096,10 +17095,9 @@ Patch0: foo.patch
             );
         }
         // Quiet: the same `do if` arm split across lines -- the
-        // strip on the middle line sits inside the arm. This is the
-        // case that pins the fix: on the pre-fix code the `if`
-        // sharing its statement with `do` is missed, the depth stays
-        // 0, and the strip on the next line fires.
+        // strip on the middle line sits inside the arm. The `if`
+        // sharing its statement with `do` opens the arm depth, so
+        // the strip on the next line stays quiet.
         let do_if_multi = run_mini(
             "Name: foo\n%install\nfor f in a b; do if [ -f \"$f\" ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi; done\n",
         );
@@ -17347,12 +17345,10 @@ Patch0: foo.patch
         // cases above.
     }
 
-    /// Plusky's changes-requested on #1695 (2026-12-03): five
-    /// defects in the new manual-strip code, each pinned here
-    /// against the pre-fix behaviour first (RED), then the fix.
+    /// #1695: five manual-strip defects, each pinned here.
     #[test]
-    fn manual_strip_in_install_1695_fixround() {
-        // Finding 1: `xargs` value-taking options -- a required
+    fn manual_strip_in_install_1695() {
+        // `xargs` value-taking options -- a required
         // value (`--process-slot-var`) must be consumed, while
         // optional-value longs (`--replace`, `--eof`) never take
         // a separate word (GNU xargs: short `-I`/`-E` consume
@@ -17371,7 +17367,7 @@ Patch0: foo.patch
                 "{cmd}: {results:?}"
             );
         }
-        // Finding 2: a continuation left open at a section end
+        // A continuation left open at a section end
         // fires at the strip line, not the next section's body
         // line -- and is not dropped when the header is the last
         // line, or when an rpm conditional opens the next section.
@@ -17394,7 +17390,7 @@ Patch0: foo.patch
         let lines = lines_for(&cond_opens, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {cond_opens:?}");
         assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
-        // Finding 3: a `<<<` herestring opens no heredoc, so
+        // A `<<<` herestring opens no heredoc, so
         // the strips after it still fire.
         let herestring = run_mini(
             "Name: foo\n%install\ncat <<< word\nstrip %{buildroot}%{_bindir}/a\nstrip %{buildroot}%{_bindir}/b\n",
@@ -17406,18 +17402,18 @@ Patch0: foo.patch
         );
         assert_eq!(heredoc_delimiter("cat <<< word"), None);
         assert!(heredoc_delimiters("cat <<< word").is_empty());
-        // Finding 4: a continued strip fires at its first line.
+        // A continued strip fires at its first line.
         let continued = run_mini("Name: foo\n%install\nstrip \\\nfoo\n");
         let lines = lines_for(&continued, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {continued:?}");
         assert!(lines[0].starts_with("test.spec:3:"), "line: {}", lines[0]);
-        // Finding 5: `env` value-taking options -- the argv0
+        // `env` value-taking options -- the argv0
         // value is consumed, so `strip` is the command. The
         // signal options take an OPTIONAL value
         // (`--block-signal[=SIG]`), so the bare form never
         // consumes the next word: `env --block-signal strip f`
         // runs strip, while `env --block-signal PIPE strip f`
-        // runs PIPE (OCR NO-GO on 1336e5b6).
+        // runs PIPE.
         for cmd in [
             "env --block-signal strip f",
             "env --default-signal strip f",
@@ -17426,7 +17422,7 @@ Patch0: foo.patch
             "env -a foo strip f",
             "env --argv0 foo strip f",
             "env --argv0=foo strip f",
-            // OCR NO-GO low: `-C`/`--chdir` and `-S`/
+            // `-C`/`--chdir` and `-S`/
             // `--split-string` take required values, so their
             // value word is consumed too.
             "env -C /tmp strip f",
@@ -17535,10 +17531,9 @@ Patch0: foo.patch
                 "{spec}: {results:?}"
             );
         }
-        // Fix round (#1696): a strip on its own line inside a
+        // #1696: a strip on its own line inside a
         // plain subshell still fires -- only an `if` arm stays
-        // quiet, not the parens themselves. On the pre-fix code
-        // the `enclosed` gate swallowed it (no finding at all).
+        // quiet, not the parens themselves.
         let plain_subshell_own_line =
             run_mini("Name: foo\n%install\n( echo hi\nstrip %{buildroot}%{_bindir}/foo\n)\n");
         assert_eq!(
@@ -17546,10 +17541,9 @@ Patch0: foo.patch
             1,
             "results: {plain_subshell_own_line:?}"
         );
-        // Fix round (#1696): a `)` closing a prior-line subshell
+        // #1696: a `)` closing a prior-line subshell
         // must not swallow a top-level `if` on the same line --
-        // the arm strip stays quiet. On the pre-fix code the `if`
-        // never opened the depth and the arm strip fired.
+        // the arm strip stays quiet.
         for spec in [
             "Name: foo\n%install\n( echo hi\n) if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
             "Name: foo\n%install\n( echo hi\n) ; if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi\n",
@@ -17560,11 +17554,11 @@ Patch0: foo.patch
                 "{spec}: {results:?}"
             );
         }
-        // Fix round (#1696): the `fi` and the `)` sharing a line
+        // #1696: the `fi` and the `)` sharing a line
         // with a trailing strip must not swallow it -- the arm
         // strip stays quiet, the unconditional strip after the
         // subshell fires (exactly one finding, the trailing
-        // strip). On the pre-fix code there was no finding at all.
+        // strip).
         let fi_close_trailing = run_mini(
             "Name: foo\n%install\n( if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/foo\nfi ); strip %{buildroot}%{_bindir}/bar\n",
         );
@@ -17573,12 +17567,9 @@ Patch0: foo.patch
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
         // Same, with the `if` and its arm strip sharing a line
         // -- the `fi` still closes the subshell `if`, so the
-        // trailing strip fires. On the pre-fix code the `if`
-        // opened the top-level depth (judged at its statement's
-        // entry depth) while the `fi` closed the subshell depth
-        // (judged at its own statement's entry depth), leaving
-        // the top-level depth open and swallowing the trailing
-        // strip. A whole subshell `if` on one line cannot pin
+        // trailing strip fires. The `if` and the `fi` are judged
+        // at their own statements' entry depths. A whole subshell
+        // `if` on one line cannot pin
         // this -- the `if` and `fi` pair up within one statement
         // and the entry-depth distinction washes out.
         let fi_close_trailing_if_line = run_mini(
@@ -17587,12 +17578,11 @@ Patch0: foo.patch
         let lines = lines_for(&fi_close_trailing_if_line, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {fi_close_trailing_if_line:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a nested `case` sharing the outer
+        // #1696: a nested `case` sharing the outer
         // pattern line still opens tracking -- its pattern `)`
         // must not drain the paren depth, so the subshell's `fi`
         // must not close the outer `if` and the strip in the
-        // outer arm stays quiet. On the pre-fix code the `/bar`
-        // strip fired.
+        // outer arm stays quiet.
         let nested_case_same_line = run_mini(
             "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $a in\n*) case $b in\n*) echo hi ;;\nesac ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
         );
@@ -17600,9 +17590,9 @@ Patch0: foo.patch
             !has(&nested_case_same_line, "manual-strip-in-install"),
             "results: {nested_case_same_line:?}"
         );
-        // Fix round (#1696) guards: a subshell `if` buried after
+        // #1696 guards: a subshell `if` buried after
         // a `;` still opens its arm -- the strip before it fires,
-        // the arm strip stays quiet (identical pre/post-fix).
+        // the arm strip stays quiet.
         let buried_if = run_mini(
             "Name: foo\n%install\n( strip %{buildroot}%{_bindir}/foo; if [ -f x ]; then\nstrip %{buildroot}%{_bindir}/bar\nfi )\n",
         );
@@ -17612,7 +17602,7 @@ Patch0: foo.patch
         // A `case` with two patterns inside a subshell -- the
         // second pattern `)` must not drain the paren depth even
         // though the `;;` ending the first arm is cut away by the
-        // statement split (identical pre/post-fix).
+        // statement split.
         let two_pattern_subshell_case = run_mini(
             "Name: foo\n%install\nif [ -f x ]; then\n( if [ -f y ]; then\ncase $a in\n*) echo hi ;;\n*) echo bye ;;\nesac\nstrip %{buildroot}%{_bindir}/foo\nfi )\nstrip %{buildroot}%{_bindir}/bar\nfi\n",
         );
@@ -17622,15 +17612,14 @@ Patch0: foo.patch
         );
         // A strip after another command in a `case` arm stays
         // quiet -- the arm runs only when its pattern matches --
-        // while the strip after the subshell still fires
-        // (identical pre/post-fix).
+        // while the strip after the subshell still fires.
         let case_arm_strip = run_mini(
             "Name: foo\n%install\n( case $a in\n*) echo hi; strip %{buildroot}%{_bindir}/foo ;;\nesac )\nstrip %{buildroot}%{_bindir}/bar\n",
         );
         let lines = lines_for(&case_arm_strip, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {case_arm_strip:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a nested `case` must not lose the
+        // #1696: a nested `case` must not lose the
         // outer arm state -- the inner `esac` clears only the
         // inner level, so the outer-arm strip stays quiet and the
         // strip after the outer `esac` fires.
@@ -17640,7 +17629,7 @@ Patch0: foo.patch
         let lines = lines_for(&nested_case_outer_arm, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {nested_case_outer_arm:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a `case` buried after a `;` in the
+        // #1696: a `case` buried after a `;` in the
         // same statement still opens a pattern list -- its pattern
         // `)` must not drain the paren depth, so the subshell's
         // `fi` must not close the outer `if` and the strips in
@@ -17652,7 +17641,7 @@ Patch0: foo.patch
             !has(&buried_case_semi, "manual-strip-in-install"),
             "results: {buried_case_semi:?}"
         );
-        // Fix round (#1696): a keyword glued to a `;` (`;if`)
+        // #1696: a keyword glued to a `;` (`;if`)
         // opens the arm like the spaced `; if` does -- the arm
         // strip stays quiet.
         let glued_semi_if = run_mini(
@@ -17711,7 +17700,7 @@ Patch0: foo.patch
         let lines = lines_for(&star_arm_own_line, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {star_arm_own_line:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a `case` with its patterns and a
+        // #1696: a `case` with its patterns and a
         // trailing strip on one line -- the trailing unconditional
         // strip still fires (the pattern `)` must not drive the
         // statement splitter's depth below zero).
@@ -17721,7 +17710,7 @@ Patch0: foo.patch
         let lines = lines_for(&one_line_case_trailing, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {one_line_case_trailing:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a strip sharing its statement with
+        // #1696: a strip sharing its statement with
         // a trailing `;;` is judged under the arm state on entry
         // -- it stays quiet, and the strip after the case fires.
         let arm_strip_trailing_semi = run_mini(
@@ -17730,7 +17719,7 @@ Patch0: foo.patch
         let lines = lines_for(&arm_strip_trailing_semi, "manual-strip-in-install");
         assert_eq!(lines.len(), 1, "results: {arm_strip_trailing_semi:?}");
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
-        // Fix round (#1696): a `$(` command substitution at
+        // #1696: a `$(` command substitution at
         // pattern position is not a `(foo)` pattern opener -- its
         // `)` balances it, so the outer-arm strip stays quiet.
         let subst_pat = run_mini(
@@ -17740,7 +17729,7 @@ Patch0: foo.patch
             !has(&subst_pat, "manual-strip-in-install"),
             "results: {subst_pat:?}"
         );
-        // Fix round (#1696): an `if)` word at pattern position is
+        // #1696: an `if)` word at pattern position is
         // a case pattern, not an `if` keyword -- the trailing
         // unconditional strip still fires.
         let if_pat = run_mini(
@@ -17765,10 +17754,7 @@ Patch0: foo.patch
         assert!(lines[0].contains("/bar"), "line: {}", lines[0]);
         // #1699 LOW: a subshell ending with `esac)` -- the `)`
         // closes the subshell, so the `fi` closes the top-level
-        // `if` and the trailing strip fires. Pre-fix the swallowed
-        // `)` keeps the paren depth high, the `fi` lands at
-        // subshell level, the top `if` never closes, and the strip
-        // is missed.
+        // `if` and the trailing strip fires.
         let esac_glued_close = run_mini(
             "Name: foo\n%install\nif [ -f x ]; then\n( case $a in\n*) case $b in\n*) echo hi ;;\nesac)\nesac\nfi\nstrip %{buildroot}%{_bindir}/foo\n",
         );
