@@ -104,3 +104,12 @@ extend-words = { patern = "patern" }
 [type.rpmbuild-ba-flag]
 extend-glob = ["**/build-fixtures-lib.sh"]
 extend-words = { ba = "ba" }
+
+# verison, platfrom, versoin and versionn are deliberate misspellings in
+# the marker misspelling tests in python.rs: a misspelled variable name
+# is exactly what the unrecognized-name rejection exists to catch
+# (plusky CR 6401833728 comment 2). Scoped to that file so the
+# allow-list does not silence real typos repo-wide.
+[type.marker-misspelling-fixture]
+extend-glob = ["**/python.rs"]
+extend-words = { verison = "verison", platfrom = "platfrom", versoin = "versoin", versionn = "versionn" }
