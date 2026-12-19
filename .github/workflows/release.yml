@@ -522,13 +522,15 @@ jobs:
 
   # Opens the post-release development bump (X.Y.Z -> X.Y.(Z+1)) as a PR
   # with auto-merge on, so main stops carrying the shipped version as
-  # soon as a tagged release or manual crates.io publish is out. The PR
-  # still needs its human approval,
-  # and CI on a bot-opened PR waits for a maintainer's "Approve and run
-  # workflows". Lives here rather than in a workflow triggered by the
-  # release event, because events the GITHUB_TOKEN creates start no other
-  # workflow. A failure leaves the published release as it is: re-running
-  # the job updates the same branch and PR.
+  # soon as a tagged release or manual crates.io publish is out. The
+  # shared post-release-bump action pushes and opens the PR with
+  # secrets.LOCKFILE_REFRESH_PAT, so CI runs on the bump PR; the PR
+  # still needs its human approval. Lives here rather than in a
+  # workflow triggered by the release event, because events the
+  # GITHUB_TOKEN creates start no other workflow. A failure leaves the
+  # published release as it is: re-running the job reuses the same
+  # branch and PR, and a maintainer's fix on the open bump PR is never
+  # overwritten.
   post-release-bump:
     if: >-
       ${{ !cancelled() &&
@@ -540,106 +542,38 @@ jobs:
     needs: [check-version, publish-crates, release]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    # Writes authenticate with the PAT input; the job token only reads.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
-      - name: Compute the next development version
-        id: next
-        env:
-          RELEASED: ${{ needs.check-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASED" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "next=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((10#${BASH_REMATCH[3]} + 1))" >> "$GITHUB_OUTPUT"
-          else
-            echo "pre-release $RELEASED: no post-release bump"
-          fi
-      # No stored token: the build scripts below run third-party code. The
-      # push authenticates through gh's credential helper from GH_TOKEN.
+      # No stored token: the bump script runs third-party build code.
+      # Full history: the shared action creates a branch, commits and
+      # pushes from this checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.next.outputs.next
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: Check main still carries the released version
-        id: current
-        if: steps.next.outputs.next
-        env:
-          RELEASED: ${{ needs.check-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          current=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          test -n "$current" || { echo "no [workspace.package] version found on main" >&2; exit 1; }
-          if [ "$current" = "$RELEASED" ]; then
-            echo "bump=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "main already carries $current; nothing to bump"
-          fi
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        if: steps.current.outputs.bump
         with:
           toolchain: 1.99.0
       - name: Install RPM development headers
-        if: steps.current.outputs.bump
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
-      - name: Bump every version surface
-        if: steps.current.outputs.bump
-        env:
-          NEXT: ${{ steps.next.outputs.next }}
-        run: bash scripts/bump-version.sh "$NEXT"
-      - name: Open the bump PR with auto-merge
-        if: steps.current.outputs.bump
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
-          NEXT: ${{ steps.next.outputs.next }}
-          RELEASED: ${{ needs.check-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          gh auth setup-git --hostname github.com
-          branch="release/bump-$NEXT"
-          title="chore(release): bump to $NEXT for post-release development"
-          # Stage only the version surfaces and the generated docs: make gen
-          # ran third-party build code, and anything else it touched must
-          # fail the job rather than ride along in a version-bump PR.
-          git add Cargo.toml Cargo.lock \
-            crates/rpmcrab/Cargo.toml crates/rpmcrab-core/Cargo.toml \
-            crates/rpmcrab/man crates/rpmcrab/completions
-          stray=$(git status --porcelain | grep -v '^[AMD] ' || true)
-          if [ -n "$stray" ]; then
-            echo "::error::the bump changed files outside the version surfaces:" >&2
-            echo "$stray" >&2
-            exit 1
-          fi
-          # A rerun finds the branch already pushed: it is left as is, so a
-          # maintainer's fix on the open bump PR is never overwritten, and
-          # the job only makes sure the PR and its auto-merge exist.
-          # ls-remote --exit-code: 0 = exists, 2 = absent, anything else is
-          # a real failure that must not read as "absent".
-          rc=0
-          git ls-remote --exit-code --heads origin "$branch" >/dev/null || rc=$?
-          case "$rc" in
-            0) echo "$branch already exists; leaving it as is" ;;
-            2)
-              git -c user.name=github-actions -c user.email=github-actions@github.com \
-                checkout -b "$branch"
-              git -c user.name=github-actions -c user.email=github-actions@github.com \
-                commit -m "$title"
-              git push -u origin "$branch"
-              ;;
-            *) echo "::error::git ls-remote failed ($rc)" >&2; exit 1 ;;
-          esac
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            body="$RELEASED is published on crates.io; main moves to $NEXT for post-release development. Opened by the release workflow."
-          else
-            body="v$RELEASED is out; main moves to $NEXT for post-release development. Opened by the release workflow."
-          fi
-          # --head matches fork PRs by branch name too: only this repo's
-          # own branch may receive auto-merge.
-          pr=$(gh pr list --head "$branch" --json number,isCrossRepository \
-            --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
-          if [ -z "$pr" ]; then
-            pr=$(gh pr create --base main --head "$branch" --title "$title" --body "$body")
-          fi
-          gh pr merge "$pr" --auto --rebase
+      - uses: geckonia/shared-ci-actions/post-release-bump@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+        with:
+          token: ${{ secrets.LOCKFILE_REFRESH_PAT }}
+          released: ${{ needs.check-version.outputs.version }}
+          paths: |
+            Cargo.toml
+            Cargo.lock
+            crates/rpmcrab/Cargo.toml
+            crates/rpmcrab-core/Cargo.toml
+            crates/rpmcrab/man
+            crates/rpmcrab/completions
+          allowed: |
+            ^Cargo\.toml$
+            ^Cargo\.lock$
+            ^crates/rpmcrab/Cargo\.toml$
+            ^crates/rpmcrab-core/Cargo\.toml$
+            ^crates/rpmcrab/man/[^/]*\.1$
+            ^crates/rpmcrab/completions/[^/]*$

@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      - uses: geckonia/shared-ci-actions/dependency-review@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure

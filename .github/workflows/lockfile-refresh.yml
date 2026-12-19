@@ -3,8 +3,8 @@
 # `cargo update` picks up the latest compatible versions, including
 # transitive-only updates Dependabot never proposes (it only bumps
 # direct Cargo.toml dependencies). Runs weekly, Mondays 05:00 UTC (the same slot as the
-# other Geckonia repos; this repo has no freshness.yml yet, so
-# nothing validates the refreshed lockfile weekly).
+# other Geckonia repos; freshness.yml validates the lockfile against
+# the default branch on its own schedule).
 #
 # The branch is pushed and the PR opened with secrets.LOCKFILE_REFRESH_PAT
 # (a dedicated fine-grained PAT: contents:write and
@@ -173,7 +173,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: stable
-      - name: Refresh Cargo.lock and open PR if changed
+      - name: Refresh Cargo.lock and push if changed
+        id: refresh
         env:
           # gh authenticates with the PAT in this step, so the PR it
           # opens triggers workflows like any other change. Scoped to
@@ -272,15 +273,37 @@ jobs:
             # would overwrite it.
             git push origin "${branch}"
           fi
-          # Updated crates for the PR body, parsed from the lockfile
-          # diff by .github/workflows/lockfile-crates.awk — not from
-          # `cargo update` human output, whose format is unstable.
-          git diff "origin/${DEFAULT_BRANCH}...HEAD" -- Cargo.lock | awk -f .github/workflows/lockfile-crates.awk > /tmp/updated.txt
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+      # Updated crates for the PR body, parsed from the lockfile
+      # diff by the shared lockfile-crates action — not from
+      # `cargo update` human output, whose format is unstable.
+      - uses: geckonia/shared-ci-actions/lockfile-crates@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          base: origin/${{ github.event.repository.default_branch }}
+          output: /tmp/updated.txt
+      - name: Open or update the refresh PR
+        if: steps.refresh.outputs.changed == 'true'
+        env:
+          # gh authenticates with the PAT in this step, so the PR it
+          # opens triggers workflows like any other change. Scoped to
+          # this step only (not the job): it runs after all
+          # third-party actions, and checkout persisted no
+          # credentials, so the PAT is never visible to them.
+          GH_TOKEN: ${{ secrets.LOCKFILE_REFRESH_PAT }}
+        run: |
+          set -euo pipefail
+          # Fail closed on an empty default branch: the PR base
+          # below would silently resolve to an empty ref.
+          if [ -z "${DEFAULT_BRANCH}" ]; then echo "::error::DEFAULT_BRANCH is empty; refusing to guess the default branch." >&2; exit 1; fi
+          branch="lockfile-refresh"
           {
             echo "Refresh Cargo.lock to the latest compatible versions, including transitive-only updates Dependabot never proposes (it only bumps direct Cargo.toml dependencies)."
             echo ""
             echo "Updated crates:"
             if [ -s /tmp/updated.txt ]; then cat /tmp/updated.txt; else echo "- (lockfile entries changed; see the diff)"; fi
+            echo ""
+            echo "freshness.yml validates the lockfile against the default branch on its own schedule."
             echo ""
             echo "If a Dependabot PR covers the same entries, close whichever goes stale first."
           } > /tmp/pr-body.md
