@@ -301,7 +301,7 @@ impl Spellchecker {
             }
 
             // Skip words with digits adjacent, matching the reference's
-// digit tokenizing.
+            // digit tokenizing.
             if has_digit_adjacent(&normalized, *byte_offset, word_end) {
                 continue;
             }

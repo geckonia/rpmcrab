@@ -3533,7 +3533,7 @@ mod tests {
     #[test]
     fn license_trailing_tail_after_with_is_validated() {
         // The `and MIT` tail after a WITH expression is validated, not
-// dropped.
+        // dropped.
         let results =
             license_findings("GPL-2.0-only WITH Classpath-exception-2.0 and BogusLicense");
         let errors = invalid_license_findings(results);

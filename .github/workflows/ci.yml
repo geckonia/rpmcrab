@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/shared-ci-actions/narration-check@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+      - uses: geckonia/shared-ci-actions/narration-check@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
         with:
           scan: both
           allowlist-file: .narration-allowlist
@@ -38,10 +38,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
       # The cargo cache holds librpm-sys bindgen output, which is built
       # against the system RPM headers: it is only valid for one OS
       # release. Fold the runner OS release into the rust-cache key so a
@@ -52,11 +48,6 @@ jobs:
         run: |
           . /etc/os-release
           echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        with:
-          workspaces: . -> target
-          prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
       # librpm-sys generates bindings with bindgen, so the build needs the RPM
       # development headers on the default search paths; the tests also need the
       # `rpm` CLI (signature check) and `file` (libmagic). Extraction is
@@ -80,14 +71,22 @@ jobs:
       # en_US pair (the same source openSUSE packages from).
       - name: Install hunspell dictionaries
         run: sudo bash scripts/install-hunspell-dicts.sh /usr/share/hunspell
-      - run: cargo fmt --all -- --check
-      # The second clippy line is not optional: --all-targets skips the
-      # feature-gated rpmcrab-gen bin unless gen is enabled.
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --workspace --all-targets --features gen --locked -- -D warnings
       - run: bash scripts/check-rust-layering.sh
       - run: bash scripts/check-version-consistency.sh
-      - run: cargo test --workspace --all-targets --locked
+      # The extra clippy leg is not optional: --all-targets skips the
+      # feature-gated rpmcrab-gen bin unless gen is enabled. The gen-bin
+      # leg runs that bin's tests, which the workspace test leg skips
+      # for the same reason.
+      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          cache: "true"
+          cache-prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
+          checks: fmt,clippy,test
+          extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
+          gen-bin: rpmcrab-gen
+          gen-package: rpmcrab
 
   # Platform spread: Homebrew ships librpm, so the crate builds natively on
   # macOS too. Clippy runs here as well, as a preventive leg: it is not
@@ -102,17 +101,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: stable
-          components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        with:
-          workspaces: . -> target
       # Homebrew's rpm formula provides librpm and the headers.
       # librpm-sys links bare -lrpm/-lrpmio and bindgen needs the headers, so
-      # the test step below derives both locations from pkg-config with the
+      # the export step below derives both locations from pkg-config with the
       # same script contributors use locally (scripts/dev-env.sh).
       # HOMEBREW_NO_AUTO_UPDATE=1 skips Homebrew's auto-update on every
       # install, which is pure overhead on a fresh runner.
@@ -132,16 +123,22 @@ jobs:
       # looks in /opt/homebrew/share/hunspell on Apple Silicon Macs.
       - name: Install hunspell dictionaries
         run: sudo bash scripts/install-hunspell-dicts.sh /opt/homebrew/share/hunspell
-      # The second clippy line is not optional: --all-targets skips the
-      # feature-gated rpmcrab-gen bin unless gen is enabled. Both lines
-      # need the dev-env eval: bindgen reads the Homebrew headers.
-      - run: |
+      # Export the bindgen/linker locations for the shared check step:
+      # a step-local eval cannot reach the composite action's steps.
+      - name: Export librpm build environment
+        run: |
           eval "$(bash scripts/dev-env.sh)"
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy --workspace --all-targets --features gen --locked -- -D warnings
-      - run: |
-          eval "$(bash scripts/dev-env.sh)"
-          cargo test --workspace --all-targets --locked
+          printf 'BINDGEN_EXTRA_CLANG_ARGS=%s\n' "$BINDGEN_EXTRA_CLANG_ARGS" >> "$GITHUB_ENV"
+          printf 'LIBRARY_PATH=%s\n' "$LIBRARY_PATH" >> "$GITHUB_ENV"
+      # The extra clippy leg is not optional: --all-targets skips the
+      # feature-gated rpmcrab-gen bin unless gen is enabled.
+      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: stable
+          components: clippy
+          cache: "true"
+          checks: clippy,test
+          extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
 
   # Devel (beta) compiler, non-failing: an early-warning leg for upcoming
   # toolchain breaks. rust-toolchain.toml outranks the dtolnay default, so the
@@ -156,10 +153,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: beta
-          components: rustfmt, clippy
       # The cargo cache holds librpm-sys bindgen output, which is built
       # against the system RPM headers: it is only valid for one OS
       # release. Fold the runner OS release into the rust-cache key so a
@@ -170,14 +163,6 @@ jobs:
         run: |
           . /etc/os-release
           echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        with:
-          workspaces: . -> target
-          prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
-          # Cache on failure: with main the only cache writer, a beta
-          # break would otherwise freeze the cache.
-          cache-on-failure: true
       # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
       # iff non-x86_64]) - no distro dimension. Fold the runner OS release into
       # `version` so a floating `ubuntu-latest` image (24.04 -> 26.04) never
@@ -197,13 +182,19 @@ jobs:
       # en_US pair (the same source openSUSE packages from).
       - name: Install hunspell dictionaries
         run: sudo bash scripts/install-hunspell-dicts.sh /usr/share/hunspell
-      - name: Assert beta toolchain
-        run: |
-          rustc --version
-          rustc --version | grep -q beta
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --workspace --all-targets --features gen --locked -- -D warnings
-      - run: cargo test --workspace --all-targets --locked
+      # The shared action installs beta, asserts it against
+      # rustc --version, and runs the extra gen clippy leg.
+      # Cache on failure: with main the only cache writer, a beta
+      # break would otherwise freeze the cache.
+      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: beta
+          components: rustfmt, clippy
+          cache: "true"
+          cache-prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
+          cache-on-failure: "true"
+          checks: clippy,test
+          extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
 
   rust-msrv:
     runs-on: ubuntu-latest
@@ -227,22 +218,19 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/read-rust-version@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+      - uses: geckonia/shared-ci-actions/read-rust-version@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
         id: msrv
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: ${{ steps.msrv.outputs.value }}
       # The shared read-rust-version step exports RUSTUP_TOOLCHAIN, which
-      # outranks rust-toolchain.toml; assert the MSRV is actually used.
-      - name: Assert MSRV toolchain
-        run: |
-          rustc --version
-          rustc --version | grep -q "${{ steps.msrv.outputs.value }}"
+      # outranks rust-toolchain.toml; the shared check action installs
+      # the MSRV toolchain and asserts it is the one in use.
       # cargo check, not build, over --all-targets: an MSRV break in test code
       # or a dev-dependency otherwise passes here and only bites a contributor.
       # --features gen so the feature-gated rpmcrab-gen bin is checked too.
-      - name: cargo check at MSRV
-        run: cargo check --workspace --all-targets --features gen --locked
+      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: ${{ steps.msrv.outputs.value }}
+          checks: check
+          check-args: --workspace --all-targets --features gen --locked
 
   rust-deny:
     runs-on: ubuntu-latest
@@ -251,15 +239,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: stable
-      # The shared freshness action installs the pinned cargo-deny and
-      # runs it by installed path. Do not force --all-features on an
-      # empty graph (see deny.toml); feature selection stays there.
-      - uses: geckonia/shared-ci-actions/freshness@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
-        with:
-          checks: deny
+      # The shared action runs the pinned cargo-deny prebuilt, verified
+      # by sha256. Do not force --all-features on an empty graph (see
+      # deny.toml); feature selection stays there.
+      - uses: geckonia/shared-ci-actions/rust-deny@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
 
   # The man page and shell completions are checked in under
   # crates/rpmcrab/{man,completions}; regenerate them from the clap Command
@@ -310,7 +293,7 @@ jobs:
       # worktree keeps it independent of the drift check below, so it runs
       # first and a drift failure cannot hide it.
       - run: python3 scripts/test_bump_version.py
-      - uses: geckonia/shared-ci-actions/assets-drift@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+      - uses: geckonia/shared-ci-actions/assets-drift@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
         with:
           gen-bin: rpmcrab-gen
           package: rpmcrab
@@ -518,9 +501,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: stable
       # The cargo cache holds librpm-sys bindgen output, which is built
       # against the system RPM headers: it is only valid for one OS
       # release. Fold the runner OS release into the rust-cache key so a
@@ -531,10 +511,6 @@ jobs:
         run: |
           . /etc/os-release
           echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
-          prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
       # The lib links librpm, so compiling its tests needs the RPM headers.
       # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
       # iff non-x86_64]) - no distro dimension. Fold the runner OS release into
@@ -551,4 +527,10 @@ jobs:
         with:
           packages: librpm-dev rpm file pkg-config
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - run: cargo test -p rpmcrab-core --lib --locked description_coverage
+      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: stable
+          cache: "true"
+          cache-prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
+          checks: test
+          test-args: -p rpmcrab-core --lib --locked description_coverage

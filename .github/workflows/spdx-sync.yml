@@ -73,13 +73,13 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        if: steps.diff.outputs.changed == 'true'
-        with:
-          toolchain: stable
       - name: Check the regenerated list compiles
         if: steps.diff.outputs.changed == 'true'
-        run: cargo check -p rpmcrab-core --locked
+        uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          toolchain: stable
+          checks: check
+          check-args: -p rpmcrab-core --locked
       - name: Open refresh PR
         if: steps.diff.outputs.changed == 'true'
         env:
