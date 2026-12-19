@@ -75,7 +75,7 @@ jobs:
           version: ${{ steps.apt-cache-version.outputs.version }}
       - name: Check the regenerated list compiles
         if: steps.diff.outputs.changed == 'true'
-        uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: stable
           checks: check

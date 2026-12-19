@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/shared-ci-actions/narration-check@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/narration-check@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           scan: both
           allowlist-file: .narration-allowlist
@@ -77,7 +77,7 @@ jobs:
       # feature-gated rpmcrab-gen bin unless gen is enabled. The gen-bin
       # leg runs that bin's tests, which the workspace test leg skips
       # for the same reason.
-      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -132,7 +132,7 @@ jobs:
           printf 'LIBRARY_PATH=%s\n' "$LIBRARY_PATH" >> "$GITHUB_ENV"
       # The extra clippy leg is not optional: --all-targets skips the
       # feature-gated rpmcrab-gen bin unless gen is enabled.
-      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: stable
           components: clippy
@@ -186,7 +186,7 @@ jobs:
       # rustc --version, and runs the extra gen clippy leg.
       # Cache on failure: with main the only cache writer, a beta
       # break would otherwise freeze the cache.
-      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: beta
           components: rustfmt, clippy
@@ -218,7 +218,7 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/read-rust-version@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/read-rust-version@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         id: msrv
       # The shared read-rust-version step exports RUSTUP_TOOLCHAIN, which
       # outranks rust-toolchain.toml; the shared check action installs
@@ -226,7 +226,7 @@ jobs:
       # cargo check, not build, over --all-targets: an MSRV break in test code
       # or a dev-dependency otherwise passes here and only bites a contributor.
       # --features gen so the feature-gated rpmcrab-gen bin is checked too.
-      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: ${{ steps.msrv.outputs.value }}
           checks: check
@@ -242,7 +242,7 @@ jobs:
       # The shared action runs the pinned cargo-deny prebuilt, verified
       # by sha256. Do not force --all-features on an empty graph (see
       # deny.toml); feature selection stays there.
-      - uses: geckonia/shared-ci-actions/rust-deny@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-deny@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
 
   # The man page and shell completions are checked in under
   # crates/rpmcrab/{man,completions}; regenerate them from the clap Command
@@ -293,7 +293,7 @@ jobs:
       # worktree keeps it independent of the drift check below, so it runs
       # first and a drift failure cannot hide it.
       - run: python3 scripts/test_bump_version.py
-      - uses: geckonia/shared-ci-actions/assets-drift@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/assets-drift@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           gen-bin: rpmcrab-gen
           package: rpmcrab
@@ -527,7 +527,7 @@ jobs:
         with:
           packages: librpm-dev rpm file pkg-config
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/rust-checks@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/rust-checks@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           toolchain: stable
           cache: "true"
