@@ -1,0 +1,35 @@
+# Debug re-run: when a ci run fails, re-run its failed jobs once
+# with debug logging on, so nobody has to commit debug
+# changes to diagnose a red run.
+#
+# Guards: only a failure or timeout conclusion, only the first
+# attempt, only the ci workflow. release is deliberately excluded:
+# a failed release re-run could re-publish.
+name: debug-rerun
+
+on:
+  workflow_run:
+    workflows: ["ci"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun-failed:
+    if: >-
+      ${{ (github.event.workflow_run.conclusion == 'failure'
+      || github.event.workflow_run.conclusion == 'timed_out')
+      && github.event.workflow_run.run_attempt == 1
+      && github.event.workflow_run.name != 'debug-rerun' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: geckonia/shared-ci-actions/debug-rerun@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+          conclusion: ${{ github.event.workflow_run.conclusion }}
+          run-attempt: ${{ github.event.workflow_run.run_attempt }}
+          workflow-name: ${{ github.event.workflow_run.name }}
