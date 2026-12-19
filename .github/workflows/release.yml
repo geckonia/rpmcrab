@@ -1,11 +1,15 @@
 ---
 # Release: build binaries, sign them, create the GitHub release.
 #
-# Triggered by a bare `v`-prefixed tag (v0.9.0; pre-release tags are
-# not supported). The version is the tag minus the `v` and must equal
-# [workspace.package] version in Cargo.toml, or the run
-# fails before building anything. A manual workflow_dispatch run builds by
-# default (dry-run): artifacts land on the run and no release is created.
+# Triggered by a `v`-prefixed tag: v0.9.0, or a pre-release tag
+# v0.9.0-rc.1. The version is the tag minus the `v` and must match
+# [workspace.package] version in Cargo.toml (a pre-release tag
+# matches the base version or the full pre-release version), and
+# the tag commit must tip main, or the run fails before building
+# anything. A pre-release tag creates a GitHub pre-release only:
+# crates.io publishing and the post-release bump are skipped, so
+# a release candidate never burns the stable version. A manual
+# workflow_dispatch run builds by default (dry-run): artifacts land on the run and no release is created.
 # Setting publish_crates on a manual run from main publishes that exact
 # tree version to crates.io without creating a GitHub release, then opens
 # the same X.Y.(Z+1) development bump PR as a tagged release. Publishing
@@ -15,13 +19,15 @@
 # is not yanked and its crates.io checksum matches the package built
 # from this exact tree.
 #
-# Signing: when the `GPG_PRIVATE_KEY` secret holds the dedicated signing
-# SUBKEY (ASCII-armored; never the primary key) and
-# `GPG_SIGNING_FINGERPRINT` pins that subkey, every tarball and the
-# checksums file get a detached `.asc` signature. Without the secret the
-# release fails: a missing or rotated secret must not silently downgrade
-# every artifact to unsigned. Shipping unsigned takes the explicit
-# opt-in repository variable `ALLOW_UNSIGNED_RELEASE=true`.
+# Signing is standard, with no opt-out: the `GPG_PRIVATE_KEY`
+# secret holds the dedicated signing SUBKEY (ASCII-armored; never
+# the primary key), `GPG_PASSPHRASE` its passphrase,
+# `GPG_SIGNING_FINGERPRINT` pins that subkey, and the
+# `GPG_PUBLIC_KEY` repository variable holds the public key the
+# signatures verify against. Every published file gets a detached
+# `.asc` signature and attestation covers the primary assets; a
+# missing secret or variable fails the release instead of
+# shipping unsigned.
 #
 # crates.io publishing uses Trusted Publishing (OIDC), never a stored
 # registry token. Configuration is a precondition, not a follow-up:
@@ -47,10 +53,11 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (e.g. 0.9.0). Must equal the manifest version.'
+        description: 'Version to build (e.g. 0.9.0 or 0.9.0-rc.1). Must match the manifest version.'
         required: true
       publish_crates:
         description: 'Publish this exact main tree version to crates.io (no GitHub release).'
@@ -82,10 +89,16 @@ jobs:
             echo "publish_crates is only allowed from main, not $GITHUB_REF" >&2
             exit 1
           fi
-      - uses: geckonia/shared-ci-actions/check-version@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
+      - uses: geckonia/shared-ci-actions/check-version@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         id: version
         with:
           version: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+          # Tag runs and a manual crates.io publish must tip main;
+          # a dry-run dispatch may build any ref.
+          require-main-tip: ${{ github.event_name == 'push' || inputs.publish_crates }}
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          sha: ${{ github.sha }}
           inherit-members: |
             crates/rpmcrab/Cargo.toml
             crates/rpmcrab-core/Cargo.toml
@@ -118,25 +131,18 @@ jobs:
       # state can never influence published artifacts.
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
-      - name: Build
-        run: cargo build --release --locked -p rpmcrab --target ${{ matrix.target }}
-      - name: Package
+      # The shared action builds this leg and packages the binary
+      # with LICENSE and README.md at the tarball root, plus a
+      # per-asset .sha256 beside the tarball.
+      - name: Build and package
         id: package
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ needs.check-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          version="$PACKAGE_VERSION"
-          target="${{ matrix.target }}"
-          stage="dist-$target"
-          mkdir -p "$stage"
-          cp "target/$target/release/rpmcrab" "$stage/"
-          cp LICENSE README.md "$stage/"
-          out="rpmcrab-${version}-${target}.tar.gz"
-          tar -czf "$out" -C "$stage" rpmcrab LICENSE README.md
-          shasum -a 256 "$out" > "$out.sha256"
-          echo "asset=$out" >> "$GITHUB_OUTPUT"
+        uses: geckonia/shared-ci-actions/release-package@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+        with:
+          name: rpmcrab
+          version: ${{ needs.check-version.outputs.version }}
+          target: ${{ matrix.target }}
+          binaries: rpmcrab
+          build-command: cargo build --release --locked -p rpmcrab --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
@@ -183,7 +189,7 @@ jobs:
           mkdir -p /tmp/candidate
           tar -xzf dist/rpmcrab-*.tar.gz -C /tmp/candidate
           /tmp/candidate/rpmcrab --version
-      # The baseline is the previous release's source, rebuilt on this
+      # The baseline is the previous stable release's source, rebuilt on this
       # runner: the published binary links the librpm SONAME of the
       # runner it was built on, and a rebuild links this runner's
       # SONAME like the candidate does. Resolution and build failures
@@ -203,7 +209,7 @@ jobs:
           set -euo pipefail
           gh api "repos/${{ github.repository }}/releases?per_page=30" > /tmp/releases.json
           tag="$(jq -r --arg cur "$CANDIDATE_TAG" \
-            '[.[] | select(.draft | not) | .tag_name | select(. != $cur)] | first // empty' \
+            '[.[] | select(.draft | not) | select(.prerelease | not) | .tag_name | select(. != $cur)] | first // empty' \
             /tmp/releases.json)"
           if [ -z "$tag" ]; then
             echo "no previous release found; the gate will report no-baseline"
@@ -259,7 +265,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.publish_crates &&
       github.ref == 'refs/heads/main' &&
       needs.benchmark.result == 'skipped')) &&
-      (github.event_name == 'push' ||
+      ((github.event_name == 'push' &&
+      !contains(needs.check-version.outputs.version, '-')) ||
       (inputs.publish_crates && github.ref == 'refs/heads/main')) }}
     needs: [check-version, build, benchmark]
     concurrency:
@@ -372,7 +379,7 @@ jobs:
       # version already live; the preflight above has already refused
       # a yanked or checksum-divergent registry state and dry-run
       # every missing crate before any upload burns a version.
-      - uses: geckonia/shared-ci-actions/crates-publish@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
+      - uses: geckonia/shared-ci-actions/crates-publish@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         with:
           crates: |
             rpmcrab-core
@@ -381,11 +388,16 @@ jobs:
           token: ${{ steps.auth.outputs.token }}
 
   release:
-    # Tag pushes only, and only after crates.io has the same version: a
-    # dispatch run never creates a GitHub release.
+    # Tag pushes only: a stable tag only after crates.io has the
+    # same version, a pre-release tag directly after the benchmark
+    # gate (crates.io is skipped). A dispatch run never creates a
+    # GitHub release.
     if: >-
       ${{ !cancelled() && github.event_name == 'push' &&
-      needs.publish-crates.result == 'success' }}
+      (needs.publish-crates.result == 'success' ||
+      (contains(needs.check-version.outputs.version, '-') &&
+      needs.publish-crates.result == 'skipped' &&
+      needs.benchmark.result == 'success')) }}
     needs: [check-version, build, benchmark, publish-crates]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -395,8 +407,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # gh release create/upload resolve the repo from git remotes, so the job
-      # needs a checkout even though it builds nothing itself.
+      # The downloaded assets land in dist/ under the checkout;
+      # the job builds nothing itself.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -414,81 +426,50 @@ jobs:
           path: dist
           if-no-files-found: error
 
-      - name: Write combined checksums
-        run: |
-          set -euo pipefail
-          cd dist
-          cat ./*.sha256 > SHA256SUMS
-          shasum -a 256 -c SHA256SUMS
+      # Combined SHA256SUMS over the exact primary set: the two
+      # tarballs plus the benchmark verdict, so a skipped build
+      # leg never publishes a partial release. The verdict JSON
+      # is a primary asset like the tarballs: checksummed,
+      # signed, and attested below.
+      - uses: geckonia/shared-ci-actions/release-checksums@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+        with:
+          expected-count: "3"
+          extra-assets: benchmark-*.json
 
-      # Signing is expected: without the secret the release fails
-      # instead of shipping unsigned. Unsigned artifacts take the
-      # explicit opt-in repository variable
-      # ALLOW_UNSIGNED_RELEASE=true, never a missing secret: required
-      # is false only under that opt-in, and a present key still
-      # signs. The secret holds only the dedicated signing SUBKEY;
-      # the shared action refuses primary secret material and a
-      # fingerprint that is not the pinned signing subkey.
-      - uses: geckonia/shared-ci-actions/sign-artifacts@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
+      # Signing is standard, with no opt-out: every published
+      # file carries its detached signature, and a missing secret
+      # fails instead of shipping unsigned. The secret holds only
+      # the dedicated signing SUBKEY; the shared action refuses
+      # primary secret material and a fingerprint that is not the
+      # pinned signing subkey.
+      - uses: geckonia/shared-ci-actions/sign-artifacts@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         with:
           private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
           fingerprint: ${{ secrets.GPG_SIGNING_FINGERPRINT }}
-          required: ${{ vars.ALLOW_UNSIGNED_RELEASE != 'true' }}
           files: |
             dist/rpmcrab-*.tar.gz
+            dist/rpmcrab-*.tar.gz.sha256
+            dist/benchmark-*.json
+            dist/benchmark-*.json.sha256
             dist/SHA256SUMS
 
-      # Attest the tarballs' build provenance between download and release, so
-      # a provenance failure costs the tag and leaves nothing published.
-      # Per-tarball checksums, signatures and the benchmark verdict
-      # stay out; the combined SHA256SUMS is attested with the tarballs.
-      - uses: geckonia/shared-ci-actions/attest-provenance@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
+      # Attest the primary assets and create or recover the
+      # GitHub release with the exact signed set: signatures and
+      # checksum coverage verify before anything publishes, the
+      # release stays untitled with generated notes, and a
+      # pre-release tag is marked pre-release, never latest.
+      - uses: geckonia/shared-ci-actions/release-publish@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         with:
+          token: ${{ github.token }}
+          tag: ${{ github.ref_name }}
+          repository: ${{ github.repository }}
+          assets: dist/*
           subject-path: |
-            dist/*
-            !dist/*.sha256
-            !dist/*.asc
-            !dist/*.json
-
-      - name: Create or update GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          # The release stays untitled (version tag only, no name): the
-          # notes body is generated first — a read-only API call that
-          # creates nothing — and handed to the create calls below as a
-          # file. Neither --title nor --generate-notes may reach them:
-          # either flag alone titles the release after the tag.
-          gh api -X POST "repos/${{ github.repository }}/releases/generate-notes" \
-            -f tag_name="$tag" --jq .body > notes.md
-          # Assets ride the create call, not a later upload: gh creates as a
-          # draft, uploads, then publishes, which is the only sequence an
-          # immutable release accepts (a published release freezes its
-          # assets, so create-then-upload 422s). Recovery by leftover kind:
-          # a published release with assets is left alone; a draft (with or
-          # without assets) is deleted and recreated; a published mutable
-          # asset-less leftover is deleted and recreated; a published
-          # immutable asset-less release fails loudly — deleting it would
-          # retire the tag name without any release to recreate, so the way
-          # out is a new version, not a re-run.
-          if ! info="$(gh release view "$tag" --json isDraft,isImmutable,assets 2>/dev/null)"; then
-            gh release create "$tag" --notes-file notes.md dist/*
-          elif [ "$(jq -r .isDraft <<<"$info")" = "false" ] \
-            && [ -n "$(jq -r '.assets[].name' <<<"$info")" ]; then
-            echo "release $tag already published with assets; leaving it alone"
-          elif [ "$(jq -r .isDraft <<<"$info")" = "true" ]; then
-            gh release delete "$tag" --yes
-            gh release create "$tag" --notes-file notes.md dist/*
-          elif [ "$(jq -r .isImmutable <<<"$info")" = "true" ]; then
-            echo "::error::release $tag is published, immutable, and has no assets; the tag name is retired and cannot back another release — bump the version and tag again"
-            exit 1
-          else
-            gh release delete "$tag" --yes
-            gh release create "$tag" --notes-file notes.md dist/*
-          fi
+            dist/rpmcrab-*.tar.gz
+            dist/benchmark-*.json
+          gpg-public-key: ${{ vars.GPG_PUBLIC_KEY }}
+          gpg-signing-fingerprint: ${{ secrets.GPG_SIGNING_FINGERPRINT }}
 
   # Opens the post-release development bump (X.Y.Z -> X.Y.(Z+1)) as a PR
   # with auto-merge on, so main stops carrying the shipped version as
@@ -505,6 +486,7 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       ((github.event_name == 'push' &&
+      !contains(needs.check-version.outputs.version, '-') &&
       needs.release.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_crates &&
       github.ref == 'refs/heads/main' &&
@@ -529,7 +511,7 @@ jobs:
           toolchain: 1.99.0
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
-      - uses: geckonia/shared-ci-actions/post-release-bump@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
+      - uses: geckonia/shared-ci-actions/post-release-bump@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         with:
           token: ${{ secrets.LOCKFILE_REFRESH_PAT }}
           released: ${{ needs.check-version.outputs.version }}
