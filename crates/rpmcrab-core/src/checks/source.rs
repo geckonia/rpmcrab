@@ -3742,9 +3742,9 @@ ValidSrcPerms = ["0o644", "0o755"]
 
     #[test]
     fn parse_octal_overflow_still_validates_trailing_digits() {
-        // The overflow arm used to return Some(u128::MAX) immediately,
-        // abandoning validation of the remaining digits; the reference
-        // raises ValueError for every one of these (plusky's #123 review).
+        // The overflow arm still validates the remaining digits: returning
+        // Some(u128::MAX) immediately would skip that validation. The
+        // reference raises ValueError for every one of these (#123).
         let huge = format!("0o{}", "7".repeat(43));
         for tail in ["9", "8", "_", "0x1"] {
             assert_eq!(parse_octal(&format!("{huge}{tail}")), None, "tail {tail:?}");
@@ -4942,7 +4942,7 @@ mod prebuilt_tests {
     /// A payload shipping a compressed single-file Source
     /// byte-identical joins the top-level record: the hit digest
     /// covers the decompressed bytes, so the path-only self-hit skip
-    /// used to drop the record the payload needs.
+    /// must not drop the record the payload needs.
     #[test]
     fn shipped_compressed_single_file_self_hit_still_fires() {
         use crate::color::Color;
@@ -5796,7 +5796,7 @@ mod prebuilt_tests {
     #[test]
     fn read_up_to_grows_lazily_under_a_huge_limit() {
         // The buffer grows with the bytes read, never preallocating
-        // the limit: a u64::MAX limit over a tiny stream used to
+        // the limit: a u64::MAX limit over a tiny stream must not
         // request a usize::MAX capacity and abort (issue #1416).
         let data = b"tiny";
         let (buf, more) = super::prebuilt::read_up_to(&data[..], u64::MAX).unwrap();
@@ -7365,9 +7365,9 @@ mod prebuilt_tests {
 
     #[test]
     fn bare_source_over_archive_cap_keeps_finding_drops_shipped_record() {
-        // A bare ELF Source over 256 MiB used to hash the whole file
-        // into a shipped record, breaking the payload gate's premise
-        // that a payload above the cap matches no source record. The
+        // A bare ELF Source over 256 MiB is not hashed into a shipped
+        // record: that would break the payload gate's premise that a
+        // payload above the cap matches no source record. The
         // finding itself stays; only the join record goes, and the
         // file is never hashed (a sparse file proves the skip: no
         // digest is computed at all).
@@ -7593,10 +7593,10 @@ mod prebuilt_tests {
 
     #[test]
     fn long_path_pe_members_split_across_directories() {
-        // Paths over 1024 bytes used to group on their truncated
-        // form: two PE members in different directories sharing a
-        // long common prefix merged into one group. Grouping works
-        // on full paths now, so they stay two findings (issue #1428).
+        // Paths over 1024 bytes group on their full form, not a truncated
+        // one: two PE members in different directories sharing a long
+        // common prefix stay two findings, not one merged group
+        // (issue #1428).
         let pe = pe_dll();
         let dir_a = format!("{}/subA", "e".repeat(1020));
         let dir_b = format!("{}/subB", "e".repeat(1020));

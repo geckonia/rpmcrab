@@ -1403,8 +1403,8 @@ RETARGET_FILTERS = {
 # line is inserted immediately after the byte-exact anchor line inside
 # Filters, keeping the family it belongs to adjacent in the vendored
 # output. When upstream rewords or drops the anchor the insertion
-# raises instead of landing in the wrong place, and when upstream ships
-# the added line itself generation fails naming the entry (see
+# raises instead of landing in the wrong place; an added line
+# already present upstream fails generation naming the entry (see
 # assert_extra_suppressions_not_upstream) -- a monthly sync can
 # never silently duplicate or misplace an exemption. Each entry is a
 # deliberate divergence from the upstream distro config, ledgered in

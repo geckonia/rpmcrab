@@ -185,9 +185,9 @@ def main(argv):
     # Each arg is `input-rpm:output-case.json`.
     specs = argv[1:]
     if not specs:
-        # Zero arguments used to print `SUMMARY dumped=0 failed=0`
-        # and exit 0, so a CI step passing an empty file list (e.g. a
-        # non-matching glob) passed vacuously.
+        # Zero arguments is an error, not `SUMMARY dumped=0 failed=0`
+        # with exit 0: a CI step passing an empty file list (e.g. a
+        # non-matching glob) must not pass vacuously.
         print("ERROR: no input specs: expected <input-rpm>:<output-case.json> ...",
               file=sys.stderr)
         return 2

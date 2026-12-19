@@ -4058,7 +4058,7 @@ fn resolve_undefined_symbols(
             continue;
         }
         // One search context serves both the unused producer below
-        // and the undefined resolution after it (previously built twice).
+        // and the undefined resolution after it.
         let root_ctx = SearchContext::for_object(
             &ldd.rpath,
             &ldd.runpath,
@@ -14448,10 +14448,9 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn hash_sections_fire_at_most_once_per_file() {
-        // #218: the missing-section needle used to reset for every section
-        // (ReadelfInfo stores one section per inner vec), so each non-hash
-        // section re-emitted both findings. The reference scans the whole
-        // section list once and emits at most one finding of each kind.
+        // #218: ReadelfInfo stores one section per inner vec; the
+        // missing-section scan covers the whole section list once, so
+        // each kind fires at most once per file, like the reference.
         let rpm_path = fixture_path("rpmcrab-binaries-fixture-1.0-1.aarch64.rpm");
         let (results, _dir) = run_binaries_check(&rpm_path);
         // Both fixture libraries carry .hash and .gnu.hash, and the pinned
@@ -21003,9 +21002,9 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn archive_members_parse_like_readelf() {
-        // Regression: archives used to fail as a whole with goblin's
-        // "Invalid magic number" (readelf-failed); the reference runs
-        // readelf over the archive and readelf iterates the members.
+        // Archives parse member by member, like readelf over the archive;
+        // a whole-archive parse fails with goblin's "Invalid magic
+        // number" (readelf-failed).
         let m1 = craft_shlib_elf(false, Some("liba.so.1"), None, &[]);
         let m2 = craft_shlib_elf(false, None, None, &[]);
         let archive = craft_ar_archive(&[("a.o", &m1), ("b.o", &m2)]);
@@ -21242,8 +21241,8 @@ description = "explicit priority string bypasses the system crypto policy"
     fn ghost_elf_file_is_not_analysed() {
         // #466: a %ghost file is in the header (with an ELF FILECLASS)
         // but not in the payload, so nothing was extracted to its path.
-        // The header magic used to pass the ELF gates and the failed
-        // payload read surfaced as E: readelf-failed.
+        // The header magic alone must not pass the ELF gates: a failed
+        // payload read is not E: readelf-failed.
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let real_path = dir.path().join("libreal.so");
         std::fs::write(&real_path, craft_shlib_elf(false, None, None, &[])).expect("write so");
@@ -22636,11 +22635,9 @@ description = "explicit priority string bypasses the system crypto policy"
         // a name and arch (two versions in one invocation) into
         // one contributor, so the batch wrongly stays in
         // single-package mode and the provider index subsets to
-        // the first contributor's set alone. The probe used to be
-        // a system-only symbol, whose rescue depended on the mode
-        // switch; since the system fallback now applies in every
-        // mode (plusky/rpmcrab#1475), the probe is a symbol only
-        // the sibling package provides: in invocation-wide mode
+        // the first contributor's set alone. The system fallback applies
+        // in every mode (plusky/rpmcrab#1475), so the probe is a symbol
+        // only the sibling package provides: in invocation-wide mode
         // every set resolves it, while a collapsed
         // single-contributor index excludes the sibling's set in
         // consumer-first order and the symbol fires. The system is
@@ -27321,11 +27318,11 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn dangling_dt_gnu_hash_still_emits_hash_findings() {
-        // #220 follow-up: objcopy --remove-section=.hash
+        // #220: objcopy --remove-section=.hash
         // --remove-section=.gnu.hash leaves the DT_GNU_HASH dynamic entry
-        // dangling; goblin's strict parse rejects the file, and the port
-        // used to emit readelf-failed and skip the hash-section analysis
-        // while the reference emits both findings. The fixture .so was built
+        // dangling; goblin's strict parse rejects the file, but the
+        // hash-section analysis still runs and emits both findings,
+        // like the reference, with no readelf-failed. The fixture .so was built
         // and stripped on openSUSE Tumbleweed, then packaged with rpmbuild;
         // the test drives it through the full BinariesCheck.
         let rpm_path = fixture_path("rpmcrab-binaries-dangling-gnuhash-1.0-1.aarch64.rpm");

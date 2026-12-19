@@ -11126,8 +11126,8 @@ mod tests {
     #[test]
     fn sourced_prefix_truncated_multibyte_still_scans() {
         // Sourcing line first, then padding, then a two-byte char
-        // straddling the 1 MiB prefix limit: strict UTF-8 decoding
-        // used to drop the whole prefix and miss the sourcing line.
+        // straddling the 1 MiB prefix limit: strict UTF-8 decoding of
+        // the whole prefix would drop it and miss the sourcing line.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let mut sourcer = String::from("#!/bin/sh\n. helper\n");
         let pad = FRAGMENT_PROOF_SCAN_LIMIT as usize - sourcer.len() - 1;
@@ -11820,8 +11820,7 @@ print("hi")
     #[test]
     fn missing_dependency_to_crontabs_cron_dep_credits() {
         // A dep on `cron` (the renamed provider of the cron.*
-        // directories) satisfies the check, exactly as `crontabs` did;
-        // this supersedes the boundary pin the test used to carry.
+        // directories) satisfies the check, exactly as `crontabs` does.
         // Corpus shape: nextcloud (Requires: cron).
         let names = run_files_check_with_deps(
             "/etc/cron.d/nextcloud",
@@ -26422,7 +26421,7 @@ x /etc/sysconfig/f - - - -
     /// `wrong-script-end-of-line-encoding` (issue #849), however they
     /// entered the script branch of the reference-shaped check — in
     /// the Factory corpus every one of these shapes is installed
-    /// executable, which alone used to draw the error. Windows batch
+    /// executable; executability alone draws no error. Windows batch
     /// files stay silent because CRLF is their correct encoding.
     #[test]
     fn script_eol_silent_for_non_scripts_and_batch_files() {

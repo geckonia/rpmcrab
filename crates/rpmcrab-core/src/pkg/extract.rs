@@ -731,8 +731,7 @@ impl<'a> Extractor<'a> {
             // One no-follow stat per fixup serves both guards below: the
             // symlink skip and the special-file mtime skip read only the
             // file type, which the `set_permissions` between them does
-            // not change, so the second stat the mtime arm used to take
-            // is dropped.
+            // not change, so the mtime arm needs no second stat.
             let meta = fs::symlink_metadata(&f.path).ok();
             // A later entry may have replaced this path with a symlink
             // (duplicate paths, or case collisions on case-insensitive

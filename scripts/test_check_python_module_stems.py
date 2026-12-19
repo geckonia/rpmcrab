@@ -210,8 +210,8 @@ class LoadTableTest(unittest.TestCase):
             return _mod.load_table(str(path))
 
     def test_blank_stems_fail_validation(self):
-        # Empty and whitespace-only stems used to pass validation and
-        # then collapse to an empty stem pattern; both are malformed.
+        # Empty and whitespace-only stems are malformed: they would
+        # collapse to an empty stem pattern.
         for stems in ['[""]', '[" "]', '["gobject", "  "]']:
             table = (
                 "[[PythonModuleStems]]\n"

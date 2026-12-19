@@ -5311,10 +5311,10 @@ mod tests {
     #[test]
     fn marker_reversed_in_evaluates() {
         // A reversed `in` / `not in` is containment with the operands
-        // as written. The old code left it unmatched: the fail-closed
-        // backstop answered false for the pinned keys (dropping a
-        // holding containment) and the fall-through answered true for
-        // the rest (activating a non-holding one).
+        // as written, never left unmatched: the fail-closed backstop
+        // would answer false for the pinned keys (dropping a holding
+        // containment) and the fall-through true for the rest
+        // (activating a non-holding one).
         for (marker, expected) in [
             ("\"linux\" in sys_platform", true),
             ("\"win32\" in sys_platform", false),
@@ -7320,12 +7320,12 @@ mod tests {
         // Emission-path test through `check_requirements_findings`: an
         // extra-gated requirement counts as declared once its extra is
         // requested — the RPM Require is the packager's statement that
-        // the extra is enabled. `extra == "test"` no longer fires when
+        // the extra is enabled. `extra == "test"` does not fire when
         // the RPM requires it; `extra != "test"` holds already, so the
         // requirement is wanted either way. Deliberate divergence from
         // the reference, which evaluates `extra` as `""` (ledgered in
-        // `data/divergences/PythonCheck.toml`); the old behaviour fired
-        // on load-bearing Requires for uv-backend wheels (fastmcp-slim,
+        // `data/divergences/PythonCheck.toml`); firing here would flag
+        // load-bearing Requires for uv-backend wheels (fastmcp-slim,
         // py-key-value-aio).
         let content = "Metadata-Version: 2.1\nRequires-Dist: w6extra; extra == \"test\"\n";
         let reqs = PythonCheck::parse_requirements(content, true, "3.12");
@@ -10805,14 +10805,13 @@ azure_mgmt_core-1.0.dist-info/RECORD,,
 
     #[test]
     fn extra_section_with_marker_and_req_marker_uses_double_semicolon_form() {
-        // plusky's #119 review nit: the reference
+        // #119: the reference
         // (`_convert_egg_info_reqs_to_simple_reqs`) appends the section
         // condition as a second `;`-part to the requirement verbatim, so a
         // requirement that already carries a marker yields
         // `w6extra; python_version > "3.9"; (sys_platform == "linux") and
-        // extra == "extra"`. The port used to merge everything into one
-        // `and`ed marker. The assert_eq pins the reference form (it fails on
-        // the old merged form); the emission-path assertion below pins the
+        // extra == "extra"`, not one merged `and`ed marker. The assert_eq
+        // pins the reference form; the emission-path assertion below pins the
         // no-false-positive invariant (it fails if the extra term is
         // dropped). Exact equality, like the sibling tests.
         let content = "[extra:sys_platform == \"linux\"]\nw6extra; python_version > \"3.9\"\n";
@@ -10976,10 +10975,10 @@ azure_mgmt_core-1.0.dist-info/RECORD,,
 
     #[test]
     fn scan_imports_ignores_strings_comments_and_doc_files() {
-        // plusky's PR #489 repro, second half: an `import` inside a
-        // docstring example and one in a `/usr/share/doc` demo file
-        // used to count as proof of use. Neither is the package's
-        // code; only the real imports below may be recorded.
+        // #489: an `import` inside a docstring example and one in a
+        // `/usr/share/doc` demo file are not proof of use. Neither is
+        // the package's code; only the real imports below may be
+        // recorded.
         use crate::pkg::pkgfile::PkgFile;
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/parity/pkg/inputs/fcprobe-1-1.noarch.rpm");

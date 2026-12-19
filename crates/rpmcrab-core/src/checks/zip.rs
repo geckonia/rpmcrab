@@ -115,8 +115,8 @@ fn read_entry(
             // it surfaces on first read as an Unsupported-kind io
             // error carrying zip's own "compression method not
             // supported: {id}" text. Map that to the same Unreadable
-            // outcome the open-time branch used to produce, so the
-            // entry still aborts the CRC pass as unable-to-read-zip
+            // outcome as the open-time branch, so the entry still aborts
+            // the CRC pass as unable-to-read-zip
             // instead of a bad entry. The message check matters: a
             // future or other Unsupported source must not be
             // downgraded from a bad entry (E) to unable-to-read (W).
@@ -507,9 +507,9 @@ mod tests {
         // The busybox-testsuite shape: a mangled local header and EOCD
         // signature bytes near EOF (offsets 83 and 91 in the real 96-byte
         // fixture), but no complete 22-byte EOCD record anywhere.
-        // `is_zipfile()` is false, so the reference skips the file; the
-        // signature-only gate used to pass it on to the reader, whose
-        // open failure became an unable-to-read-zip error.
+        // `is_zipfile()` is false, so the reference skips the file; a
+        // signature-only gate would pass it to the reader, whose open
+        // failure becomes an unable-to-read-zip error.
         let mut bytes = b"PK\x03\x00".to_vec();
         bytes.resize(83, 0x00);
         bytes.extend_from_slice(b"PK\x05\x06");

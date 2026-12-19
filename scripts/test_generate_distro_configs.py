@@ -344,7 +344,7 @@ def test_prune_pie_paths_passes_unlisted_paths_through():
 
 
 # ---------------------------------------------------------------------------
-# Tumbleweed repomd sha512 verification (follow-up to #334)
+# Tumbleweed repomd sha512 verification (#334)
 # ---------------------------------------------------------------------------
 
 _PRIMARY_REPOMD_TMPL = (

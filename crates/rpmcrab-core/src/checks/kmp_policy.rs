@@ -571,11 +571,10 @@ mod tests {
         );
     }
 
-    // The flavor-first arms used to match by prefix:
+    // Flavor-first first members compare exactly, not by prefix:
     // `packageand(kernel-defaultfoo:...)` starts with
     // `packageand(kernel-default`, and `(kernel-default andfoo)`
-    // starts with `(kernel-default and`. First members now compare
-    // exactly, so both fire.
+    // starts with `(kernel-default and`, yet both fire.
     #[test]
     fn kmp_flavor_prefix_lookalike_first_member_still_fires() {
         let mut pkg = fixture_pkg();

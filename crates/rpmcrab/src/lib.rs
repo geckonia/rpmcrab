@@ -682,8 +682,8 @@ pub fn run() -> ExitCode {
     let start = Instant::now();
     let width = term::terminal_width();
     let checks = rpmcrab_core::check::load(&cfg, cli.checks.as_deref());
-    // A `--checks` name matching no configured check used to narrow the
-    // run silently; warn instead of running a subset with no signal.
+    // A `--checks` name matching no configured check warns instead
+    // of silently narrowing the run to a subset with no signal.
     let unmatched = rpmcrab_core::check::unmatched_checks(&cfg, cli.checks.as_deref());
     if !unmatched.is_empty() {
         warn!(

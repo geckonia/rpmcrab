@@ -7860,9 +7860,9 @@ fn qt_walk_zip<R: Read + Seek>(
         // The declared size is never trusted for the walk decision:
         // read capped at the entry cap plus one byte, and charge what
         // was actually read (see prebuilt::walk_zip). A
-        // small-declared/large-actual entry used to bypass the budget
-        // on its declared size, and a large-declared/small-actual
-        // one was skipped outright.
+        // small-declared/large-actual entry must not bypass the budget
+        // on its declared size, and a large-declared/small-actual one
+        // must not be skipped outright.
         let mut bytes = Vec::new();
         let read = (&mut entry)
             .take(prebuilt::MAX_ENTRY_BYTES as u64 + 1)
@@ -10556,8 +10556,8 @@ mod tests {
     #[test]
     fn nbsp_after_section_keyword_does_not_panic() {
         // The section regexes match a multibyte whitespace
-        // separator (NBSP) after the keyword; backing over it by
-        // one byte used to slice mid-character and panic.
+        // separator (NBSP) after the keyword; backing over it by one
+        // byte would slice mid-character and panic.
         let spec = "Name: foo\nBuildArch: noarch\n%files\u{a0}\n%{_libdir}/foo\n";
         let results = run_mini(spec);
         let lines = lines_for(&results, "libdir-macro-in-noarch-package");
@@ -12447,7 +12447,7 @@ exit 1"#,
     /// A missing `rpm` must not abort the run. `rpm` is only needed by
     /// `check_specfile_error`, and the reference gates that on there being a
     /// spec file (SpecCheck.py:224-227), so a binary-only lint never reaches
-    /// it. Constructing SpecCheck in an empty tool dir used to panic.
+    /// it. Constructing SpecCheck in an empty tool dir must not panic.
     #[test]
     fn spec_check_constructs_without_rpm() {
         let empty = tempfile::TempDir::new().expect("tmpdir");
@@ -13887,9 +13887,9 @@ exit 1"#,
 
     #[test]
     fn qtsql_driver_in_zip_with_large_declared_size_fires_1659() {
-        // A large-declared/small-actual entry used to be skipped on
-        // its header claim even when it hides a valid driver call;
-        // the walk now follows the capped read instead.
+        // A large-declared/small-actual entry is not skipped on its
+        // header claim when it hides a valid driver call; the walk
+        // follows the capped read.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
         let driver = b"QSqlDatabase::addDatabase(\"QPSQL\");\n";
@@ -13912,10 +13912,10 @@ exit 1"#,
 
     #[test]
     fn qt_walk_zip_charges_actual_bytes_1659() {
-        // Small-declared/large-actual entries used to be charged on
-        // their header claim, so five of them exhausted a 40-byte
-        // budget before the real entry was reached; the walk now
-        // charges what was actually read (nothing: the read fails on
+        // Small-declared/large-actual entries are charged on what was
+        // actually read, not their header claim: five of them must not
+        // exhaust a 40-byte budget before the real entry is reached
+        // (nothing is charged: the read fails on
         // the size limit), so the driver call is still found. The
         // declared size is 0, so the pin does not depend on the
         // reader's first-probe size: the read fails before any byte
@@ -18226,7 +18226,7 @@ Patch0: foo.patch
 
     #[test]
     fn removed_conditional_source_or_patch_stays_quiet() {
-        // Both fixtures used to warn conditional-source-or-patch (#352).
+        // Neither fixture warns conditional-source-or-patch (#352).
         let results = run_mini("Name: foo\n%if 0%{?suse_version}\nSource0: a.tar.gz\n%endif\n");
         assert!(
             !has(&results, "conditional-source-or-patch"),

@@ -3,8 +3,8 @@
 #
 # i18n-two-locale: SUMMARY and DESCRIPTION in two locales (C and de), so the
 # header carries a two-entry HEADERI18NTABLE. Exercises tag_i18n_str's
-# lang != "C" branch and the i18n-table index mapping over a real package
-# header (follow-up to #248; the corpus had no multi-locale package).
+# lang != "C" branch and the i18n-table index mapping over a real
+# package header (#248).
 #
 # Usage: bash tests/parity/pkg/inputs/build-i18n-two-locale.sh
 # Needs: podman (or PODMAN=/path/to/podman), an openSUSE container image
