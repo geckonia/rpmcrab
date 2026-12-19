@@ -741,12 +741,11 @@ mod tests {
 
     #[test]
     fn class_filter_never_matches_member_tags_in_details_or_package_names() {
-        // Regression (PR #961 review): the class pattern used to expand
-        // to an unanchored alternation over the whole match string, so
-        // a member tag appearing in a non-member finding's detail, or
-        // as its package's name, suppressed a genuine error (printed
-        // errors went to 0 and the exit code from 64 to 0). Class
-        // membership is a property of the finding's tag alone.
+        // #961: the class pattern must not expand to an unanchored
+        // alternation over the whole match string: a member tag in a
+        // non-member finding's detail, or as its package's name, must
+        // not suppress a genuine error. Class membership is a property
+        // of the finding's tag alone.
         let mut c = cfg();
         c.filters = vec!["class:defect-pattern".to_string()];
         let mut f = Filter::new(&c, Color::for_tty(false)).unwrap();

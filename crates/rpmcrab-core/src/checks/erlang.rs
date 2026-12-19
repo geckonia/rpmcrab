@@ -384,8 +384,8 @@ fn read_compile_info(path: &str) -> Result<Option<CompileInfo>, String> {
 /// hold the `FOR1` header or has no such chunk.
 fn chunk_range(data: &[u8], name: &[u8; 4]) -> Option<(usize, usize)> {
     // FOR1 header: "FOR1" + u32 size + "BEAM" (the same gate
-    // `read_compile_info` enforces; callers used to gate on it first,
-    // but the reader does not rely on them doing so).
+    // `read_compile_info` enforces; the reader does not rely on
+    // callers gating on it first).
     if data.len() < 12 || &data[0..4] != b"FOR1" || &data[8..12] != b"BEAM" {
         return None;
     }
@@ -1719,9 +1719,10 @@ mod tests {
         }
     }
 
-    /// A crafted CInf of nothing but nested SMALL_TUPLE wrappers used
-    /// to recurse once per level and overflow the stack. The depth cap
-    /// must turn it into a plain parse failure (`pybeam-failed`).
+    /// A crafted CInf of nothing but nested SMALL_TUPLE wrappers
+    /// recurses once per level without a depth cap; the cap turns
+    /// it into a plain parse failure (`pybeam-failed`), not a stack
+    /// overflow.
     #[test]
     fn deeply_nested_term_fails_instead_of_overflowing() {
         let mut payload = vec![131u8];

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the reference rpmlint environment used to capture parity cases.
+# Build the reference rpmlint environment for capturing parity cases.
 #
 # The parity contract is openSUSE-flavour rpmlint 2.10.0 (checks: 43), so the
 # reference is built from the rpmlint `opensuse` branch (which carries the 15

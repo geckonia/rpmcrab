@@ -431,8 +431,8 @@ fn sort_key(is_defaults: bool, name: &str) -> u8 {
 /// # Errors
 /// Returns a diagnostic when a non-iterable scalar (integer, float, bool,
 /// datetime) is merged into a list: the reference iterates the incoming
-/// value and dies with a `TypeError`, and the port used to panic to match.
-/// Crash-parity is out (#494): a misconfigured merge is a configuration
+/// value and dies with a `TypeError`. Crash-parity is out (#494):
+/// a misconfigured merge is a configuration
 /// error, not an abort.
 fn merge_into(dest: &mut toml::Table, source: &toml::Table, override_: bool) -> Result<(), String> {
     for (k, v) in source {
@@ -455,8 +455,8 @@ fn merge_into(dest: &mut toml::Table, source: &toml::Table, override_: bool) -> 
                         .collect(),
                     // Deliberate divergence from the reference: a scalar string is
                     // one list item, not its characters. The reference iterates
-                    // a string by character, so a scalar pattern used to be
-                    // shredded -- and a single-character regex matches nearly
+                    // a string by character, shredding a scalar pattern -- and a
+                    // single-character regex matches nearly
                     // every path, silently skipping almost everything on a
                     // misconfigured config.
                     toml::Value::String(s) => vec![toml::Value::String(s.clone())],
@@ -1128,10 +1128,10 @@ mod tests {
 
     #[test]
     fn merge_keeps_scalar_string_whole_when_merging_into_a_list() {
-        // The reference iterates a string by character, so a scalar
-        // pattern used to be shredded -- and a single-character regex
-        // matches nearly every path, silently skipping almost everything
-        // on a misconfigured config. Deliberate divergence: a scalar
+        // The reference iterates a string by character, shredding a
+        // scalar pattern -- and a single-character regex matches nearly
+        // every path, silently skipping almost everything on a
+        // misconfigured config. Deliberate divergence: a scalar
         // string is one pattern, kept whole.
         let mut dest = table("P = [\"a\"]");
         let src = table("P = \"foo\"");
@@ -1164,8 +1164,8 @@ mod tests {
     #[test]
     fn merge_errors_on_a_non_iterable_scalar() {
         // The reference iterates the incoming value and dies with a
-        // TypeError here (config.py:109-112); the port used to panic to
-        // match. Crash-parity is out (#494): a configuration error names
+        // TypeError here (config.py:109-112). Crash-parity is out
+        // (#494): a configuration error names
         // the key and the offending value instead, and the destination is
         // left untouched.
         let mut dest = table("W = [\"a\"]");
@@ -1273,8 +1273,8 @@ mod tests {
 
     #[test]
     fn permissive_by_default_key_is_inert_in_finalize() {
-        // #699 removed PermissiveByDefault: the key is not read at all,
-        // so even a string value (previously a fatal type error) passes
+        // PermissiveByDefault (#699) is not read at all, so even a
+        // string value passes
         // finalize and cannot enable a permissive default. Its presence
         // is warned about on stderr (pinned in binary_cli).
         for value in ["true", "false"] {
@@ -1592,9 +1592,9 @@ mod tests {
     #[test]
     fn load_errors_when_a_later_config_merges_a_scalar_into_a_list() {
         // The bundled defaults carry `Checks` as a list; a user config
-        // setting it to a scalar used to panic the merge (the reference
-        // dies with a TypeError). It is a configuration error now, naming
-        // the key, the value, and the file being merged.
+        // setting it to a scalar is a configuration error naming the
+        // key, the value, and the file being merged (the reference dies
+        // with a TypeError).
         let tmp = tempfile::tempdir().unwrap();
         let rpmlint_dir = tmp.path().join("xdg").join("rpmlint");
         std::fs::create_dir_all(&rpmlint_dir).unwrap();
@@ -1644,10 +1644,10 @@ mod tests {
 
     #[test]
     fn load_inner_returns_parse_error_instead_of_exiting() {
-        // Issue #1624: an unparsable TOML file used to terminate the
-        // process from inside the loader (`std::process::exit(4)`),
-        // which would kill the test harness. It returns a typed error
-        // now, and the binary maps it to exit 4.
+        // Issue #1624: an unparsable TOML file returns a typed error
+        // from the loader, and the binary maps it to exit 4; exiting
+        // inside the loader (`std::process::exit(4)`) would kill the
+        // test harness.
         let tmp = tempfile::tempdir().unwrap();
         let cfg_path = tmp.path().join("bad.toml");
         std::fs::write(&cfg_path, "x = [\n").unwrap();

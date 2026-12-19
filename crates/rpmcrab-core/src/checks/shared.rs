@@ -539,14 +539,13 @@ pub(crate) fn has_dispatchable_script(pkg: &Pkg, is_script: impl Fn(&str) -> boo
 }
 
 /// Shared dispatch for the shell-script checks (`BashismsCheck`,
-/// `ShellSyntaxCheck`): the prologue both used to spell out -- drop
-/// ghost files, count the file, skip non-regular files, gate on the
-/// libmagic description, skip generator templates, cache by md5 with
-/// the polyglot-wrapper short-circuit -- with only the magic
-/// predicate, the scan, and the emission differing per check. The
+/// `ShellSyntaxCheck`): the shared prologue -- drop ghost files,
+/// count the file, skip non-regular files, gate on the libmagic
+/// description, skip generator templates, cache by md5 with the
+/// polyglot-wrapper short-circuit -- with only the magic predicate,
+/// the scan, and the emission differing per check. The
 /// template/polyglot predicates live in this module, next to the
-/// helper; the helper reuses them rather than re-spelling the prologue
-/// a third time. Returns the number of non-ghost files seen, so the
+/// helper, which reuses them. Returns the number of non-ghost files seen, so the
 /// caller can credit its `checked_files` count (the reference counts
 /// every non-ghost file, even ones the later gates skip).
 pub(crate) fn dispatch_script_files<T>(

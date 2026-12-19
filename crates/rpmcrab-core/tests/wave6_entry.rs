@@ -658,7 +658,7 @@ fn bashisms_ghost_script_is_not_checked() {
 
 /// A ghost desktop file draws nothing. `AbstractCheck.py:45` keeps ghosts out
 /// of the dispatch list, and a ghost has no payload, so the validator reports
-/// it missing -- which the port used to turn into `invalid-desktopfile`.
+/// it missing; that is not `invalid-desktopfile`.
 #[test]
 fn menu_xdg_ghost_desktopfile_is_not_validated() {
     let mut check = MenuXDGCheck::new(&Config::default());

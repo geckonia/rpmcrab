@@ -14,9 +14,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Added comments state current fact; process state belongs in the
-  # pull-request description. The gate scans comment text on added
-  # lines only, against the pull-request base commit.
+  # Comments state current fact; process state belongs in the
+  # pull-request description. The gate scans comment text in the
+  # diff against the pull-request base and in the whole tree.
   narration-comments:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
       - uses: geckonia/shared-ci-actions/narration-check@0bd108e0a7304fb5877eb2b58d2c0a04683d8e8b # v1.3.0
         with:
-          scan: diff
+          scan: both
           allowlist-file: .narration-allowlist
           base: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'HEAD^' }}
 
@@ -175,8 +175,8 @@ jobs:
         with:
           workspaces: . -> target
           prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
-          # This leg is expected to fail sometimes; with main the only cache
-          # writer, a beta break would otherwise freeze the cache.
+          # Cache on failure: with main the only cache writer, a beta
+          # break would otherwise freeze the cache.
           cache-on-failure: true
       # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
       # iff non-x86_64]) - no distro dimension. Fold the runner OS release into

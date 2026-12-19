@@ -543,10 +543,10 @@ mod tests {
 
     #[test]
     fn killed_locales_dependency_finding_stays_absent() {
-        // The trailing-language `no-dependency-on` emission is removed
-        // (#534): the `locales-<lang>` packages it demanded are Mandriva's
-        // locale model and no package named `locales-<lang>` exists. These
-        // are the package-name shapes that used to fire.
+        // No trailing-language `no-dependency-on` finding (#534): the
+        // `locales-<lang>` packages it would demand are Mandriva's locale
+        // model and no package named `locales-<lang>` exists. These
+        // package-name shapes stay silent.
         for name in ["foo-de", "foo-cs", "foo-doc", "foo-qaa-qtz"] {
             let mut pkg = Pkg::open_no_extract(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

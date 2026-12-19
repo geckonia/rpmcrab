@@ -809,13 +809,12 @@ mod tests {
 
     #[test]
     fn nested_actions_report_in_document_order() {
-        // plusky's #185 follow-up nit: minidom's `getElementsByTagName`
-        // yields document order, so for pathological nesting
+        // #185: minidom's `getElementsByTagName` yields document order,
+        // so for pathological nesting
         // `<action id="a"><action id="b"/></action>` the reference reports
-        // a before b. The port used to push each action at its end tag, so
-        // the self-closing inner action (an `Empty` event, pushed at once)
-        // came out before its still-open parent. Reverting the start-tag
-        // slotting fails this with the ids swapped.
+        // a before b. Actions slot at their start tag: pushing at the
+        // end tag would emit the self-closing inner action (an `Empty`
+        // event) before its still-open parent, swapping the ids.
         let dir = std::env::temp_dir();
         let path = dir.join("rpmcrab-polkit-nested.policy");
         std::fs::write(

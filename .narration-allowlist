@@ -4,3 +4,9 @@ crates/rpmcrab/man/rpmcrab.1
 crates/rpmcrab/completions/rpmcrab.bash
 crates/rpmcrab/completions/rpmcrab.fish
 crates/rpmcrab/completions/rpmcrab.zsh
+
+# Vendored upstream distro config: scripts/generate-distro-configs.py
+# copies configs/openSUSE/opensuse.toml from the pinned rpmlint
+# commit and the distro-config-drift check fails on divergence, so
+# its comment text is upstream's, not this repo's to rewrite.
+crates/rpmcrab-core/data/distro/opensuse/opensuse.toml

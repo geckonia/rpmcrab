@@ -2168,9 +2168,9 @@ hash = "{}"
 
     #[test]
     fn socket_digest_uses_file_order() {
-        // B1: the socket section used to be a `HashMap` iterated straight
-        // into the hasher, so the digest changed with every process run.
-        // `IndexMap` preserves file order like the reference's dict: the
+        // B1: the socket section is an `IndexMap`, preserving file order
+        // like the reference's dict; a `HashMap` iterated straight into
+        // the hasher would change the digest with every process run. The
         // digest must equal the file-order hash exactly, for either key
         // order. (Cross-process determinism is verified by running this
         // test in a loop; a `HashMap` fails the exact-value assertions.)
@@ -2494,7 +2494,7 @@ last</e></root>"#,
             // Only the exact value `preserve` preserves: a padded
             // `xml:space=" preserve "` strips like the reference
             // (`ET.canonicalize(strip_text=True)`); the digest below is the
-            // stripped canonical form. Follow-up to #261.
+            // stripped canonical form (#261).
             (
                 "xml-space-padded-value-strips.xml",
                 r#"<r xml:space=" preserve ">  x  </r>"#,

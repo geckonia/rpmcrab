@@ -741,14 +741,14 @@ fn get_or_init_skip_is_membership_not_proximity() {
 #[test]
 fn net_parens_ignores_raw_and_byte_raw_strings() {
     // Parens inside raw strings must not move the depth counter; the
-    // get_or_init skip depends on it. Byte-string raw strings (`br#"..."#`)
-    // used to fall through to ordinary-string scanning, which ends the
-    // string at the first `"` of the content and counts the rest as code.
+    // get_or_init skip depends on it. Byte-string raw strings
+    // (`br#"..."#`) scan as raw strings, not ordinary strings ending
+    // at the first `"` of the content with the rest counted as code.
     assert_eq!(net_parens_outside_strings("f(r\"(x)\")"), 0);
     assert_eq!(net_parens_outside_strings("f(br\"(x)\")"), 0);
     assert_eq!(net_parens_outside_strings("f(br#\"(x)\"#)"), 0);
-    // `"` inside the content must not end the string early: the `(` after
-    // the fake end used to be counted.
+    // `"` inside the content must not end the string early: the `(`
+    // after the fake end is not counted.
     assert_eq!(net_parens_outside_strings("f(br#\"a\"\"#)"), 0);
     assert_eq!(net_parens_outside_strings("f(br#\"a\"(\"#)"), 0);
     // The `r`/`br` prefix must not be glued to an identifier.

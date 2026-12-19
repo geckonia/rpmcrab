@@ -1882,9 +1882,9 @@ impl TagsCheck {
                 }
                 // An error outright (issue #699): a license string
                 // that fails SPDX validation is a legal metadata
-                // defect in itself. The reference emits W; the port
-                // previously reached E only via shipped scoring
-                // (issue #594). Near-miss spellings are the separate
+                // defect in itself. The reference emits W; E here does not
+                // depend on shipped scoring (issue #594). Near-miss
+                // spellings are the separate
                 // I-level spellcheck tag's job.
                 add_info(out, Level::Error, pkg, "invalid-license", &[&lic]);
                 if spellchecks_emitted < MAX_SPELLCHECK_SUGGESTIONS {
@@ -3532,7 +3532,8 @@ mod tests {
 
     #[test]
     fn license_trailing_tail_after_with_is_validated() {
-        // `and MIT` after a WITH expression used to be dropped entirely.
+        // The `and MIT` tail after a WITH expression is validated, not
+// dropped.
         let results =
             license_findings("GPL-2.0-only WITH Classpath-exception-2.0 and BogusLicense");
         let errors = invalid_license_findings(results);
@@ -3677,9 +3678,8 @@ mod tests {
 
     #[test]
     fn negative_max_line_length_fails_at_finalize() {
-        // A negative limit used to wrap to `usize::MAX` and
-        // silently disable the length checks; it must fail loud
-        // at config load instead.
+        // A negative limit must fail loud at config load, not wrap to
+        // `usize::MAX` and silently disable the length checks.
         let mut config = Config::default();
         let tbl = &mut config.configuration;
         tbl.insert("UseEpoch".to_string(), toml::Value::Boolean(false));

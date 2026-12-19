@@ -684,8 +684,8 @@ mod tests {
         let bad = Pattern::compile("/etc/httpd/*");
         assert!(bad.matches("/etc/httpd/conf/httpd.conf"));
         assert!(!bad.matches("/opt/x/etc/httpd/conf/httpd.conf"));
-        // The mirror image: a Good pattern matching mid-path used to suppress a
-        // finding the reference reports.
+        // The mirror image: a Good pattern matching mid-path must not
+        // suppress a finding the reference reports.
         let good = Pattern::compile("/etc/sysconfig/scripts/*");
         assert!(good.matches("/etc/sysconfig/scripts/rc.d"));
         assert!(!good.matches("/opt/x/etc/sysconfig/scripts/rc.d"));
