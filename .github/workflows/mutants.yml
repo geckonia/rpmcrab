@@ -142,7 +142,7 @@ jobs:
       # keeps cargo-mutants' exit distinction: 2 a mutant survived,
       # 3 one timed out, 4 the unmutated tests failed.
       - name: Mutate
-        uses: geckonia/shared-ci-actions/mutants@affd02e7a909ec5aabf96c9be067841de501fdc4  # v1.4.2
+        uses: geckonia/shared-ci-actions/mutants@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           shard: ${{ matrix.shard }}
           shards: "128"

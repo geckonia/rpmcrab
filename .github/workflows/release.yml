@@ -82,7 +82,7 @@ jobs:
             echo "publish_crates is only allowed from main, not $GITHUB_REF" >&2
             exit 1
           fi
-      - uses: geckonia/shared-ci-actions/check-version@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/check-version@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         id: version
         with:
           version: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
@@ -372,7 +372,7 @@ jobs:
       # version already live; the preflight above has already refused
       # a yanked or checksum-divergent registry state and dry-run
       # every missing crate before any upload burns a version.
-      - uses: geckonia/shared-ci-actions/crates-publish@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/crates-publish@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           crates: |
             rpmcrab-core
@@ -429,7 +429,7 @@ jobs:
       # signs. The secret holds only the dedicated signing SUBKEY;
       # the shared action refuses primary secret material and a
       # fingerprint that is not the pinned signing subkey.
-      - uses: geckonia/shared-ci-actions/sign-artifacts@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/sign-artifacts@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
@@ -443,7 +443,7 @@ jobs:
       # a provenance failure costs the tag and leaves nothing published.
       # Per-tarball checksums, signatures and the benchmark verdict
       # stay out; the combined SHA256SUMS is attested with the tarballs.
-      - uses: geckonia/shared-ci-actions/attest-provenance@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/attest-provenance@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           subject-path: |
             dist/*
@@ -529,7 +529,7 @@ jobs:
           toolchain: 1.99.0
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
-      - uses: geckonia/shared-ci-actions/post-release-bump@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+      - uses: geckonia/shared-ci-actions/post-release-bump@affd02e7a909ec5aabf96c9be067841de501fdc4 # v1.4.2
         with:
           token: ${{ secrets.LOCKFILE_REFRESH_PAT }}
           released: ${{ needs.check-version.outputs.version }}
