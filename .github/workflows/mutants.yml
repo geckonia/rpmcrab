@@ -137,75 +137,15 @@ jobs:
       # keeps the order within a shard, so the artifact is diffable
       # week to week. The fixed denominator is 128, not
       # strategy.job-total, which reads 1 on a single-shard re-run.
-      # continue-on-error lets the summary step below read the
-      # outcome counts; that step re-fails the job, so a survivor, a
-      # timeout, or a broken baseline still fails the shard.
+      # The shared action writes the step summary (total --list
+      # count, outcome table, missed/timeout/unviable lists) and
+      # keeps cargo-mutants' exit distinction: 2 a mutant survived,
+      # 3 one timed out, 4 the unmutated tests failed.
       - name: Mutate
-        id: mutate
-        continue-on-error: true
-        uses: geckonia/shared-ci-actions/mutants@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        uses: geckonia/shared-ci-actions/mutants@affd02e7a909ec5aabf96c9be067841de501fdc4  # v1.4.2
         with:
           shard: ${{ matrix.shard }}
           shards: "128"
-      - name: Summarize shard outcome
-        if: always()
-        shell: bash
-        env:
-          MUTANTS_SHARD: ${{ matrix.shard }}
-          MUTANTS_SHARDS: "128"
-          MUTATE_OUTCOME: ${{ steps.mutate.outcome }}
-        run: |
-          set -euo pipefail
-          {
-            # GNU wc pads the count; $((n)) strips it. The total
-            # --list count keeps the shard math above checkable.
-            total=$(cargo mutants --list | wc -l)
-            echo "total mutants: $((total))"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-          # cargo-mutants exit codes: 2 a mutant survived, 3 one
-          # timed out (verdict unknown), 4 the unmutated tests were
-          # already failing (nothing was tested). The counts below
-          # separate survivors from timeouts without hiding either
-          # behind the other; a failure with neither count is the
-          # baseline or the tool, which the summary says as one case.
-          rc=0
-          if [ "$MUTATE_OUTCOME" != "success" ]; then rc=1; fi
-          count() {
-            if [ -f "mutants.out/$1.txt" ]; then wc -l < "mutants.out/$1.txt"; else echo 0; fi
-          }
-          missed=$(count missed)
-          timedout=$(count timeout)
-          {
-            echo "## workspace shard ${MUTANTS_SHARD}/${MUTANTS_SHARDS}"
-            echo
-            if [ "$rc" -ne 0 ] && [ "$missed" -eq 0 ] && [ "$timedout" -eq 0 ]; then
-              echo '- cargo-mutants failed without a survivor or timeout count: the unmutated baseline failed or the tool broke, so this run says nothing about coverage.'
-            fi
-            if [ "$missed" -gt 0 ]; then
-              echo "- ${missed} survived: behaviour pinned by no test."
-            fi
-            if [ "$timedout" -gt 0 ]; then
-              echo "- ${timedout} timed out: neither caught nor survivors. Each one hung, or outran the auto-derived cap; the verdict stays unknown until somebody reproduces it by hand."
-            fi
-            if [ "$rc" -eq 0 ] && [ "$missed" -eq 0 ] && [ "$timedout" -eq 0 ]; then
-              echo '- Every mutant in this shard was caught.'
-            fi
-            echo
-            echo '| caught | missed | timeout | unviable |'
-            echo '| --- | --- | --- | --- |'
-            echo "| $(count caught) | ${missed} | ${timedout} | $(count unviable) |"
-            for class in missed timeout unviable; do
-              if [ -s "mutants.out/${class}.txt" ]; then
-                echo
-                echo "### ${class}"
-                echo '```'
-                cat "mutants.out/${class}.txt"
-                echo '```'
-              fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
       - name: Archive mutants.out
         # always(): the failing runs are the interesting ones, and
         # mutants.out/log holds the per-mutant cargo output the summary above
