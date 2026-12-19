@@ -118,7 +118,7 @@ jobs:
         # with headers alone the unmutated baseline fails and every shard
         # exits 4 reporting "nothing was tested". Plain apt-get, no cache
         # action: seconds against a hours-long job, and another cache entry
-        # is exactly what the no-rust-cache note below avoids.
+        # is exactly what the missing rust-cache below avoids.
         run: sudo apt-get update && sudo apt-get install -y librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
       # Spellcheck tests need real hunspell dictionaries; grab the LibreOffice
       # en_US pair (the same source openSUSE packages from) — the same pinned
@@ -129,61 +129,58 @@ jobs:
       # exits 4.
       - name: Install hunspell dictionaries
         run: sudo bash scripts/install-hunspell-dicts.sh /usr/share/hunspell
-      - name: Install cargo-mutants
-        # Exact version and --locked. A crates.io version is immutable and
-        # --locked pins its dependency tree, so this binds the binary as
-        # tightly as a tarball digest without a per-platform sha256 to
-        # hand-maintain. Dependabot cannot see this pin; bump it by hand.
-        # cargo-mutants' MSRV is 1.78, under the pin.
-        run: cargo install cargo-mutants --locked --version 25.3.1
-      # No Swatinem/rust-cache: its key is per-job, so this would write a
-      # multi-hundred-MB entry per shard that evicts ci.yml's by LRU once
-      # the repo is over quota, to save minutes on a job that runs for hours.
+      # The shared action installs the pinned cargo-mutants and runs
+      # this shard; test_workspace comes from .cargo/mutants.toml so a
+      # hand-run of the same scope behaves identically, and only the
+      # shard is CI's business. Shard membership is fixed by index
+      # before any shuffle; --no-shuffle (the shared default) only
+      # keeps the order within a shard, so the artifact is diffable
+      # week to week. The fixed denominator is 128, not
+      # strategy.job-total, which reads 1 on a single-shard re-run.
+      # continue-on-error lets the summary step below read the
+      # outcome counts; that step re-fails the job, so a survivor, a
+      # timeout, or a broken baseline still fails the shard.
       - name: Mutate
-        # test_workspace comes from .cargo/mutants.toml so a hand-run of the
-        # same scope behaves identically; only the shard is CI's business.
-        # Shard membership is fixed by index before any shuffle; --no-shuffle
-        # (it shuffles by default) only keeps the order within a shard, so
-        # the artifact is diffable week to week.
-        #
-        # Keep cargo-mutants' exit code rather than collapsing it: 2 (a mutant
-        # survived), 3 (one timed out, verdict unknown), 4 (the tests were
-        # already failing, so nothing was tested) and the rest (cargo-mutants
-        # broke) are four different things and only the first is a gap in the
-        # suite. The summary reads the counts instead of that code, because
-        # the code reports a timeout ahead of a survivor and would otherwise
-        # bury one behind the other: a timeout is not a survivor, and neither
-        # is allowed to hide the other. It opens with the total `--list`
-        # count so the shard math above stays checkable.
+        id: mutate
+        continue-on-error: true
+        uses: geckonia/shared-ci-actions/mutants@4d0a0e4103b73cb1abb7954ac7e07ff6bc475bca # v1.4.0
+        with:
+          shard: ${{ matrix.shard }}
+          shards: "128"
+      - name: Summarize shard outcome
+        if: always()
         shell: bash
         env:
           MUTANTS_SHARD: ${{ matrix.shard }}
-          # Fixed denominator, not strategy.job-total: on a single-shard
-          # re-run job-total reads 1 and `--shard 11/1` is invalid.
           MUTANTS_SHARDS: "128"
+          MUTATE_OUTCOME: ${{ steps.mutate.outcome }}
         run: |
           set -euo pipefail
           {
-            # GNU wc pads the count; $((n)) strips it.
+            # GNU wc pads the count; $((n)) strips it. The total
+            # --list count keeps the shard math above checkable.
             total=$(cargo mutants --list | wc -l)
             echo "total mutants: $((total))"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
+          # cargo-mutants exit codes: 2 a mutant survived, 3 one
+          # timed out (verdict unknown), 4 the unmutated tests were
+          # already failing (nothing was tested). The counts below
+          # separate survivors from timeouts without hiding either
+          # behind the other; a failure with neither count is the
+          # baseline or the tool, which the summary says as one case.
           rc=0
-          cargo mutants --no-shuffle \
-            --shard "${MUTANTS_SHARD}/${MUTANTS_SHARDS}" || rc=$?
+          if [ "$MUTATE_OUTCOME" != "success" ]; then rc=1; fi
           count() {
             if [ -f "mutants.out/$1.txt" ]; then wc -l < "mutants.out/$1.txt"; else echo 0; fi
           }
           missed=$(count missed)
           timedout=$(count timeout)
           {
-            echo "## workspace shard ${MUTANTS_SHARD}/${MUTANTS_SHARDS} (exit ${rc})"
+            echo "## workspace shard ${MUTANTS_SHARD}/${MUTANTS_SHARDS}"
             echo
-            if [ "$rc" -eq 4 ]; then
-              echo '- The unmutated tests failed, so nothing was mutated and this run says nothing about coverage.'
-            elif [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] && [ "$rc" -ne 3 ]; then
-              echo '- cargo-mutants itself failed; this run says nothing about coverage.'
+            if [ "$rc" -ne 0 ] && [ "$missed" -eq 0 ] && [ "$timedout" -eq 0 ]; then
+              echo '- cargo-mutants failed without a survivor or timeout count: the unmutated baseline failed or the tool broke, so this run says nothing about coverage.'
             fi
             if [ "$missed" -gt 0 ]; then
               echo "- ${missed} survived: behaviour pinned by no test."

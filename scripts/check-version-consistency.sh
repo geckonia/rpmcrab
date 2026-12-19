@@ -23,7 +23,7 @@ missing() { # surface
   failures=$((failures + 1))
 }
 
-# Same extraction as .github/workflows/release.yml: scope to the
+# Scope to the
 # [workspace.package] table and anchor at the closing quote, so a
 # `version =` in any earlier table cannot win and a trailing comment
 # cannot leak into the value.
