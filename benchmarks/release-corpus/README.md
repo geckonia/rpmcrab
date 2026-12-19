@@ -110,7 +110,7 @@ runner metadata (OS, CPU model, core count, date, rpmcrab git SHA).
 
 `.github/workflows/release.yml` runs the gate after the build on every
 release run (tag push and manual dispatch). The baseline step resolves
-the newest published release whose tag differs from the run's tag and
+the newest published stable release whose tag differs from the run's tag and
 rebuilds its binary from the tagged source on the same runner. The release job
 depends on the benchmark job, so a fail verdict blocks publication.
 The verdict JSON is uploaded as a workflow artifact on every run, and
