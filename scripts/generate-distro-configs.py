@@ -24,7 +24,7 @@ and in CI (drift check + monthly refresh), never at build time.
 
 Upstream remains the owner of these configs until rpmlint is fully superseded:
 the monthly ``distro-config-sync`` CI job opens a refresh PR when upstream
-moves, and the ``distro-config-drift`` CI job fails when the vendored copies
+moves, and the ``python-drift`` CI job fails when the vendored copies
 diverge from what this script produces at the pinned SHAs.
 
 Usage:
@@ -3467,7 +3467,7 @@ def rewrite_pins(script_path, pins):
 # Dedicated exit code for a run that could not generate because a live
 # upstream fetch was exhausted (FetchExhausted): distinct from 0 (clean),
 # 1 (drift, and every other failure) and 2 (argparse misuse), so the
-# distro-config-drift CI job can map it to a neutral outcome - an
+# python-drift CI job can map it to a neutral outcome - an
 # upstream outage is infrastructure noise, not drift.
 EXIT_FETCH_EXHAUSTED = 3
 

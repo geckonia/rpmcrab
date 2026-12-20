@@ -13,7 +13,7 @@ runner, the ledger schema tests in
 ``crates/rpmcrab-core/tests/divergences_ledger.rs`` and
 ``divergences_missing.rs``, and ``scripts/audit-reference-coverage.py``);
 the sources are what a change edits. This script runs by hand and in CI
-(the ``divergences-ledger-drift`` job), never at build time, and the
+(the ``python-drift`` job), never at build time, and the
 runtime never reads the sources.
 
 Usage:

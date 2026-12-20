@@ -684,7 +684,7 @@ entries must carry an upstream link is still undecided (rpmcrab#56).
 
 Entries live with their owner — one file per check or run topic in
 `crates/rpmcrab-core/data/divergences/` — and `scripts/generate-divergences-ledger.py`
-assembles them into the ledger; the `divergences-ledger-drift` CI job keeps the
+assembles them into the ledger; the `python-drift` CI job keeps the
 committed aggregate in step with the sources.
 
 ---

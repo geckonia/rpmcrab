@@ -76,7 +76,12 @@ jobs:
       # The extra clippy leg is not optional: --all-targets skips the
       # feature-gated rpmcrab-gen bin unless gen is enabled. The gen-bin
       # leg runs that bin's tests, which the workspace test leg skips
-      # for the same reason.
+      # for the same reason. The extra test leg names the
+      # description-coverage tests explicitly: every registered check
+      # must have an --explain description, and the named filter
+      # cannot be skipped by test-selection. The workspace test leg
+      # already runs the same tests; the explicit leg keeps the
+      # coverage gate visible by name in this job's log.
       - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         with:
           toolchain: stable
@@ -87,6 +92,8 @@ jobs:
           extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
           gen-bin: rpmcrab-gen
           gen-package: rpmcrab
+          extra-test-args: |
+            -p rpmcrab-core --lib description_coverage
 
   # Platform spread: Homebrew ships librpm, so the crate builds natively on
   # macOS too. Clippy runs here as well, as a preventive leg: it is not
@@ -300,14 +307,20 @@ jobs:
           asset-dirs: crates/rpmcrab/man crates/rpmcrab/completions
 
 
-  distro-config-drift:
+  # The Python drift and coverage checks on one runner, one
+  # checkout: vendored distro configs, the divergences ledger,
+  # and reference coverage. Every check leg always runs
+  # (continue-on-error) and the final step fails the job when
+  # any leg failed, so one red leg does not hide the others.
+  # Setup steps (checkout, apt) fail fast.
+  python-drift:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The generator streams repo filelists through curl | zstd; declare
+      # The distro generator streams repo filelists through curl | zstd; declare
       # them instead of relying on the runner image shipping both.
       # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
       # iff non-x86_64]) - no distro dimension. Fold the runner OS release into
@@ -327,14 +340,18 @@ jobs:
       # The vendored distro configs are upstream-owned until rpmlint is fully
       # superseded; this fails when they diverge from what the generator
       # produces at the pinned SHAs. See scripts/generate-distro-configs.py.
-      # Fail-closed unit tests for the generator's filelist verification.
-      # Hermetic: runs before the network-dependent --check so a network
-      # flake cannot hide a unit-test failure.
-      - run: python3 scripts/test_generate_distro_configs.py
-      - run: python3 scripts/test_generate_systemd_presets.py
-      - run: python3 scripts/test_sync_upstream_whitelists.py
-      - run: python3 scripts/test_watch_upstream_configs.py
-      - run: python3 scripts/test_leap16_name_scan.py
+      # Fail-closed unit tests for the generators. Hermetic: they run
+      # before the network-dependent --check so a network flake cannot
+      # hide a unit-test failure.
+      - name: Distro config generator tests
+        id: distro-tests
+        continue-on-error: true
+        run: |
+          python3 scripts/test_generate_distro_configs.py
+          python3 scripts/test_generate_systemd_presets.py
+          python3 scripts/test_sync_upstream_whitelists.py
+          python3 scripts/test_watch_upstream_configs.py
+          python3 scripts/test_leap16_name_scan.py
       # Exit 3 is the generator's fetch-exhausted code (EXIT_FETCH_EXHAUSTED
       # in scripts/generate-distro-configs.py): a live upstream fetch died
       # beyond retries, so this run verified nothing. Map it to a warning
@@ -344,6 +361,8 @@ jobs:
       # marker line in the log: exit 3 without it fails closed, so only a
       # genuine fetch exhaustion goes neutral.
       - name: Check vendored distro configs against the pins
+        id: distro-check
+        continue-on-error: true
         run: |
           rc=0
           python3 scripts/generate-distro-configs.py --check > /tmp/drift-check.log 2>&1 || rc=$?
@@ -364,41 +383,61 @@ jobs:
             exit 0
           fi
           exit "$rc"
-
-  divergences-ledger-drift:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       # The ledger sources in crates/rpmcrab-core/data/divergences/ are
       # assembled into tests/parity/divergences.toml by
       # scripts/generate-divergences-ledger.py; this fails when the
       # committed aggregate diverges from the sources. See
       # crates/rpmcrab-core/data/divergences/README.md.
-      # Fail-closed unit tests for the generator. Hermetic: runs before
-      # the --check so a generator failure cannot hide behind it.
-      - run: python3 scripts/test_generate_divergences_ledger.py
-      - run: python3 scripts/generate-divergences-ledger.py --check
-
-  reference-coverage-audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # Fail-closed unit tests for the generator, before the --check
+      # so a generator failure cannot hide behind it.
+      - name: Divergences ledger tests
+        id: divergences-tests
+        continue-on-error: true
+        run: python3 scripts/test_generate_divergences_ledger.py
+      - name: Check divergences ledger against the sources
+        id: divergences-check
+        continue-on-error: true
+        run: python3 scripts/generate-divergences-ledger.py --check
       - name: Fetch pinned reference
+        id: reference-fetch
+        continue-on-error: true
         run: |
           REF_SHA=$(grep '^REF_SHA=' scripts/setup-rpmlint-ref.sh | cut -d'"' -f2)
           git clone --depth 1 https://github.com/rpm-software-management/rpmlint.git /tmp/rpmlint-ref
           git -C /tmp/rpmlint-ref fetch --depth 1 origin "$REF_SHA"
           git -C /tmp/rpmlint-ref checkout "$REF_SHA"
-      - name: Test the auditor
+      - name: Test the reference coverage auditor
+        id: reference-tests
+        continue-on-error: true
         run: python3 scripts/test_audit_reference_coverage.py
       - name: Run reference coverage audit
+        id: reference-audit
+        if: steps.reference-fetch.outcome == 'success'
+        continue-on-error: true
         run: python3 scripts/audit-reference-coverage.py /tmp/rpmlint-ref
+      - name: Every python drift leg passed
+        env:
+          OUTCOMES: >-
+            distro-tests=${{ steps.distro-tests.outcome }}
+            distro-check=${{ steps.distro-check.outcome }}
+            divergences-tests=${{ steps.divergences-tests.outcome }}
+            divergences-check=${{ steps.divergences-check.outcome }}
+            reference-fetch=${{ steps.reference-fetch.outcome }}
+            reference-tests=${{ steps.reference-tests.outcome }}
+            reference-audit=${{ steps.reference-audit.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for outcome in $OUTCOMES; do
+            case "$outcome" in
+              *=success) echo "ok: $outcome" ;;
+              *)
+                echo "python drift leg did not pass: $outcome" >&2
+                failed=1
+                ;;
+            esac
+          done
+          exit "$failed"
 
   # The parity corpus is the frozen DESIGN §4 surface: the runner executes
   # every case against the pinned reference rpmlint and the built rpmcrab,
@@ -446,7 +485,7 @@ jobs:
       # checkbashisms, appstream-util carries appstreamcli, and python3-rpm
       # gives the reference venv the librpm binding it is created against
       # (scripts/setup-rpmlint-ref.sh). git is declared for the same reason
-      # as in the drift job: the setup script clones the pinned reference.
+      # as in the python-drift job: the setup script clones the pinned reference.
       # binutils carries readelf/objdump for the reference and the port.
       - name: Install RPM toolchain and reference tools
         uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
@@ -489,48 +528,3 @@ jobs:
       - run: bash scripts/setup-rpmlint-ref.sh
       - run: python3 scripts/parity-runner.py
 
-  # Every registered check must have an --explain description: a staged
-  # <Check>.toml (or, for FHSCheck/PostCheck, details registered in code,
-  # mirroring the reference which ships no TOML for those either). Runs the
-  # coverage tests standalone so the check is visible by name and cannot be
-  # skipped by test-selection.
-  description-coverage:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The cargo cache holds librpm-sys bindgen output, which is built
-      # against the system RPM headers: it is only valid for one OS
-      # release. Fold the runner OS release into the rust-cache key so a
-      # floating ubuntu-latest image (24.04 -> 26.04) never restores stale
-      # bindings onto a new distro.
-      - name: Compute OS release for cache keys
-        id: os-release
-        run: |
-          . /etc/os-release
-          echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
-      # The lib links librpm, so compiling its tests needs the RPM headers.
-      # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
-      # iff non-x86_64]) - no distro dimension. Fold the runner OS release into
-      # `version` so a floating `ubuntu-latest` image (24.04 -> 26.04) never
-      # restores stale .debs onto a new distro, and rotate on the ISO week so a
-      # cache hit never tests against weeks-old packages.
-      - name: Compute apt cache version
-        id: apt-cache-version
-        run: |
-          . /etc/os-release
-          echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
-        with:
-          packages: librpm-dev rpm file pkg-config
-          version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
-        with:
-          toolchain: stable
-          cache: "true"
-          cache-prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
-          checks: test
-          test-args: -p rpmcrab-core --lib --locked description_coverage
