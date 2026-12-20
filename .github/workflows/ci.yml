@@ -59,7 +59,7 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +91,7 @@ jobs:
       - name: Install RPM toolchain (headers + tools)
         uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
         with:
-          packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
+          packages: librpm-dev rpm file pkg-config devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
       # Spellcheck tests need real hunspell dictionaries; grab the LibreOffice
       # en_US pair (the same source openSUSE packages from).
@@ -120,6 +120,32 @@ jobs:
           gen-package: rpmcrab
           extra-test-args: |
             -p rpmcrab-core --lib description_coverage
+      # The shared action runs the pinned cargo-deny prebuilt, verified
+      # by sha256. Do not force --all-features on an empty graph (see
+      # deny.toml); feature selection stays there. The folded steps
+      # run after a failed check leg so one failure does not hide
+      # the others.
+      - if: ${{ !cancelled() }}
+        uses: geckonia/shared-ci-actions/rust-deny@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      # The release workflow's post-release bump runs this script; it
+      # needs the same toolchain and headers as the asset generation.
+      # Its own worktree keeps it independent of the drift check
+      # below, so it runs first and a drift failure cannot hide it.
+      - if: ${{ !cancelled() }}
+        run: python3 scripts/test_bump_version.py
+      # The man page and shell completions are checked in under
+      # crates/rpmcrab/{man,completions}; regenerate them from the
+      # clap Command and fail if the committed assets drifted.
+      # Building rpmcrab-gen links the rpmcrab lib, so this uses the
+      # same RPM development headers as the main build.
+      - if: ${{ !cancelled() }}
+        uses: geckonia/shared-ci-actions/assets-drift@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+        with:
+          toolchain: stable
+          cache: "false"
+          gen-bin: rpmcrab-gen
+          package: rpmcrab
+          asset-dirs: crates/rpmcrab/man crates/rpmcrab/completions
 
   # Platform spread: Homebrew ships librpm, so the crate builds natively on
   # macOS too. Clippy runs here as well, as a preventive leg: it is not
@@ -266,75 +292,6 @@ jobs:
           cache: "false"
           checks: check
           check-args: --workspace --all-targets --features gen --locked
-
-  rust-deny:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The shared action runs the pinned cargo-deny prebuilt, verified
-      # by sha256. Do not force --all-features on an empty graph (see
-      # deny.toml); feature selection stays there.
-      - uses: geckonia/shared-ci-actions/rust-deny@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
-
-  # The man page and shell completions are checked in under
-  # crates/rpmcrab/{man,completions}; regenerate them from the clap Command
-  # and fail if the committed assets drifted.
-  assets-drift:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: stable
-      # The cargo cache holds librpm-sys bindgen output, which is built
-      # against the system RPM headers: it is only valid for one OS
-      # release. Fold the runner OS release into the rust-cache key so a
-      # floating ubuntu-latest image (24.04 -> 26.04) never restores stale
-      # bindings onto a new distro.
-      - name: Compute OS release for cache keys
-        id: os-release
-        run: |
-          . /etc/os-release
-          echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
-          prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
-      # Building rpmcrab-gen links the rpmcrab lib, so this needs the same RPM
-      # development headers as the main build.
-      # The cache-apt-pkgs-action key is md5(packages + version + repos [+arch
-      # iff non-x86_64]) - no distro dimension. Fold the runner OS release into
-      # `version` so a floating `ubuntu-latest` image (24.04 -> 26.04) never
-      # restores stale .debs onto a new distro, and rotate on the ISO week so a
-      # cache hit never tests against weeks-old packages.
-      - name: Compute apt cache version
-        id: apt-cache-version
-        run: |
-          . /etc/os-release
-          echo "version=1.0-${VERSION_ID}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - name: Install RPM toolchain (headers + tools)
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
-        with:
-          packages: librpm-dev rpm file pkg-config devscripts dash desktop-file-utils appstream-util
-          version: ${{ steps.apt-cache-version.outputs.version }}
-      # The release workflow's post-release bump runs this script; it needs
-      # the same toolchain and headers as the asset generation. Its own
-      # worktree keeps it independent of the drift check below, so it runs
-      # first and a drift failure cannot hide it.
-      - run: python3 scripts/test_bump_version.py
-      - uses: geckonia/shared-ci-actions/assets-drift@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
-        with:
-          cache: "false"
-          gen-bin: rpmcrab-gen
-          package: rpmcrab
-          asset-dirs: crates/rpmcrab/man crates/rpmcrab/completions
-
 
   # The Python drift and coverage checks on one runner, one
   # checkout: vendored distro configs, the divergences ledger,

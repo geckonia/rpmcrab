@@ -4,8 +4,9 @@
 //! with the shipped binary (see [`rpmcrab::cli_command`]) so the two can never
 //! drift. Output is written under `crates/rpmcrab/{man,completions}` and is
 //! checked in; CI fails if a clap change leaves the committed assets stale
-//! (the assets-drift job). An `EXIT STATUS` section documenting the frozen
-//! exit codes (`docs/DESIGN.md` §4.6) is appended after rendering, because
+//! (the assets-drift step in the rust CI job). An `EXIT STATUS`
+//! section documenting the frozen exit codes (`docs/DESIGN.md` §4.6) is
+//! appended after rendering, because
 //! `clap_mangen` has no custom-section support.
 //!
 //! Usage: `cargo run -p rpmcrab --features gen --bin rpmcrab-gen -- <out-dir>`
