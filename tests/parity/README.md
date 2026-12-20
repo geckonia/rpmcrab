@@ -102,7 +102,7 @@ Three different check sets, three different outputs:
 loads the same overlay through the port's vendored distro layer:
 `scripts/generate-distro-configs.py` generates that layer from the same
 `configs/openSUSE` files the capture overlay is copied from, and CI's
-distro-config-drift job keeps the two in sync. The vendored layer is the
+`python-drift` job keeps the two in sync. The vendored layer is the
 overlay in the form the port ships, deliberate amendments included (the
 `DROP_LIVE_FILTERS` drops and the removed badness keys live there). A
 reproduction run therefore points `XDG_CONFIG_HOME` at an empty directory,
@@ -135,7 +135,7 @@ fixed, not committed.
 
 ## The divergence ledger
 
-`divergences.toml` is read by the parity runner. Its entries live with their owner — one source file per check (or run topic) in `crates/rpmcrab-core/data/divergences/`, assembled into this file by `scripts/generate-divergences-ledger.py`. Edit the owner's source file and re-run the generator; the `divergences-ledger-drift` CI job fails when the committed aggregate is behind the sources. Each entry:
+`divergences.toml` is read by the parity runner. Its entries live with their owner — one source file per check (or run topic) in `crates/rpmcrab-core/data/divergences/`, assembled into this file by `scripts/generate-divergences-ledger.py`. Edit the owner's source file and re-run the generator; the `python-drift` CI job fails when the committed aggregate is behind the sources. Each entry:
 
 ```toml
 [[divergence]]

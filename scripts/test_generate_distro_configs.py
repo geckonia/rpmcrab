@@ -759,7 +759,7 @@ def _tw_run(primary):
 def test_primary_stale_mirror_retries_with_fresh_repomd():
     """A 404ing primary archive is retried with a fresh repomd fetch.
 
-    The stale-mirror signature behind the distro-config-drift flakes:
+    The stale-mirror signature behind the python-drift flakes:
     repomd.xml fetches fine but the primary archive it references 404s
     on the mirror MirrorBrain redirected to. The next cycle's fresh
     repomd fetch gets a new redirect and the download succeeds. The
@@ -2297,7 +2297,7 @@ def _run_main_check(side_effect=None, return_value=None):
 
 def test_main_fetch_exhausted_returns_dedicated_code():
     """An exhausted upstream fetch exits EXIT_FETCH_EXHAUSTED with the
-    fetch-exhausted marker on stderr, so the drift job can map the run
+    fetch-exhausted marker on stderr, so the python-drift job can map the run
     to neutral."""
     rc, err = _run_main_check(
         side_effect=gen.FetchExhausted("upstream is down"))

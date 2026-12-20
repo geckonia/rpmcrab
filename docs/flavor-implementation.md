@@ -41,7 +41,7 @@ daily whitelist sync, so the vendored records carry the Factory
 hashes by construction.
 
 Three jobs keep the set current: `distro-config-sync` refreshes the
-vendored files from upstream monthly, with the drift job comparing
+vendored files from upstream monthly, with the `python-drift` job comparing
 the tree against the generator's output at the pins;
 `upstream-whitelist-sync` merges new whitelist stanzas from the
 upstream branch tip daily; and `upstream-config-watch` regenerates

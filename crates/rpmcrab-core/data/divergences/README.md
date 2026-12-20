@@ -12,7 +12,7 @@ owner files in name order, entries in file order within an owner —
 into `tests/parity/divergences.toml`, the aggregate the parity
 runner, the ledger tests and the coverage audit read. Adding or
 editing an entry means editing the owner's file here and re-running
-the generator; the `divergences-ledger-drift` CI job runs the
+the generator; the `python-drift` CI job runs the
 generator with `--check` and fails when the committed aggregate is
 behind the sources.
 
