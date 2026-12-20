@@ -19,9 +19,11 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}
-  # No PR event to supersede, and a run is hours: let a hand-fired run finish
-  # rather than have the next cron cancel it.
+  # No PR event to supersede, and a run is hours: queue: max keeps a
+  # pending weekly run when another dispatch arrives;
+  # cancel-in-progress: false alone protects only the running run.
   cancel-in-progress: false
+  queue: max
 
 jobs:
   validate-shard:
