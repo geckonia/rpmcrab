@@ -2,15 +2,15 @@
 name: mutants
 on:
   schedule:
-    # Weekly in its own slot: bugwarden's mutants run holds Sat 04:19, so
-    # Sunday here. Off the hour since the top of one is GitHub's most
-    # contended and most-dropped minute. A run is hours and would otherwise
-    # spend the account's concurrency while a PR waits on CI.
-    - cron: '19 4 * * 0'
+    # Weekly, Monday in the organisation stagger (one repository per
+    # night, shared-ci mutants template): scheduled mutants never stack
+    # across repositories. Off the hour since the top of one is GitHub's
+    # most contended and most-dropped minute.
+    - cron: '17 2 * * 1'
   workflow_dispatch:
     inputs:
       only_shard:
-        description: 'Run a single shard only (0-127); empty runs all 128. For re-running capped shards without spending another full-matrix run.'
+        description: 'Run a single shard only (0-7); empty runs all 8. For re-running one shard without spending another full-matrix run.'
         required: false
         default: ''
 
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   validate-shard:
-    # A typo'd only_shard must fail the run, not silently skip all 128 legs
+    # A typo'd only_shard must fail the run, not silently skip all 8 legs
     # into a green no-op with zero coverage and no failed-run alert.
     # Unset (schedule events) and empty both mean the full matrix.
     runs-on: ubuntu-latest
@@ -37,8 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${ONLY_SHARD:-}" ]; then exit 0; fi
-          if ! [[ "$ONLY_SHARD" =~ ^(0|[1-9][0-9]?|1[01][0-9]|12[0-7])$ ]] || [ "$ONLY_SHARD" -gt 127 ]; then
-            echo "::error::only_shard must be empty or 0-127, got '$ONLY_SHARD'"
+          if ! [[ "$ONLY_SHARD" =~ ^[0-7]$ ]]; then
+            echo "::error::only_shard must be empty or 0-7, got '$ONLY_SHARD'"
             exit 1
           fi
   setup:
@@ -54,15 +54,15 @@ jobs:
           ONLY_SHARD: ${{ inputs.only_shard }}
         run: |
           set -euo pipefail
-          # Single value or the whole 0-127 range, as a JSON array for the
+          # Single value or the whole 0-7 range, as a JSON array for the
           # dynamic matrix below. Unset (schedule) means the full matrix.
           if [ -n "${ONLY_SHARD:-}" ]; then
             echo "shards=[$ONLY_SHARD]" >> "$GITHUB_OUTPUT"
           else
-              echo "shards=$(seq 0 127 | jq -R 'tonumber' | jq -cs .)" >> "$GITHUB_OUTPUT"
+              echo "shards=$(seq 0 7 | jq -R 'tonumber' | jq -cs .)" >> "$GITHUB_OUTPUT"
           fi
   mutants:
-    # cargo-mutants over the whole workspace, weekly and NON-GATING. It does
+    # cargo-mutants over a rotating slice, weekly and NON-GATING. It does
     # not replace the hand-run discipline (neuter a finding emission and see
     # if the suite goes green), it catches lapses in it.
     #
@@ -77,29 +77,34 @@ jobs:
     #
     # Not an --in-diff job: the cost is unbounded on a diff into a big check
     # file (minutes of build and test per mutant on a contributor's PR, for a
-    # verdict only a curator can read). The weekly full-workspace run is the
-    # whole picture instead.
+    # verdict only a curator can read). The weekly slice rotates through
+    # the workspace instead: rename the files scope below as slices go
+    # green. An exhaustive whole-workspace run is ~14,700 mutants and
+    # ~613 runner-hours; at the concurrency cap below that does not fit
+    # hosted runners and belongs on local capacity.
     runs-on: ubuntu-latest
     needs: setup
-    # Sizing (re-measured 2026-11: the universe grew 5252 -> ~14,700 mutants
-    # as the suite grew): at ~150s per mutant on a 4-vCPU runner the total
-    # is ~613h, so 128 shards hold each near 4.8h worst-case, inside this
-    # cap with margin for a timeout-floor mutant or two. A shard
-    # that outruns the cap has itself become the finding. Re-measure if the
-    # suite's build or test time moves materially; the per-file `--list`
-    # counts in the summary below are the drift signal.
-    timeout-minutes: 360
+    # Budget (shared-ci mutants template): 8 shards at max-parallel 2,
+    # 12 mutants a shard, 45-minute shard budget inside this 60-minute
+    # job timeout: at most 96 mutants and 480 runner-minutes a week,
+    # holding two of the organisation's 20 hosted runners. At ~150s per
+    # mutant a full shard is ~30 minutes plus the baseline. A slice over
+    # the caps fails as budget-exceeded before running; the per-file
+    # `--list` counts in the summary below are the sizing signal.
+    timeout-minutes: 60
     strategy:
       # A survivor in one shard must not cancel the rest: the run's value is
       # the whole picture, and shards share no state.
       fail-fast: false
+      # Two of the organisation's 20 runners; an uncapped matrix takes
+      # all of them and starves pull-request CI.
+      max-parallel: 2
       matrix:
         # 0-based, per cargo-mutants' k/n. The full list lives in setup's
         # shard computation; only_shard selects one leg of it. The denominator
-        # is fixed at 128 (not strategy.job-total, which would read 1 on a
+        # is fixed at 8 (not strategy.job-total, which would read 1 on a
         # single-shard run): shard membership is by index, so a surgical
         # re-run covers exactly the same mutants as the full run did.
-        # 128 shards for ~14,700 mutants (~115 each); see timeout-minutes.
         shard: ${{ fromJSON(needs.setup.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -117,7 +122,7 @@ jobs:
         # legs (binary_cli shells out to rpm/file/dash/devscripts tooling):
         # with headers alone the unmutated baseline fails and every shard
         # exits 4 reporting "nothing was tested". Plain apt-get, no cache
-        # action: seconds against a hours-long job, and another cache entry
+        # action: seconds against the job, and another cache entry
         # is exactly what the missing rust-cache below avoids.
         run: sudo apt-get update && sudo apt-get install -y librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
       # Spellcheck tests need real hunspell dictionaries; grab the LibreOffice
@@ -135,7 +140,7 @@ jobs:
       # shard is CI's business. Shard membership is fixed by index
       # before any shuffle; --no-shuffle (the shared default) only
       # keeps the order within a shard, so the artifact is diffable
-      # week to week. The fixed denominator is 128, not
+      # week to week. The fixed denominator is 8, not
       # strategy.job-total, which reads 1 on a single-shard re-run.
       # The shared action writes the step summary (total --list
       # count, outcome table, missed/timeout/unviable lists) and
@@ -145,23 +150,25 @@ jobs:
         uses: geckonia/shared-ci-actions/mutants@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           shard: ${{ matrix.shard }}
-          shards: "128"
-          # The budget caps name this run: 128 shards of ~115
-          # mutants inside the 360-minute job timeout. The
-          # shared defaults cap a far smaller run. No rust
-          # cache: 128 shards racing to save one generation
-          # is the entry the job deliberately avoids.
-          max-shards: "128"
-          max-mutants: "150"
-          budget-minutes: "350"
+          shards: "8"
+          max-shards: "8"
+          max-mutants: "12"
+          budget-minutes: "45"
+          # No cache entry of its own: the 10 GB per-repository cache
+          # pool is already at its limit, and per-shard saves only evict
+          # entries pull-request CI restores.
           cache: "false"
+          # Rotating slice, sized to the 96-mutant weekly budget at the
+          # workspace mutant density; rotate as slices go green.
+          files: |
+            crates/rpmcrab-core/src/check.rs
       - name: Archive mutants.out
         # always(): the failing runs are the interesting ones, and
         # mutants.out/log holds the per-mutant cargo output the summary above
-        # only counts. 30 days outlasts a holiday without accumulating forever.
+        # only counts. Seven days covers the weekly triage.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mutants-shard-${{ matrix.shard }}
           path: mutants.out
-          retention-days: 30
+          retention-days: 7
