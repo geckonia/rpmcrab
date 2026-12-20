@@ -1,14 +1,13 @@
 # CodeQL code scanning.
 #
-# Runs on every PR, on push to main, and weekly. Findings appear
-# in the Security tab and fail the PR through the CodeQL check.
-# The rust scan skips a documentation-only PR behind its gate
-# job, which carries the required check name; a mixed or
-# unclassified diff scans. The actions scan runs on every
-# event, so code scanning still reports on a documentation-only
-# PR. Push and weekly runs scan both languages.
-#
-# Shared shape: geckonia/shared-ci-actions templates/codeql.yml.
+# Runs on every pull request, on push to main, and weekly.
+# Findings appear in the Security tab and fail the pull request
+# through the CodeQL check. The scan jobs carry the required
+# check names. The rust scan skips a documentation-only pull
+# request; a mixed or unclassified diff scans. The actions scan
+# runs on every event, so code scanning still reports on a
+# documentation-only pull request. Push and weekly runs scan
+# both languages.
 
 name: codeql
 
@@ -48,7 +47,7 @@ jobs:
         uses: geckonia/shared-ci-actions/paths-filter@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
 
   scan-rust:
-    name: CodeQL scan (rust, none)
+    name: analyze (rust, none)
     needs: changes
     if: >-
       !cancelled() && (github.event_name != 'pull_request' ||
@@ -69,7 +68,7 @@ jobs:
           queries: ''
 
   scan-actions:
-    name: CodeQL scan (actions, none)
+    name: analyze (actions, none)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -84,27 +83,3 @@ jobs:
           language: actions
           build-mode: none
           queries: ''
-
-  # The required status checks. A skipped scan passes its gate;
-  # a failed or cancelled scan fails it.
-  gate-rust:
-    name: analyze (rust, none)
-    needs: scan-rust
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: geckonia/shared-ci-actions/gate@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
-        with:
-          results: ${{ needs.scan-rust.result }}
-
-  gate-actions:
-    name: analyze (actions, none)
-    needs: scan-actions
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: geckonia/shared-ci-actions/gate@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
-        with:
-          results: ${{ needs.scan-actions.result }}
