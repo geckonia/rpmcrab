@@ -142,10 +142,19 @@ jobs:
       # keeps cargo-mutants' exit distinction: 2 a mutant survived,
       # 3 one timed out, 4 the unmutated tests failed.
       - name: Mutate
-        uses: geckonia/shared-ci-actions/mutants@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+        uses: geckonia/shared-ci-actions/mutants@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           shard: ${{ matrix.shard }}
           shards: "128"
+          # The budget caps name this run: 128 shards of ~115
+          # mutants inside the 360-minute job timeout. The
+          # shared defaults cap a far smaller run. No rust
+          # cache: 128 shards racing to save one generation
+          # is the entry the job deliberately avoids.
+          max-shards: "128"
+          max-mutants: "150"
+          budget-minutes: "350"
+          cache: "false"
       - name: Archive mutants.out
         # always(): the failing runs are the interesting ones, and
         # mutants.out/log holds the per-mutant cargo output the summary above
