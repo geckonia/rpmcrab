@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/shared-ci-actions/lint@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/lint@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           checks: ${{ github.event_name == 'pull_request' && 'actionlint,typos,narration,dependency-review' || (startsWith(github.ref, 'refs/tags/') && 'narration' || 'actionlint,typos,narration') }}
           shellcheck-globs: scripts/*.sh .github/workflows/*.sh
@@ -108,7 +108,7 @@ jobs:
       # cannot be skipped by test-selection. The workspace test leg
       # already runs the same tests; the explicit leg keeps the
       # coverage gate visible by name in this job's log.
-      - uses: geckonia/shared-ci-actions/rust-checks@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/rust-checks@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -126,7 +126,7 @@ jobs:
       # run after a failed check leg so one failure does not hide
       # the others.
       - if: ${{ !cancelled() }}
-        uses: geckonia/shared-ci-actions/rust-deny@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+        uses: geckonia/shared-ci-actions/rust-deny@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
       # The release workflow's post-release bump runs this script; it
       # needs the same toolchain and headers as the asset generation.
       # Its own worktree keeps it independent of the drift check
@@ -139,7 +139,7 @@ jobs:
       # Building rpmcrab-gen links the rpmcrab lib, so this uses the
       # same RPM development headers as the main build.
       - if: ${{ !cancelled() }}
-        uses: geckonia/shared-ci-actions/assets-drift@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+        uses: geckonia/shared-ci-actions/assets-drift@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           toolchain: stable
           cache: "false"
@@ -191,7 +191,7 @@ jobs:
           printf 'LIBRARY_PATH=%s\n' "$LIBRARY_PATH" >> "$GITHUB_ENV"
       # The extra clippy leg is not optional: --all-targets skips the
       # feature-gated rpmcrab-gen bin unless gen is enabled.
-      - uses: geckonia/shared-ci-actions/rust-checks@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/rust-checks@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           toolchain: stable
           components: clippy
@@ -246,7 +246,7 @@ jobs:
       # Restore-only cache: the beta toolchain hash names a
       # separate generation, and saving it spends pool the
       # stable generations need.
-      - uses: geckonia/shared-ci-actions/rust-checks@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/rust-checks@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           toolchain: beta
           components: rustfmt, clippy
@@ -278,7 +278,7 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/read-rust-version@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/read-rust-version@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         id: msrv
       # The shared read-rust-version step exports RUSTUP_TOOLCHAIN, which
       # outranks rust-toolchain.toml; the shared check action installs
@@ -286,7 +286,7 @@ jobs:
       # cargo check, not build, over --all-targets: an MSRV break in test code
       # or a dev-dependency otherwise passes here and only bites a contributor.
       # --features gen so the feature-gated rpmcrab-gen bin is checked too.
-      - uses: geckonia/shared-ci-actions/rust-checks@0860d3aa1de7183e2bda79be973095c05d026814 # pre-v3.0.0 main
+      - uses: geckonia/shared-ci-actions/rust-checks@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
         with:
           toolchain: ${{ steps.msrv.outputs.value }}
           cache: "false"
