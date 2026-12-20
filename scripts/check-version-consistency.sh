@@ -76,7 +76,8 @@ for member in $members; do
 done
 
 # The checked-in man page: the .TH header and the VERSION section. The
-# assets-drift CI job already proves the page matches what rpmcrab-gen
+# assets-drift step in the rust CI job already proves the page
+# matches what rpmcrab-gen
 # generates from the manifest; this proves the manifest side of the bump
 # actually moved.
 man="crates/rpmcrab/man/rpmcrab.1"
