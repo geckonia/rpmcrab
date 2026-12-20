@@ -11,7 +11,9 @@
 # a release candidate never burns the stable version. A manual
 # workflow_dispatch run builds by default (dry-run): artifacts land on the run and no release is created.
 # Setting publish_crates on a manual run from main publishes that exact
-# tree version to crates.io without creating a GitHub release, then opens
+# stable tree version to crates.io without creating a GitHub release
+# (a pre-release version is refused before building: candidates ship
+# by tag as GitHub pre-releases only), then opens
 # the same X.Y.(Z+1) development bump PR as a tagged release. Publishing
 # burns the version: once crates.io has it, main must move to the next
 # development version, and that version must never be tagged from a
@@ -80,15 +82,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # publish_crates burns the version, so it runs from main only;
-      # the shared action derives and asserts the version itself.
-      - name: Refuse a manual publish off main
+      # publish_crates burns the version, so it runs from main only
+      # and only for a stable version: a pre-release candidate ships
+      # by tag as a GitHub pre-release, never to crates.io. Refuse
+      # here, before building; the shared action derives and asserts
+      # the version itself.
+      - name: Refuse a manual publish off main or of a pre-release
         if: github.event_name == 'workflow_dispatch' && inputs.publish_crates
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "publish_crates is only allowed from main, not $GITHUB_REF" >&2
             exit 1
           fi
+          case "$INPUT_VERSION" in
+            *-*)
+              echo "publish_crates only publishes a stable version, not $INPUT_VERSION" >&2
+              exit 1
+              ;;
+          esac
       - uses: geckonia/shared-ci-actions/check-version@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
         id: version
         with:
@@ -207,9 +220,12 @@ jobs:
           CANDIDATE_TAG: v${{ needs.check-version.outputs.version }}
         run: |
           set -euo pipefail
-          gh api "repos/${{ github.repository }}/releases?per_page=30" > /tmp/releases.json
-          tag="$(jq -r --arg cur "$CANDIDATE_TAG" \
-            '[.[] | select(.draft | not) | select(.prerelease | not) | .tag_name | select(. != $cur)] | first // empty' \
+          # Paginate the whole list: the previous stable release can
+          # sit past the first page behind pre-releases, and a
+          # first-page-only lookup would report no-baseline instead.
+          gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" > /tmp/releases.json
+          tag="$(jq -r -s --arg cur "$CANDIDATE_TAG" \
+            '[.[][] | select(.draft | not) | select(.prerelease | not) | .tag_name | select(. != $cur)] | first // empty' \
             /tmp/releases.json)"
           if [ -z "$tag" ]; then
             echo "no previous release found; the gate will report no-baseline"
@@ -267,7 +283,8 @@ jobs:
       needs.benchmark.result == 'skipped')) &&
       ((github.event_name == 'push' &&
       !contains(needs.check-version.outputs.version, '-')) ||
-      (inputs.publish_crates && github.ref == 'refs/heads/main')) }}
+      (inputs.publish_crates && github.ref == 'refs/heads/main' &&
+      !contains(needs.check-version.outputs.version, '-'))) }}
     needs: [check-version, build, benchmark]
     concurrency:
       group: crates-io-publish
@@ -490,6 +507,7 @@ jobs:
       needs.release.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_crates &&
       github.ref == 'refs/heads/main' &&
+      !contains(needs.check-version.outputs.version, '-') &&
       needs.publish-crates.result == 'success')) }}
     needs: [check-version, publish-crates, release]
     runs-on: ubuntu-26.04
