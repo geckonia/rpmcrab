@@ -35,4 +35,4 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: geckonia/shared-ci-actions/freshness@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/freshness@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main

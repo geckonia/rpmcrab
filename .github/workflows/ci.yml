@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # Comments state current fact; process state belongs in the
@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/shared-ci-actions/narration-check@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/narration-check@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           scan: both
           allowlist-file: .narration-allowlist
@@ -82,7 +82,7 @@ jobs:
       # cannot be skipped by test-selection. The workspace test leg
       # already runs the same tests; the explicit leg keeps the
       # coverage gate visible by name in this job's log.
-      - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/rust-checks@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -139,7 +139,7 @@ jobs:
           printf 'LIBRARY_PATH=%s\n' "$LIBRARY_PATH" >> "$GITHUB_ENV"
       # The extra clippy leg is not optional: --all-targets skips the
       # feature-gated rpmcrab-gen bin unless gen is enabled.
-      - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/rust-checks@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           toolchain: stable
           components: clippy
@@ -191,15 +191,16 @@ jobs:
         run: sudo bash scripts/install-hunspell-dicts.sh /usr/share/hunspell
       # The shared action installs beta, asserts it against
       # rustc --version, and runs the extra gen clippy leg.
-      # Cache on failure: with main the only cache writer, a beta
-      # break would otherwise freeze the cache.
-      - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      # Restore-only cache: the beta toolchain hash names a
+      # separate generation, and saving it spends pool the
+      # stable generations need.
+      - uses: geckonia/shared-ci-actions/rust-checks@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           toolchain: beta
           components: rustfmt, clippy
           cache: "true"
           cache-prefix-key: v0-rust-${{ steps.os-release.outputs.version }}
-          cache-on-failure: "true"
+          cache-restore-only: "true"
           checks: clippy,test
           extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
 
@@ -225,7 +226,7 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/read-rust-version@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/read-rust-version@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         id: msrv
       # The shared read-rust-version step exports RUSTUP_TOOLCHAIN, which
       # outranks rust-toolchain.toml; the shared check action installs
@@ -233,9 +234,10 @@ jobs:
       # cargo check, not build, over --all-targets: an MSRV break in test code
       # or a dev-dependency otherwise passes here and only bites a contributor.
       # --features gen so the feature-gated rpmcrab-gen bin is checked too.
-      - uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/rust-checks@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           toolchain: ${{ steps.msrv.outputs.value }}
+          cache: "false"
           checks: check
           check-args: --workspace --all-targets --features gen --locked
 
@@ -249,7 +251,7 @@ jobs:
       # The shared action runs the pinned cargo-deny prebuilt, verified
       # by sha256. Do not force --all-features on an empty graph (see
       # deny.toml); feature selection stays there.
-      - uses: geckonia/shared-ci-actions/rust-deny@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/rust-deny@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
 
   # The man page and shell completions are checked in under
   # crates/rpmcrab/{man,completions}; regenerate them from the clap Command
@@ -300,8 +302,9 @@ jobs:
       # worktree keeps it independent of the drift check below, so it runs
       # first and a drift failure cannot hide it.
       - run: python3 scripts/test_bump_version.py
-      - uses: geckonia/shared-ci-actions/assets-drift@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+      - uses: geckonia/shared-ci-actions/assets-drift@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
+          cache: "false"
           gen-bin: rpmcrab-gen
           package: rpmcrab
           asset-dirs: crates/rpmcrab/man crates/rpmcrab/completions

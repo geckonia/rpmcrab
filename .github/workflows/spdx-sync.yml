@@ -75,9 +75,10 @@ jobs:
           version: ${{ steps.apt-cache-version.outputs.version }}
       - name: Check the regenerated list compiles
         if: steps.diff.outputs.changed == 'true'
-        uses: geckonia/shared-ci-actions/rust-checks@e2db4ab61373c63756fc66fa072197470f514301 # v2.0.0
+        uses: geckonia/shared-ci-actions/rust-checks@09736a5e5acd371cd7ddfba9cbc782ed0a0cc13d # pre-v3.0.0 main
         with:
           toolchain: stable
+          cache: "false"
           checks: check
           check-args: -p rpmcrab-core --locked
       - name: Open refresh PR
