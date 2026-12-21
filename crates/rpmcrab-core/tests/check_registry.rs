@@ -51,15 +51,7 @@ fn declared_modules() -> Vec<String> {
 /// modules it can actually construct.
 fn modules_built_by_registry() -> Vec<String> {
     let src = std::fs::read_to_string(core_root().join("src/check.rs")).expect("read check.rs");
-    let body = match src.find("pub fn build(") {
-        Some(start) => {
-            let rest = &src[start..];
-            // Stop at the end of the match, which closes before the next item.
-            let end = rest.find("\n}\n").map(|i| i + 1).unwrap_or(rest.len());
-            &rest[..end]
-        }
-        None => panic!("check::build not found"),
-    };
+    let body = check::registry_build_body(&src);
     let mut found: Vec<String> = body
         .match_indices("checks::")
         .filter_map(|(i, _)| {
@@ -135,6 +127,44 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
             "WrappedCheck",
         ]
     );
+}
+
+/// The parse stops at the closing brace of `build`: a quoted arm after it
+/// is not a registry key, and the last arm inside counts even when its
+/// `=>` abuts that brace. The trailing padding keeps the fixture longer
+/// than any overshoot of the body end, so an overshoot reads the
+/// after-brace arm instead of slicing out of bounds.
+#[test]
+fn registry_parse_stops_at_build_closing_brace() {
+    let src = r#"
+pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
+    match name {
+        "InsideCheck" =>
+}
+"AfterCheck" => None,
+// padding padding padding padding padding padding padding padding
+// padding padding padding padding padding padding padding padding
+// padding padding padding padding padding padding padding padding
+// padding padding padding padding padding padding padding padding
+"#;
+    assert_eq!(check::parse_registry_names(src), vec!["InsideCheck"]);
+}
+
+/// Wrapped pattern fragments join with a space, so the tokens at a
+/// fragment boundary never merge: a name split across lines keeps the
+/// separator in the parsed key.
+#[test]
+fn registry_parse_joins_wrapped_fragments_with_space() {
+    let src = r#"
+pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
+    match name {
+        "Wrapped
+Check" => None,
+        _ => None,
+    }
+}
+"#;
+    assert_eq!(check::parse_registry_names(src), vec!["Wrapped Check"]);
 }
 
 /// The `Checks = [...]` list from one shipped config file.

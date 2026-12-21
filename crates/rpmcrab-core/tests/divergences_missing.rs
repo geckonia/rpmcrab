@@ -33,34 +33,15 @@ fn reference_checks() -> HashSet<String> {
         .collect()
 }
 
-/// Checks `check::build` can construct: the `"Name" =>` match arms, keyed by
-/// the exact Python module name.
+/// Checks `check::build` can construct: every match-arm key, keyed by the
+/// exact Python module name. The shared parse counts every literal of a
+/// multi-pattern arm, so an aliased key is ported by construction.
 fn ported_checks() -> HashSet<String> {
     let src =
         std::fs::read_to_string(manifest_dir().join("src/check.rs")).expect("read src/check.rs");
-    let body = match src.find("pub fn build(") {
-        Some(start) => {
-            let rest = &src[start..];
-            let end = rest.find("\n}\n").map(|i| i + 1).unwrap_or(rest.len());
-            &rest[..end]
-        }
-        None => panic!("check::build not found"),
-    };
-    let mut names = HashSet::new();
-    for line in body.lines() {
-        // Match arms look like `"TagsCheck" => Some(Box::new(...))`; the
-        // `_ => None` arm carries no string literal.
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix('"')
-            && let Some(end) = rest.find('"')
-        {
-            let name = &rest[..end];
-            if rest[end + 1..].trim_start().starts_with("=>") {
-                names.insert(name.to_string());
-            }
-        }
-    }
-    names
+    rpmcrab_core::check::parse_registry_names(&src)
+        .into_iter()
+        .collect()
 }
 
 /// `check` values of the check-level `kind = "missing"` ledger entries:

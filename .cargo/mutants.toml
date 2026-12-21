@@ -27,4 +27,8 @@ test_workspace = true
 # mutant reappears and gets re-triaged -- while a broad pattern fails
 # silent. Re-examine an entry when touching its function.
 exclude_re = [
+    # The `Check::skipped` default returns an empty vec, so replacing it
+    # with `vec![]` is behaviorally identical; the non-empty replacements
+    # stay in scope. Anchor: `skipped_defaults_to_empty` in check.rs.
+    "check\\.rs:203:9:.*Check::skipped.*vec!\\[\\]$",
 ]
