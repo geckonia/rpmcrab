@@ -13,10 +13,11 @@
 # suite would kill.
 test_workspace = true
 
-# No minimum_test_timeout floor: unlike suites with multi-second failure
-# barriers, this one sleeps in milliseconds, and the baseline above is
-# workspace-wide, so the auto-derived 5x cap is coherent. Add a floor only
-# if triage proves real hangs rather than slow failures.
+# No minimum_test_timeout floor: the workspace-wide baseline makes the
+# auto-derived 5x cap coherent, and the slowest failure barriers are the
+# sequential 10 s probe-hook quiescence deadlines in the pkg tests, well
+# under that cap. Add a floor only if triage proves real hangs rather
+# than slow failures.
 #
 # Proven-equivalent mutants, triaged by hand: each entry below was found by
 # a scheduled run, hand-proved behaviorally identical, and pinned by an

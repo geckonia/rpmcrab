@@ -1604,9 +1604,148 @@ mod tests {
         );
     }
 
-    /// A genuine `.nosrc.rpm` opens and reads its header like any source
-    /// package: the header is complete, and the `NoSource` tarball is
-    /// absent from the payload by construction.
+    /// Serialises the tests that install a probe panic hook: the hook
+    /// is process-global, so two probe tests running at once would
+    /// overwrite each other's probe and restore each other's hook.
+    static HOOK_PROBE_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn hook_probe_guard() -> MutexGuard<'static, ()> {
+        HOOK_PROBE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// How often `with_quiescent_hook` has waited on an in-flight
+    /// `guarded` call; the in-flight regression test releases its
+    /// holder only once the install is observed waiting.
+    static QUIESCENCE_WAITS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    /// Run `swap` under the `guarded` hook lock once no `guarded` call
+    /// is in flight. Installing or restoring a probe hook at any other
+    /// moment races the refcounted swap in `guarded`: a probe installed
+    /// while a call is in flight (silent hook up, caller's hook stashed
+    /// in the state) is overwritten by that call's restore, and a hook
+    /// restored while a call is in flight is overwritten by the probe
+    /// stashed in the state. Holding the lock across the swap also
+    /// keeps a new `guarded` call from starting between the quiescence
+    /// check and the swap; such a call then stashes the probe as its
+    /// previous hook and restores it when it finishes.
+    fn with_quiescent_hook<T>(swap: impl FnMut() -> T) -> T {
+        with_quiescent_hook_within(std::time::Duration::from_secs(10), swap)
+    }
+
+    fn with_quiescent_hook_within<T>(
+        timeout: std::time::Duration,
+        mut swap: impl FnMut() -> T,
+    ) -> T {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let state = GUARDED_HOOK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.active == 0 {
+                // The state guard stays alive across `swap`, so no
+                // `guarded` call can start between the quiescence
+                // check and the swap.
+                let swapped = swap();
+                drop(state);
+                return swapped;
+            }
+            drop(state);
+            assert!(
+                Instant::now() < deadline,
+                "guarded calls never quiesced for a probe hook swap"
+            );
+            QUIESCENCE_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Install `probe` as the panic hook, returning the hook it
+    /// replaced; see `with_quiescent_hook` for why the swap is timed.
+    pub(super) fn install_probe_hook(probe: PanicHook) -> PanicHook {
+        let mut probe = Some(probe);
+        with_quiescent_hook(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(probe.take().expect("probe installed once"));
+            previous
+        })
+    }
+
+    /// Restore the hook `install_probe_hook` replaced. The hook is
+    /// taken out of `previous` only inside the swap, so a quiescence
+    /// failure leaves it with the caller for failure cleanup.
+    fn restore_probe_hook(previous: &mut Option<PanicHook>) {
+        restore_probe_hook_within(previous, std::time::Duration::from_secs(10));
+    }
+
+    fn restore_probe_hook_within(previous: &mut Option<PanicHook>, timeout: std::time::Duration) {
+        with_quiescent_hook_within(timeout, || {
+            std::panic::set_hook(previous.take().expect("hook restored once"));
+        });
+    }
+
+    /// Panic once outside `guarded` with no `guarded` call in flight,
+    /// so the panic reaches the installed probe hook instead of the
+    /// silent hook a neighbouring test's `Pkg::open` may have up.
+    fn fire_hook_probe(timeout: std::time::Duration) {
+        with_quiescent_hook_within(timeout, || {
+            let _ = std::panic::catch_unwind(|| panic!("hook probe"));
+        });
+    }
+
+    /// Force-restore the caller hook after a probe failure: hold the
+    /// guarded hook lock, clear any probe stashed by an in-flight call
+    /// and restore the caller hook before unlocking, so that call sees
+    /// no stashed hook on exit and cannot reinstall the probe.
+    fn force_restore_caller_hook(previous: PanicHook) {
+        let mut state = GUARDED_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stashed_probe = state.previous.take();
+        std::panic::set_hook(previous);
+        drop(state);
+        drop(stashed_probe);
+    }
+
+    /// Restore quiescently, force-restoring on failure so the probe
+    /// cannot leak when the quiescence deadline expires.
+    fn restore_probe_hook_or_force(previous: &mut Option<PanicHook>) {
+        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            restore_probe_hook(previous);
+        }));
+        if let Err(payload) = attempt {
+            if let Some(previous) = previous.take() {
+                force_restore_caller_hook(previous);
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// Fire the probe and restore the replaced hook, restoring it even
+    /// when either step fails: a quiescence deadline means the guarded
+    /// count never fell back to zero, so the quiescent restore would
+    /// only time out again and leave the silent hook installed for
+    /// every later test, so failure cleanup force-restores instead.
+    pub(super) fn fire_probe_and_restore(previous: PanicHook) {
+        fire_probe_and_restore_within(previous, std::time::Duration::from_secs(10));
+    }
+
+    fn fire_probe_and_restore_within(previous: PanicHook, timeout: std::time::Duration) {
+        let mut previous = Some(previous);
+        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fire_hook_probe(timeout);
+            restore_probe_hook_within(&mut previous, timeout);
+        }));
+        if let Err(payload) = attempt {
+            if let Some(previous) = previous.take() {
+                force_restore_caller_hook(previous);
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
+
     /// Concurrent `guarded` calls must not leave the silent hook
     /// installed: after threads that panic inside `guarded` join, a
     /// panic outside `guarded` still reaches the caller's hook.
@@ -1614,9 +1753,12 @@ mod tests {
     fn guarded_concurrent_calls_restore_the_hook() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static PROBE_HITS: AtomicUsize = AtomicUsize::new(0);
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {
-            PROBE_HITS.fetch_add(1, Ordering::SeqCst);
+        let _serial = hook_probe_guard();
+        let probe_thread = std::thread::current().id();
+        let previous = install_probe_hook(Box::new(move |_| {
+            if std::thread::current().id() == probe_thread {
+                PROBE_HITS.fetch_add(1, Ordering::SeqCst);
+            }
         }));
         let threads: Vec<_> = (0..8)
             .map(|_| {
@@ -1631,23 +1773,140 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        // Another thread may be mid-`guarded` (e.g. a `Pkg::open` in a
-        // neighbouring test) when a probe fires; retry until quiet.
-        let mut restored = false;
-        for _ in 0..1000 {
-            PROBE_HITS.store(0, Ordering::SeqCst);
-            let _ = std::panic::catch_unwind(|| panic!("hook probe"));
-            if PROBE_HITS.load(Ordering::SeqCst) > 0 {
-                restored = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::panic::set_hook(previous);
+        PROBE_HITS.store(0, Ordering::SeqCst);
+        fire_probe_and_restore(previous);
+        let restored = PROBE_HITS.load(Ordering::SeqCst) > 0;
         assert!(
             restored,
             "caller's panic hook must survive concurrent guarded calls"
         );
+    }
+
+    /// Deterministic interleaving probe: a probe hook installed while
+    /// another thread is mid-`guarded` must still be the hook after
+    /// that call finishes.
+    #[test]
+    fn guarded_probe_hook_survives_in_flight_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        static PROBE_HITS: AtomicUsize = AtomicUsize::new(0);
+        let _serial = hook_probe_guard();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let (e, r) = (entered.clone(), release.clone());
+        let holder = std::thread::spawn(move || {
+            let _ = guarded(|| {
+                e.wait();
+                r.wait();
+                Ok::<(), PkgError>(())
+            });
+        });
+        entered.wait();
+        // Another thread is now mid-`guarded`: the silent hook is
+        // installed and the caller's hook is stashed in the state.
+        // Installing the probe must wait for that call to finish
+        // rather than be overwritten by its restore, so release the
+        // holder from a third thread while the install blocks.
+        let waits_before = QUIESCENCE_WAITS.load(Ordering::SeqCst);
+        let releaser = std::thread::spawn(move || {
+            // Release only once the install is observed waiting on
+            // the in-flight call, so the interleaving is exercised
+            // rather than timed. The deadline keeps a broken install
+            // from hanging the test: it then fails on the probe
+            // assertion instead.
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while QUIESCENCE_WAITS.load(Ordering::SeqCst) == waits_before
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            release.wait();
+        });
+        let probe_thread = std::thread::current().id();
+        let previous = install_probe_hook(Box::new(move |_| {
+            if std::thread::current().id() == probe_thread {
+                PROBE_HITS.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        releaser.join().unwrap();
+        holder.join().unwrap();
+        PROBE_HITS.store(0, Ordering::SeqCst);
+        fire_probe_and_restore(previous);
+        let hits = PROBE_HITS.load(Ordering::SeqCst);
+        assert!(
+            hits > 0,
+            "probe hook must survive an in-flight guarded call"
+        );
+    }
+
+    /// Timeout cleanup must not leak the probe: a `guarded` call that
+    /// starts after probe installation stashes the probe, so restoring
+    /// the caller hook directly is undone when that call exits. The
+    /// outer caller-probe span gets the same failure cleanup, so a
+    /// deadline anywhere in the test cannot leak it either.
+    #[test]
+    fn guarded_probe_hook_timeout_cleanup_does_not_leak_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        let _serial = hook_probe_guard();
+        let probe_thread = std::thread::current().id();
+        let caller_hits = Arc::new(AtomicUsize::new(0));
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+        let caller = caller_hits.clone();
+        let mut original = Some(install_probe_hook(Box::new(move |_| {
+            if std::thread::current().id() == probe_thread {
+                caller.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let probe = probe_hits.clone();
+            let previous = install_probe_hook(Box::new(move |_| {
+                if std::thread::current().id() == probe_thread {
+                    probe.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+            let entered = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let (e, r) = (entered.clone(), release.clone());
+            let holder = std::thread::spawn(move || {
+                let _ = guarded(|| {
+                    e.wait();
+                    r.wait();
+                    Ok::<(), PkgError>(())
+                });
+            });
+            entered.wait();
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fire_probe_and_restore_within(previous, std::time::Duration::from_millis(50));
+            }));
+            release.wait();
+            holder.join().unwrap();
+            caller_hits.store(0, Ordering::SeqCst);
+            probe_hits.store(0, Ordering::SeqCst);
+            with_quiescent_hook(|| {
+                let _ = std::panic::catch_unwind(|| panic!("hook probe"));
+            });
+            (
+                attempt.is_err(),
+                caller_hits.load(Ordering::SeqCst),
+                probe_hits.load(Ordering::SeqCst),
+            )
+        }));
+        let (timed_out, caller_count, probe_count) = match outcome {
+            Ok(counts) => {
+                restore_probe_hook_or_force(&mut original);
+                counts
+            }
+            Err(payload) => {
+                if let Some(original) = original.take() {
+                    force_restore_caller_hook(original);
+                }
+                std::panic::resume_unwind(payload);
+            }
+        };
+        assert!(timed_out, "probe fire must time out");
+        assert!(caller_count > 0, "caller hook must be restored");
+        assert_eq!(probe_count, 0, "probe hook must not leak");
     }
 
     /// A `guarded` call nested inside another must not deadlock on the
@@ -1658,6 +1917,9 @@ mod tests {
         assert_eq!(value, 42);
     }
 
+    /// A genuine `.nosrc.rpm` opens and reads its header like any source
+    /// package: the header is complete, and the `NoSource` tarball is
+    /// absent from the payload by construction.
     #[test]
     fn open_nosrc_fixture_reads_its_header() {
         use librpm::Tag;
@@ -1982,18 +2244,22 @@ mod rich_dep_fixture_tests {
     fn e2_guarded_restores_panic_hook() {
         // pkg/mod.rs:155 `-=` -> `+=` / `/=`: the nesting count must fall
         // back to zero so the previous hook is restored afterwards.
+        use super::tests::{fire_probe_and_restore, hook_probe_guard, install_probe_hook};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let count = Arc::new(AtomicUsize::new(0));
         let probe = count.clone();
-        std::panic::set_hook(Box::new(move |_| {
-            probe.fetch_add(1, Ordering::SeqCst);
+        let _serial = hook_probe_guard();
+        let probe_thread = std::thread::current().id();
+        let previous = install_probe_hook(Box::new(move |_| {
+            if std::thread::current().id() == probe_thread {
+                probe.fetch_add(1, Ordering::SeqCst);
+            }
         }));
         let _ = crate::pkg::guarded(|| Ok::<(), crate::pkg::PkgError>(()));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            panic!("e2 probe panic");
-        }));
-        let _ = std::panic::take_hook();
-        assert!(count.load(Ordering::SeqCst) >= 1, "hook must be restored");
+        count.store(0, Ordering::SeqCst);
+        fire_probe_and_restore(previous);
+        let hits = count.load(Ordering::SeqCst);
+        assert!(hits >= 1, "hook must be restored");
     }
 }
