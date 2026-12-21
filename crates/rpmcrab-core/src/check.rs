@@ -341,6 +341,32 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
     }
 }
 
+/// The text of [`build`] in `src`, from its signature through the closing
+/// brace that ends it, before the next item.
+///
+/// Every guard that scans the registry arms shares this one extraction, so
+/// the body each of them scans ends at the same brace by construction. The
+/// end includes the whole closing-brace terminator: a body ending inside
+/// it would make the boundary depend on which trailing characters the
+/// line scan happens to ignore.
+///
+/// Test support only; not part of the crate's public API.
+#[doc(hidden)]
+pub fn registry_build_body(src: &str) -> &str {
+    match src.find("pub fn build(") {
+        Some(start) => {
+            let rest = &src[start..];
+            let terminator = "\n}\n";
+            let end = rest
+                .find(terminator)
+                .map(|i| i + terminator.len())
+                .unwrap_or(rest.len());
+            &rest[..end]
+        }
+        None => panic!("check::build not found"),
+    }
+}
+
 /// Extract the match-arm keys of [`build`] from the text of this file.
 ///
 /// An arm may name several keys (`"Alias" | "RealCheck" => ...`): every
@@ -353,15 +379,7 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
 /// Test support only; not part of the crate's public API.
 #[doc(hidden)]
 pub fn parse_registry_names(src: &str) -> Vec<String> {
-    let body = match src.find("pub fn build(") {
-        Some(start) => {
-            let rest = &src[start..];
-            // Stop at the end of the match, which closes before the next item.
-            let end = rest.find("\n}\n").map(|i| i + 1).unwrap_or(rest.len());
-            &rest[..end]
-        }
-        None => panic!("check::build not found"),
-    };
+    let body = registry_build_body(src);
     let mut found: Vec<String> = Vec::new();
     // A wrapped pattern (`"A" |` on one line, `"B" => ...` on the next) spans
     // lines: accumulate the fragments and read them only once the `=>` shows
@@ -594,6 +612,21 @@ mod tests {
             }
         }
         assert_eq!(Walkless.checked_files(), None);
+    }
+
+    /// The default is nothing skipped: only a check that probes external
+    /// inputs overrides `skipped` and records a reason. Anchor for the
+    /// proven-equivalent `skipped -> vec![]` exclusion in
+    /// `.cargo/mutants.toml`.
+    #[test]
+    fn skipped_defaults_to_empty() {
+        struct Defaulted;
+        impl Check for Defaulted {
+            fn name(&self) -> &'static str {
+                "Defaulted"
+            }
+        }
+        assert_eq!(Defaulted.skipped(), Vec::<String>::new());
     }
 
     #[test]
