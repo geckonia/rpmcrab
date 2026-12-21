@@ -102,7 +102,7 @@ jobs:
               exit 1
               ;;
           esac
-      - uses: geckonia/shared-ci-actions/check-version@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/check-version@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         id: version
         with:
           version: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
@@ -149,7 +149,7 @@ jobs:
       # per-asset .sha256 beside the tarball.
       - name: Build and package
         id: package
-        uses: geckonia/shared-ci-actions/release-package@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+        uses: geckonia/shared-ci-actions/release-package@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           name: rpmcrab
           version: ${{ needs.check-version.outputs.version }}
@@ -396,7 +396,7 @@ jobs:
       # version already live; the preflight above has already refused
       # a yanked or checksum-divergent registry state and dry-run
       # every missing crate before any upload burns a version.
-      - uses: geckonia/shared-ci-actions/crates-publish@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/crates-publish@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           crates: |
             rpmcrab-core
@@ -448,7 +448,7 @@ jobs:
       # leg never publishes a partial release. The verdict JSON
       # is a primary asset like the tarballs: checksummed,
       # signed, and attested below.
-      - uses: geckonia/shared-ci-actions/release-checksums@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/release-checksums@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           expected-count: "3"
           extra-assets: benchmark-*.json
@@ -459,7 +459,7 @@ jobs:
       # the dedicated signing SUBKEY; the shared action refuses
       # primary secret material and a fingerprint that is not the
       # pinned signing subkey.
-      - uses: geckonia/shared-ci-actions/sign-artifacts@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/sign-artifacts@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
@@ -476,7 +476,7 @@ jobs:
       # checksum coverage verify before anything publishes, the
       # release stays untitled with generated notes, and a
       # pre-release tag is marked pre-release, never latest.
-      - uses: geckonia/shared-ci-actions/release-publish@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/release-publish@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           token: ${{ github.token }}
           tag: ${{ github.ref_name }}
@@ -529,7 +529,7 @@ jobs:
           toolchain: 1.99.0
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
-      - uses: geckonia/shared-ci-actions/post-release-bump@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # main
+      - uses: geckonia/shared-ci-actions/post-release-bump@55efb4b971f8605a0f4c5ace31e8047db73d1eaa # v3.0.0
         with:
           token: ${{ secrets.LOCKFILE_REFRESH_PAT }}
           released: ${{ needs.check-version.outputs.version }}
