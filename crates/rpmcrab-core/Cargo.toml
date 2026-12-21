@@ -151,7 +151,7 @@ url = "2.5"
 # quoted token with Python literal semantics, name escapes included,
 # and the name table is not something to hand-roll. (MIT OR
 # Apache-2.0) AND Unicode-DFS-2016, all in deny.toml's allow list.
-unicode_names2 = "1"
+unicode_names2 = "4"
 
 [dev-dependencies]
 criterion = "0.8"
