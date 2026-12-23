@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: geckonia/shared-ci-actions/lint@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/lint@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         with:
           checks: ${{ github.event_name == 'pull_request' && 'actionlint,typos,narration,dependency-review' || (startsWith(github.ref, 'refs/tags/') && 'narration' || 'actionlint,typos,narration') }}
           shellcheck-globs: scripts/*.sh .github/workflows/*.sh
@@ -108,7 +108,7 @@ jobs:
       # cannot be skipped by test-selection. The workspace test leg
       # already runs the same tests; the explicit leg keeps the
       # coverage gate visible by name in this job's log.
-      - uses: geckonia/shared-ci-actions/rust-checks@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/rust-checks@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -126,7 +126,7 @@ jobs:
       # run after a failed check leg so one failure does not hide
       # the others.
       - if: ${{ !cancelled() }}
-        uses: geckonia/shared-ci-actions/rust-deny@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+        uses: geckonia/shared-ci-actions/rust-deny@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
       # The release workflow's post-release bump runs this script; it
       # needs the same toolchain and headers as the asset generation.
       # Its own worktree keeps it independent of the drift check
@@ -139,7 +139,7 @@ jobs:
       # Building rpmcrab-gen links the rpmcrab lib, so this uses the
       # same RPM development headers as the main build.
       - if: ${{ !cancelled() }}
-        uses: geckonia/shared-ci-actions/assets-drift@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+        uses: geckonia/shared-ci-actions/assets-drift@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         with:
           toolchain: stable
           cache: "false"
@@ -153,9 +153,17 @@ jobs:
   # warnings that only fire on macOS. Nothing in the crates is macOS-gated
   # today; the lint keeps it that way. The test suite still catches
   # platform-specific compilation or behavior issues.
+  # Continue-on-error: a runner that never acquires the job
+  # cancels it before any step runs, and that cancellation must
+  # not fail the workflow. The checks outcome travels to the
+  # rust-macos-verdict job, which fails when the checks ran and
+  # failed and warns when they did not run.
   rust-macos:
     runs-on: macos-latest
     timeout-minutes: 30
+    continue-on-error: true
+    outputs:
+      outcome: ${{ steps.outcome.outputs.value }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,13 +199,34 @@ jobs:
           printf 'LIBRARY_PATH=%s\n' "$LIBRARY_PATH" >> "$GITHUB_ENV"
       # The extra clippy leg is not optional: --all-targets skips the
       # feature-gated rpmcrab-gen bin unless gen is enabled.
-      - uses: geckonia/shared-ci-actions/rust-checks@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/rust-checks@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+        id: checks
         with:
           toolchain: stable
           components: clippy
           cache: "true"
           checks: clippy,test
           extra-clippy-args: --workspace --all-targets --features gen --locked -- -D warnings
+      - id: outcome
+        if: always()
+        env:
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
+        run: echo "value=$CHECKS_OUTCOME" >> "$GITHUB_OUTPUT"
+
+  # The macOS verdict carries the required status check for the
+  # macOS leg: a checks failure fails it, a runner cancellation
+  # warns and passes.
+  rust-macos-verdict:
+    needs: rust-macos
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: geckonia/shared-ci-actions/gate@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+        with:
+          results: success
+          infra-results: >-
+            rust-macos=${{ needs.rust-macos.result }}:${{ needs.rust-macos.outputs.outcome }}
 
   # Devel (beta) compiler, non-failing: an early-warning leg for upcoming
   # toolchain breaks. rust-toolchain.toml outranks the dtolnay default, so the
@@ -246,7 +275,7 @@ jobs:
       # Restore-only cache: the beta toolchain hash names a
       # separate generation, and saving it spends pool the
       # stable generations need.
-      - uses: geckonia/shared-ci-actions/rust-checks@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/rust-checks@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         with:
           toolchain: beta
           components: rustfmt, clippy
@@ -278,7 +307,7 @@ jobs:
         with:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util
           version: ${{ steps.apt-cache-version.outputs.version }}
-      - uses: geckonia/shared-ci-actions/read-rust-version@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/read-rust-version@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         id: msrv
       # The shared read-rust-version step exports RUSTUP_TOOLCHAIN, which
       # outranks rust-toolchain.toml; the shared check action installs
@@ -286,7 +315,7 @@ jobs:
       # cargo check, not build, over --all-targets: an MSRV break in test code
       # or a dev-dependency otherwise passes here and only bites a contributor.
       # --features gen so the feature-gated rpmcrab-gen bin is checked too.
-      - uses: geckonia/shared-ci-actions/rust-checks@263a3d581834c92ecdb61b7ab3e81bcb6a53c310 # v3.1.0
+      - uses: geckonia/shared-ci-actions/rust-checks@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
         with:
           toolchain: ${{ steps.msrv.outputs.value }}
           cache: "false"
