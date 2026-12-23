@@ -123,6 +123,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("ErlangCheck", "beam-compiled-without-debuginfo"),
     ("ErlangCheck", "beam-was-not-recompiled"),
     ("ErlangCheck", "pybeam-failed"),
+    ("FileConflictsCheck", "cross-package-file-conflict"),
     ("FilelistCheck", "filelist-forbidden-fhs23"),
     ("FilelistCheck", "filelist-forbidden-opt"),
     ("FilelistCheck", "obsolete-mime-format-dir"),

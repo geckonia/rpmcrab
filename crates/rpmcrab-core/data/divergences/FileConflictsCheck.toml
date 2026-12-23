@@ -1,0 +1,19 @@
+# Divergence ledger entries owned by `FileConflictsCheck`.
+# Assembled into tests/parity/divergences.toml by
+# scripts/generate-divergences-ledger.py.
+
+[[divergence]]
+case = "global"
+check = "FileConflictsCheck"
+kind = "behaviour"
+reason = "Deliberate config divergence: rpmcrab enables FileConflictsCheck in its bundled default config (crates/rpmcrab-core/data/configdefaults.toml) and in the vendored openSUSE flavour config (crates/rpmcrab-core/data/distro/opensuse/opensuse.toml, appended by EXTRA_CHECKS in scripts/generate-distro-configs.py). The reference has no FileConflictsCheck at all, so nothing runs there. The check is run-scoped (see the cross-package-file-conflict entry), so enabling it by default is silent on partial and single-package inputs."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1789"
+
+[[divergence]]
+case = "global"
+check = "cross-package-file-conflict"
+kind = "behaviour"
+reason = "New port-only Warning with no reference counterpart: cross-package-file-conflict (FileConflictsCheck, reported from after_checks) fires once per path that two differently-named subpackages of one build ship with differing type/mode, owner, digest, size, or symlink target. The verdict is run-scoped: a build is judged only when the run holds its source package (header name-version-release plus .src.rpm/.nosrc.rpm equal to the binaries' SOURCERPM); on partial or single-package input the check is silent. Precision exemptions: identical entries co-own cleanly (digest-aware, unlike findfileconflicts which has no checksums and flags identical regular files), %ghost entries, shared directories, alternatives-managed paths, same-name packages (multilib/multibuild), cross-arch pairs that never co-install (arch-compatible pairs only are judged), the synthetic baselibs pairs (foo-32bit vs the native 32-bit foo, foo-64bit vs the native 64-bit foo), and pairs declared non-co-installable via Conflicts: (resolved through provides, otherproviders unwrapped, version constraints ignored) or Obsoletes: (package name only); a rich expression exempts only when the pair together satisfies it and the other package is needed for that, so (B and C) does not exempt B without C unless the declaring package itself provides C. The level is Warning: flavour and multibuild sets one run cannot fully decide remain in the firing population."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1789"

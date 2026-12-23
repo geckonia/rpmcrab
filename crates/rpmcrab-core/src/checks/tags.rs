@@ -1048,7 +1048,7 @@ fn isa_qualifier_stem<'a>(name: &'a str, re: &Regex) -> Option<&'a str> {
 /// non-ISA word such as `foo-64` is not one. The ARM arm matches the
 /// `armv<digits><lowercase>-32` shape rather than rpm's finite ARM
 /// arch list (see `is_arm_isa_qualifier`).
-fn is_isa_qualifier(q: &str) -> bool {
+pub(crate) fn is_isa_qualifier(q: &str) -> bool {
     matches!(
         q,
         "x86-32"

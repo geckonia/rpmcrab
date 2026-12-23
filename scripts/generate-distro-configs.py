@@ -551,6 +551,7 @@ EXTRA_CHECKS = [
     "XinetdDepCheck",
     "PAMModulesCheck",
     "CMakeConfigCheck",
+    "FileConflictsCheck",
     "ShellSyntaxCheck",
 ]
 

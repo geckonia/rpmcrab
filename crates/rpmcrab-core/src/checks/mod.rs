@@ -15,6 +15,7 @@ pub mod doc;
 pub mod duplicates;
 pub mod erlang;
 pub mod fhs;
+pub mod file_conflicts;
 pub mod file_digest;
 pub mod file_digest_xml;
 pub mod file_metadata;

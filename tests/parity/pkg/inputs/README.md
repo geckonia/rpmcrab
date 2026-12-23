@@ -28,6 +28,7 @@ each exercising a particular check behavior.
 | `fsf-address-fixture-1.0-1.noarch.rpm` | incorrect-fsf-address whole-file scan (upstream rpmlint#40): wrong address inside/past the 2048-byte window, plus a silent control |
 | `richdep-fixture-1.0-1.noarch.rpm` | Rich deps `(foo or bar)`, `(baz >= 1.0 with baz < 2.0)`, nested, `qux(meta)` (#49/#429) |
 | `i18n-two-locale-1.0-1.noarch.rpm` | SUMMARY/DESCRIPTION in C and de: two-entry HEADERI18NTABLE for Pkg::tag_i18n_str (follow-up to #248) |
+| `conflictprobe-1.0-1.noarch.rpm`, `conflictprobe-devel-1.0-1.noarch.rpm`, `conflictprobe-1.0-1.src.rpm` | FileConflictsCheck partition guard: both subpackages ship the shared path with differing modes; the source RPM gates the verdict |
 | `cmakeprobe-1.0-1.noarch.rpm`, `cmakeprobe-devel-1.0-1.noarch.rpm`, `cmakeprobe-1.0-1.src.rpm` | CMakeConfigCheck partition guard (#1627): export file with two imported locations, one provided by the sibling lib, one by no package; the source RPM gates the verdict |
 | `pkgconfigprobe-1.0-1.noarch.rpm`, `pkgconfigprobe-devel-1.0-1.noarch.rpm`, `pkgconfigprobe-1.0-1.src.rpm` | PkgConfigCheck partition guard (#1627): foo.pc covered by the unversioned link, bar.pc only by a versioned soname |
 | `menuprobe-1.0-1.noarch.rpm`, `menuprobe-app-1.0-1.noarch.rpm`, `menuprobe-1.0-1.src.rpm` | MenuXDGCheck partition guard (#1627): one desktop credited via a hard Requires edge, one firing both findings |

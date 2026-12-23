@@ -2089,7 +2089,7 @@ fn errors_only_header_reports_configured_check_count() {
     assert_eq!(out.status.code(), Some(64));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("checks: 47, packages: 1"),
+        stdout.contains("checks: 48, packages: 1"),
         "header reports the configured count, not the run count: {stdout}"
     );
 }
@@ -2264,7 +2264,7 @@ fn errors_only_json_finding_set_matches_full_run() {
             .collect()
     };
     assert_eq!(strip_skipped(&full_doc), strip_skipped(&eo_doc));
-    assert_eq!(eo_doc["checks"], 47);
+    assert_eq!(eo_doc["checks"], 48);
     assert_eq!(
         eo_doc["summary"]["exit_code"].as_i64(),
         eo.status.code().map(i64::from)

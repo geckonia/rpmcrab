@@ -179,6 +179,30 @@ const SETS: &[Set] = &[
         contains: &[],
         lines: 0,
     },
+    // FileConflictsCheck: both subpackages ship the shared path with
+    // differing modes, so the source-complete verdict fires once;
+    // without the source RPM the gate stays shut and nothing fires.
+    Set {
+        check: "FileConflictsCheck",
+        fixtures: &[
+            "pkg/inputs/conflictprobe-1.0-1.src.rpm",
+            "pkg/inputs/conflictprobe-1.0-1.noarch.rpm",
+            "pkg/inputs/conflictprobe-devel-1.0-1.noarch.rpm",
+        ],
+        contains: &[
+            "conflictprobe.noarch: W: cross-package-file-conflict /usr/share/conflictprobe/shared.txt also shipped by conflictprobe-devel (mode 100644 vs 100600)",
+        ],
+        lines: 1,
+    },
+    Set {
+        check: "FileConflictsCheck",
+        fixtures: &[
+            "pkg/inputs/conflictprobe-1.0-1.noarch.rpm",
+            "pkg/inputs/conflictprobe-devel-1.0-1.noarch.rpm",
+        ],
+        contains: &[],
+        lines: 0,
+    },
     // PkgConfigCheck: the bar.pc token is covered only by a versioned
     // soname, so it fires; foo.pc is covered by the unversioned link.
     // Without the source RPM the gate stays shut and nothing fires.

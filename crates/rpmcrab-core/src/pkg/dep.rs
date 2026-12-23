@@ -502,11 +502,16 @@ impl DepLeaf {
 ///
 /// The parser recurses once per parenthesis level over a package-controlled
 /// header string, so an unbounded expression (`((((...))))` in `REQUIRENAME`)
-/// overflows the stack and aborts the process. Real-world rich dependencies
-/// nest only a handful of levels; 64 is an order of magnitude beyond anything
-/// legitimate and comfortably below the ~400-level overflow threshold measured
-/// in a test thread. Past the budget the input falls back to `DepExpr::Simple { .. }` holding
-/// the raw string.
+/// overflows the stack and aborts the process. A flat operator chain is the
+/// same hazard without the parens: `(a with b with c with ...)` builds a
+/// left-deep tree one level per term (as do `if`/`unless`/`without` chains
+/// and alternating `and`/`or`, where only same-operator runs flatten), so
+/// the budget caps the built tree's height as well as the parenthesis
+/// depth. Real-world rich dependencies nest only a handful of levels; 64 is
+/// an order of magnitude beyond anything legitimate and comfortably below
+/// the ~400-level overflow threshold measured in a test thread. Past the
+/// budget the input falls back to `DepExpr::Simple { .. }` holding the raw
+/// string.
 ///
 /// At depth 65+ even a well-formed expression reads exactly like a parse error:
 /// one opaque `DepExpr::Simple { .. }` leaf, and every leaf analysis goes dark.
@@ -524,11 +529,11 @@ pub(crate) const MAX_RICH_DEP_DEPTH: usize = 64;
 ///
 /// This is not rpm's grammar: all six operators share one left-associative
 /// loop, so `(a or b with c)` parses as `With([Or(a,b), c])` where rpm's
-/// yacc grammar gives `Or([a, With(b,c)])`. rpm rejects mixed-operator
-/// chains outright (`error: Cannot chain different ops`), so the shape is
-/// unreachable from any rpm-built package, and no consumer inspects tree
-/// shape -- only `leaves()` (a left-to-right flatten) and `is_rich()` are
-/// read, both order-identical either way.
+/// yacc grammar gives `Or([a, With(b,c)])`. Consumers do inspect tree
+/// shape -- `FileConflictsCheck` evaluates `And`/`Or`/`With`/`Without`/
+/// `If`/`Unless` directly -- so the divergence is safe only because rpm
+/// rejects mixed-operator chains outright (`error: Cannot chain different
+/// ops`): the divergent shape is unreachable from any rpm-built package.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DepExpr {
@@ -696,9 +701,12 @@ impl RichParser {
     }
 
     /// `expr := term (op term)*`, left-associative; runs of `and`/`or`
-    /// flatten into one n-ary node.
-    fn parse_expr(&mut self) -> Result<DepExpr, ()> {
-        let mut node = self.parse_term()?;
+    /// flatten into one n-ary node. Returns the tree with its height
+    /// (a leaf is 0): wrapping past `MAX_RICH_DEP_DEPTH` fails the
+    /// parse, so a flat `with`/`if` chain cannot build a tree deeper
+    /// than the parenthesis budget allows.
+    fn parse_expr(&mut self) -> Result<(DepExpr, usize), ()> {
+        let (mut node, mut height) = self.parse_term()?;
         loop {
             let op: &str = match self.peek() {
                 Some("and") => "and",
@@ -710,7 +718,22 @@ impl RichParser {
                 _ => break,
             };
             self.pos += 1;
-            let rhs = self.parse_term()?;
+            let (rhs, rhs_height) = self.parse_term()?;
+            // Appending to a flattened `and`/`or` run only deepens
+            // the tree when the new arm is taller than the run so
+            // far; every other wrap adds a level over both sides.
+            let flattened = matches!(
+                (op, &node),
+                ("and", DepExpr::And(_)) | ("or", DepExpr::Or(_))
+            );
+            height = if flattened {
+                height.max(rhs_height + 1)
+            } else {
+                height.max(rhs_height) + 1
+            };
+            if height > MAX_RICH_DEP_DEPTH {
+                return Err(());
+            }
             node = match op {
                 "and" => match node {
                     DepExpr::And(mut v) => {
@@ -744,10 +767,10 @@ impl RichParser {
                 },
             };
         }
-        Ok(node)
+        Ok((node, height))
     }
 
-    fn parse_term(&mut self) -> Result<DepExpr, ()> {
+    fn parse_term(&mut self) -> Result<(DepExpr, usize), ()> {
         match self.peek() {
             Some("(") => {
                 // One recursion per nesting level over package-controlled
@@ -768,7 +791,7 @@ impl RichParser {
                 Ok(e)
             }
             Some(t) if is_bool_op(t) || t == ")" => Err(()),
-            Some(_) => self.parse_simple(),
+            Some(_) => self.parse_simple().map(|e| (e, 0)),
             None => Err(()),
         }
     }
@@ -839,7 +862,7 @@ pub fn parse_dep_expr(s: &str) -> DepExpr {
     // A bare name parses as `simple`; a leading `(` needs the full
     // expression grammar.
     let parsed = if p.peek() == Some("(") {
-        p.parse_expr()
+        p.parse_expr().map(|(e, _height)| e)
     } else {
         p.parse_simple()
     };
@@ -1116,6 +1139,49 @@ mod rich_dep_depth_tests {
             s = format!("(a{i} or {s})");
         }
         assert!(!parse_dep_expr(&s).is_rich());
+    }
+
+    fn flat_chain(op: &str, terms: usize) -> String {
+        let names: Vec<String> = (0..terms).map(|i| format!("a{i}")).collect();
+        format!("({})", names.join(&format!(" {op} ")))
+    }
+
+    #[test]
+    fn deep_flat_operator_chains_fall_back_to_raw() {
+        // A flat chain carries no parenthesis depth, but `with`/`if`/
+        // `unless`/`without` build left-deep trees, so the tree (and
+        // every recursive walk or drop over it) is as deep as the
+        // chain. Past the budget the input degrades to the raw leaf.
+        for op in ["with", "if", "unless", "without"] {
+            let s = flat_chain(op, 2000);
+            let parsed = parse_dep_expr(&s);
+            assert!(!parsed.is_rich(), "{op} chain stayed rich");
+            assert_eq!(parsed.leaves().len(), 1, "{op}");
+        }
+        // Alternating `and`/`or` nests the same way: only same-operator
+        // runs flatten.
+        let mut s = String::from("(a0");
+        for i in 1..2000usize {
+            s.push_str(if i % 2 == 1 { " and " } else { " or " });
+            s.push_str(&format!("a{i}"));
+        }
+        s.push(')');
+        assert!(!parse_dep_expr(&s).is_rich());
+        // A same-operator `and`/`or` run flattens to one node, so a
+        // long flat run stays rich and in budget.
+        for op in ["and", "or"] {
+            let parsed = parse_dep_expr(&flat_chain(op, 2000));
+            assert!(parsed.is_rich(), "{op} run degraded");
+            assert_eq!(parsed.leaves().len(), 2000, "{op}");
+        }
+    }
+
+    #[test]
+    fn flat_chain_at_budget_still_parses() {
+        // A chain of MAX+1 terms is a tree of height MAX: usable.
+        // One term more is past the budget and degrades.
+        assert!(parse_dep_expr(&flat_chain("with", MAX_RICH_DEP_DEPTH + 1)).is_rich());
+        assert!(!parse_dep_expr(&flat_chain("with", MAX_RICH_DEP_DEPTH + 2)).is_rich());
     }
 
     #[test]
