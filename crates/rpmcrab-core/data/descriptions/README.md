@@ -26,6 +26,11 @@ Provenance, verified against the pinned reference (`84848c0`):
   no such findings, so `--explain`
   would print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`.
+- `DocCheck.toml` — the reference file, plus the port-only
+  `package-with-huge-translation` entry (#1791, from the
+  rpmlint-checks parity inventory). The reference has no such
+  finding, so `--explain` would print `Unknown message` for it;
+  ledgered in `tests/parity/divergences.toml`.
 - `IconSizesCheck.toml`, `MixedOwnershipCheck.toml`, `PAMModulesCheck.toml`,
   `ZyppSyntaxCheck.toml` — byte-identical to the reference
   `rpmlint/descriptions/` files of the same name.

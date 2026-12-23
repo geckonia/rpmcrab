@@ -2,7 +2,7 @@
 //!
 //! Ported from `rpmlint/checks/DocCheck.py`. Four findings:
 //! `executable-docs` (E), `doc-file-dependency` (W), `install-file-in-docs`
-//! (I), `package-with-huge-docs` (W).
+//! (I), `package-with-huge-docs` (W), `package-with-huge-translation` (W).
 //!
 //! `package-with-huge-docs` is additionally skipped for package names ending in
 //! an `ExemptDocSuffixes` entry (default `-javadoc`): fix-in-port for
@@ -295,6 +295,41 @@ impl DocCheck {
             None
         }
     }
+
+    /// Percentage of the package that is language-specific, when
+    /// huge: language files are at least half the package and over
+    /// 100 KiB, and the non-language remainder is more than a
+    /// twentieth, so the package is not already the language split.
+    /// Names carrying the split markers (`-lang`, `-trans`, `-devel`,
+    /// `-doc`, `bundle-`) stay quiet.
+    fn huge_translation_pct(name: &str, files: &[PkgFile]) -> Option<u32> {
+        if name.starts_with("bundle-")
+            || ["-lang", "-trans", "-devel", "-doc"]
+                .iter()
+                .any(|marker| name.contains(marker))
+        {
+            return None;
+        }
+        let complete_size: u64 = files
+            .iter()
+            .filter(|f| is_reg(f.mode))
+            .map(|f| f.size.unwrap_or(0))
+            .sum();
+        let lang_size: u64 = files
+            .iter()
+            .filter(|f| is_reg(f.mode) && !f.lang.is_empty())
+            .map(|f| f.size.unwrap_or(0))
+            .sum();
+        if complete_size > 0
+            && lang_size * 2 >= complete_size
+            && lang_size > 100 * 1024
+            && (complete_size - lang_size) * 20 > complete_size
+        {
+            Some((lang_size * 100 / complete_size) as u32)
+        } else {
+            None
+        }
+    }
 }
 
 impl Check for DocCheck {
@@ -303,6 +338,19 @@ impl Check for DocCheck {
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
+        // The translation share is judged on the whole payload, so
+        // it fires whether or not the package marks %doc files.
+        if let Some(pct) = Self::huge_translation_pct(&pkg.name, &pkg.files) {
+            add_info(
+                out,
+                Level::Warning,
+                pkg,
+                "package-with-huge-translation",
+                &[&format!(
+                    "{pct}% (translations should be in a -lang subpackage)"
+                )],
+            );
+        }
         if pkg.doc_files.is_empty() {
             return;
         }
@@ -680,6 +728,34 @@ mod tests {
         let mut out = Filter::new(config, Color::for_tty(false)).unwrap();
         check.check_binary(pkg, config, &mut out);
         out.results().to_vec()
+    }
+
+    #[test]
+    fn huge_translation_warns_with_lang_hint() {
+        // Language files are at least half the package and over the
+        // 100 KiB floor, with a real non-language payload beside
+        // them: the -lang split advice fires even with no %doc files.
+        let config = config_with_suffixes(&["-javadoc"]);
+        let mut check = DocCheck::new(&config);
+        let mut pkg = fixture_pkg();
+        pkg.name = "foo".to_string();
+        pkg.arch = "noarch".to_string();
+        let mut lang = big_doc_file("/usr/share/locale/de/LC_MESSAGES/foo.mo");
+        lang.lang = "de".to_string();
+        let mut bin = big_doc_file("/usr/bin/foo");
+        bin.size = Some(50 * 1024);
+        pkg.files = vec![lang, bin];
+        pkg.doc_files = Vec::new();
+        let results = run(&config, &mut check, &pkg);
+        assert_eq!(results.len(), 1, "expected one finding, got {results:?}");
+        assert_eq!(results[0].0, "package-with-huge-translation");
+        assert!(
+            results[0].1.contains("-lang subpackage"),
+            "results: {results:?}"
+        );
+        // A -lang package is the split already: quiet.
+        pkg.name = "foo-lang".to_string();
+        assert!(run(&config, &mut check, &pkg).is_empty());
     }
 
     #[test]

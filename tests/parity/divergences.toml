@@ -1300,6 +1300,14 @@ since = "0.4.1"
 
 [[divergence]]
 case = "global"
+check = "package-with-huge-translation"
+kind = "behaviour"
+reason = "New port-only Warning from the openSUSE rpmlint-checks parity inventory (rpmcrab#1791): the frozen 2.10.0 reference has no such finding, and its huge-docs numerator no longer counts translations in the port, so a package that is mostly language files drew no split advice at all. The predicate is the rpmlint-checks CheckExecDocs one: language files (the header lang attribute) are at least half the regular-file payload and over 100 KiB, the non-language remainder is more than a twentieth of the package (so a pure language package stays quiet), and names carrying -lang, -trans, -devel or -doc, or starting bundle-, stay quiet. The detail appends the -lang remedy to the percentage, mirroring package-with-huge-docs. Pinned by huge_translation_warns_with_lang_hint in doc.rs."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1791"
+
+[[divergence]]
+case = "global"
 check = "hardlink-across-partition"
 kind = "behaviour"
 reason = "Adopted ahead of upstream (proposed in unmerged rpmlint#1603, fixes rpmlint#349): hardlink findings are reported per (rdev, inode) group inside each md5 group. The frozen 2.10.0 reference uses global per-md5 bookkeeping and misattributes hardlinks in mixed hardlink/duplicate groups, reporting the wrong file pair. Additionally the trigger is narrowed per upstream #771: the reference warns whenever the first two path directories differ, false-positiving on e.g. /usr/bin vs /usr/lib64 (inseparable post-usr-merge). A device-based trigger is impossible — rpmbuild deliberately flattens device metadata (FILERDEVS is st_rdev, 0 for regular files; FILEINODES are remapped preserving only hardlink identity; FILEDEVICES is flattened to 1 for every file (rpm's build/files.c stores fl_dev ? 1 : 0, verified as 1 1 1 on a real package)) — so the port keeps a path heuristic narrowed to the top-level directory: only hardlinks spanning genuinely separable trees (/usr vs /var) are reported. The same narrowed definition feeds the files-duplicate suppression and the files-duplicated-waste total (ledgered under those checks)."
@@ -4626,6 +4634,14 @@ check = "systemd-preset-enabled-without-service_add_pre"
 kind = "behaviour"
 reason = "New port-only Warning with no reference counterpart: the reference fires systemd-service-without-service_add_pre at E for every unit lacking the per-unit call, with no preset awareness. The port reports the upgrade-coverage gap instead: a preset-enabled unit without a %pre service_add_pre call is not enabled on an update that leaves branding out of the transaction, since preset-all runs only when branding is in it. Warning, since a missing upgrade-coverage call is not a demonstrated defect. Pinned by preset_enabled_unit_with_no_calls_draws_gap_plus_removal_only, preset_enabled_unit_with_mark_install_draws_removal_only and preset_enabled_subdir_entry_draws_no_gap in systemd_install.rs."
 since = "0.4.2"
+
+[[divergence]]
+case = "global"
+check = "systemd-service-without-service_del_postun"
+kind = "behaviour"
+reason = "Fix-and-diverge: a %postun that is only the without-restart macro expansion in its daemon-reload form (a guarded systemctl daemon-reload naming no unit, and no other command) credits del_postun, like the bare-colon expansion already credited. Older and upstream %service_del_postun_without_restart expansions reload instead of expanding to a colon and name no unit, so the reference reports the finding for a service deliberately not restarted on upgrade (openSUSE/rpmlint-checks#72, sddm). Any other command denies the credit: a mark-restart line for another unit makes the omission selective and keeps firing. Pinned by postun_daemon_reload_only_is_without_restart in systemd_install.rs."
+since = "0.4.8"
+upstream = "https://github.com/openSUSE/rpmlint-checks/issues/72"
 
 [[divergence]]
 case = "global"

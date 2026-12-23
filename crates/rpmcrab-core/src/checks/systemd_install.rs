@@ -5,7 +5,10 @@
 //! `systemd-service-without-service_add_post`,
 //! `systemd-service-without-service_del_preun`,
 //! `systemd-service-without-service_del_postun`, and
-//! `systemd-preset-enabled-without-service_add_pre`.
+//! `systemd-preset-enabled-without-service_add_pre`. A `%postun`
+//! that is only the without-restart expansion (a bare `:` or a
+//! guarded `systemctl daemon-reload` naming no unit) credits
+//! `del_postun`: the service is deliberately not restarted.
 //!
 //! Preset delegation: a unit the vendored preset data enables draws
 //! neither install finding. At fresh install the branding package's
@@ -338,6 +341,7 @@ impl SystemdInstallCheck {
             // `postun_marks_bare_service`).
             if *finding == "systemd-service-without-service_del_postun"
                 && (postun.lines().any(|l| l.trim() == ":")
+                    || Self::postun_is_daemon_reload_only(postun)
                     || Self::postun_marks_bare_service(basename, postun))
             {
                 continue;
@@ -667,6 +671,43 @@ impl SystemdInstallCheck {
     /// the stem. Only `.service` units: a bare stem for a socket, target
     /// or path resolves to the `.service` of that name, a different unit,
     /// so those firings stay real.
+    /// Whether a `%postun` is only the without-restart macro
+    /// expansion in its daemon-reload form: a guarded
+    /// `systemctl daemon-reload` and nothing else. Macros that expand
+    /// `%service_del_postun_without_restart` to a bare `:` are
+    /// credited by the colon arm; older and upstream expansions
+    /// reload instead and name no unit, which is the same deliberate
+    /// no-restart handling. Any other command in the scriptlet --
+    /// in particular a mark-restart line for another unit, which
+    /// makes the omission selective -- denies the credit.
+    fn postun_is_daemon_reload_only(postun: &str) -> bool {
+        let mut saw_reload = false;
+        for line in postun.lines() {
+            let line = line.trim();
+            if line.is_empty() || line == ":" || line == "fi" {
+                continue;
+            }
+            if line.starts_with("if ") && line.ends_with("then") && line.contains("systemctl") {
+                continue;
+            }
+            let words = Self::shell_words(line);
+            let plain: Vec<&str> = words
+                .iter()
+                .filter(|(_, _, target)| !target)
+                .map(|(w, _, _)| w.as_str())
+                .collect();
+            let is_reload = plain.len() >= 2
+                && plain[0].rsplit('/').next() == Some("systemctl")
+                && plain[1] == "daemon-reload"
+                && plain[2..].iter().all(|w| *w == ":" || w.starts_with('-'));
+            if !is_reload {
+                return false;
+            }
+            saw_reload = true;
+        }
+        saw_reload
+    }
+
     fn bare_stem_removed(basename: &str, preun: &str) -> bool {
         let Some(stem) = basename.strip_suffix(".service") else {
             return false;
@@ -906,6 +947,38 @@ mod tests {
             SystemdInstallCheck::check_unit("foo.service", true, "", "", "", ":\n", false, false);
         assert!(!missing.contains(&"systemd-service-without-service_del_postun"));
         assert_eq!(missing.len(), 3);
+    }
+
+    #[test]
+    fn postun_daemon_reload_only_is_without_restart() {
+        // The sddm shape: %service_del_postun_without_restart expanded
+        // by macros that reload instead of expanding to a bare colon.
+        // No unit is named and nothing is marked for restart, so the
+        // deliberate no-restart handling must not draw the finding.
+        let postun = "if [ -x /usr/bin/systemctl ]; then\n        /usr/bin/systemctl daemon-reload || :\nfi\n";
+        let missing =
+            SystemdInstallCheck::check_unit("sddm.service", true, "", "", "", postun, false, false);
+        assert!(
+            !missing.contains(&"systemd-service-without-service_del_postun"),
+            "{missing:?}"
+        );
+        // Marking another unit for restart while omitting this one is
+        // selective omission, not a no-restart package: still fires.
+        let selective = "/usr/bin/systemctl daemon-reload || :\n/usr/lib/systemd/systemd-update-helper mark-restart-system-units other.service || :\n";
+        let missing = SystemdInstallCheck::check_unit(
+            "sddm.service",
+            true,
+            "",
+            "",
+            "",
+            selective,
+            false,
+            false,
+        );
+        assert!(
+            missing.contains(&"systemd-service-without-service_del_postun"),
+            "{missing:?}"
+        );
     }
 
     #[test]

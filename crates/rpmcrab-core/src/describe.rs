@@ -351,7 +351,7 @@ mod tests {
             ),
             (
                 "DocCheck.toml",
-                "94929cc2087b74f1af0bed8050805ba69372a503f267bca7224f3c7429663de0",
+                "e18f46a2b5017dfaacab3da4fb942c5fba6b293f259d1809f815a54634a6c909",
             ),
             (
                 "DuplicatesCheck.toml",
