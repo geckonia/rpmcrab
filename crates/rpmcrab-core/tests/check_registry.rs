@@ -236,7 +236,7 @@ fn every_constructible_check_is_listed_in_checks() {
 /// sub-Error `max_severity`, or `--errors-only` would silently skip a check
 /// that was never audited as warning-only.
 #[test]
-fn exactly_eight_warning_only_checks_in_registry() {
+fn exactly_nine_warning_only_checks_in_registry() {
     // Bundled defaults: some checks (e.g. AtomicUpdateCheck) require config
     // keys that `Config::default()` does not provide.
     let config = config::load_bundled();
@@ -254,6 +254,7 @@ fn exactly_eight_warning_only_checks_in_registry() {
             "CMakeConfigCheck",
             "ConfigFilesCheck",
             "FHSCheck",
+            "FileConflictsCheck",
             "ShellSyntaxCheck",
             "SourceCheck",
             "SystemdInstallCheck",

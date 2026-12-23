@@ -1,0 +1,23 @@
+cross-package-file-conflict="""
+Two subpackages built from the same source ship this path with
+different content or metadata (digest, mode, owner, size, or symlink
+target), and nothing declares them non-co-installable, so installing
+both fails the transaction or silently keeps one copy. Ship the path
+from only one subpackage, make the entries identical, or declare the
+pair with Conflicts: when they are intentionally not co-installable.
+
+This check is run-scoped: it judges a build only when the lint run
+also contains the build's source package (identified by header
+name-version-release plus .src.rpm/.nosrc.rpm, equal to the
+binaries' SOURCERPM), as a lint run over a finished build does.
+Identical entries, %ghost entries, shared directories,
+alternatives-managed paths, same-name packages (multilib and
+multibuild flavours), pairs declared with Conflicts: or
+Obsoletes: (a rich expression exempts only when the pair
+together satisfies it, so Conflicts: (B and C) does not exempt
+B without C unless the declaring package itself provides C),
+incompatible-architecture pairs that never
+co-install, and synthetic baselibs pairs (foo-32bit against the
+native 32-bit foo, foo-64bit against the native 64-bit foo) are
+exempt.
+"""

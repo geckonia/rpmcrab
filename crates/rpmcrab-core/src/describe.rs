@@ -27,6 +27,7 @@ const STAGED: &[&str] = &[
     include_str!("../data/descriptions/DocCheck.toml"),
     include_str!("../data/descriptions/DuplicatesCheck.toml"),
     include_str!("../data/descriptions/ErlangCheck.toml"),
+    include_str!("../data/descriptions/FileConflictsCheck.toml"),
     include_str!("../data/descriptions/FileDigestCheck.toml"),
     include_str!("../data/descriptions/FileMetadataCheck.toml"),
     include_str!("../data/descriptions/FilelistCheck.toml"),
@@ -360,6 +361,10 @@ mod tests {
             (
                 "ErlangCheck.toml",
                 "2c1f0f39d15566009287bb1184c30f754836e517d6b5621447cb9b8faeab7477",
+            ),
+            (
+                "FileConflictsCheck.toml",
+                "baaea2bb2790279cacc695152265920ed32a0a50a547357e1f2ebc5862c6e694",
             ),
             (
                 "FileDigestCheck.toml",

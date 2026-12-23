@@ -263,6 +263,9 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
         "CMakeConfigCheck" => Some(Box::new(
             crate::checks::cmake_config::CMakeConfigCheck::new(config),
         )),
+        "FileConflictsCheck" => Some(Box::new(
+            crate::checks::file_conflicts::FileConflictsCheck::new(config),
+        )),
         "AtomicUpdateCheck" => Some(Box::new(
             crate::checks::atomic_update::AtomicUpdateCheck::new(config),
         )),

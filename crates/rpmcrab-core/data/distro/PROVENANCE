@@ -17,6 +17,7 @@
 #   Checks: added 'XinetdDepCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
 #   Checks: added 'PAMModulesCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
 #   Checks: added 'CMakeConfigCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
+#   Checks: added 'FileConflictsCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
 #   Checks: added 'ShellSyntaxCheck' (deliberate rpmcrab divergence, ledgered in tests/parity/divergences.toml)
 #
 # Extra AtomicAllowedDirs entries appended (not from upstream; see EXTRA_ATOMIC_ALLOWED_DIRS):

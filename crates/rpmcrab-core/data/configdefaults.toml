@@ -63,6 +63,11 @@ Checks = [
     # silent on any partial input.
     "CMakeConfigCheck",
     # Deliberate rpmcrab addition (ledgered in tests/parity/divergences.toml):
+    # the reference has no FileConflictsCheck. The check is run-scoped:
+    # it judges co-installable subpackages of one build only when the
+    # run holds the build's source package, and stays silent otherwise.
+    "FileConflictsCheck",
+    # Deliberate rpmcrab addition (ledgered in tests/parity/divergences.toml):
     # the reference has no shell-syntax check at all (the rpminspect
     # shellsyntax idea). The check runs `bash -n` over Bourne-Again
     # shell scripts only; /bin/sh scripts stay with BashismsCheck.
