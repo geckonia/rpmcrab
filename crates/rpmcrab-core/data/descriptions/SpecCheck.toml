@@ -72,6 +72,15 @@ hardcoded-packager-tag="""
 The Packager tag is hardcoded in your spec file. It should be removed, so
 as to use rebuilder's own defaults.
 """
+hardcoded-vendor-tag="""
+The Vendor tag is hardcoded in your spec file. It should be removed, so
+as to use the build system's vendor for the target product.
+"""
+hardcoded-distribution-tag="""
+The Distribution tag is hardcoded in your spec file. It should be
+removed, so as to use the build system's distribution for the target
+product.
+"""
 buildarch-instead-of-exclusivearch-tag="""
 Use ExclusiveArch instead of BuildArch (or BuildArchitectures)
 to restrict build on some specific architectures.

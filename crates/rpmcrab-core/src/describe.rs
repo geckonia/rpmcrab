@@ -460,7 +460,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "a078ea47f23965e0618fa6bb129fb8e0c9866104e3dd408da7b771643fe50014",
+                "00780a64a96353ef2b89a35d5cba017dee7380af772469ecd5bcaa9d615de44b",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
@@ -585,6 +585,8 @@ mod tests {
             "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
             "update-alternatives-use",
             "no-%check-section-with-tests",
+            "hardcoded-vendor-tag",
+            "hardcoded-distribution-tag",
         ] {
             let text = corpus.get(finding).cloned().unwrap_or_default();
             assert!(

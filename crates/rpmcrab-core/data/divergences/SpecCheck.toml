@@ -53,6 +53,38 @@ since = "0.1.0"
 
 [[divergence]]
 case = "global"
+check = "hardcoded-vendor-tag"
+kind = "behaviour"
+reason = "New distro-agnostic error (#1788) on a literal preamble `Vendor:` value, main or subpackage, indented or not: the build system sets the vendor for the target product on every distribution, a hardcoded value misbrands rebuilds, and the openSUSE source-review bot declines submissions carrying a Vendor line. Plain line detection like the neighbouring preamble tag checks: empty and macro-valued tags stay quiet, conditional branches and macro definitions are not evaluated. Measured 2026-12-23 over a deterministic Factory src-oss sample (1,874 src.rpms / 1,875 spec files): zero Vendor/Packager/Distribution lines. The frozen reference has no such check."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1788"
+
+[[divergence]]
+case = "global"
+check = "hardcoded-distribution-tag"
+kind = "behaviour"
+reason = "New distro-agnostic error (#1788) on a literal preamble `Distribution:` value, main or subpackage, indented or not: the build system sets the distribution for the target product, so a hardcoded value misbrands rebuilds. Plain line detection like the neighbouring preamble tag checks: empty and macro-valued tags stay quiet, conditional branches and macro definitions are not evaluated. Same zero-hit Factory sample as hardcoded-vendor-tag. The frozen reference has no such check."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1788"
+
+[[divergence]]
+case = "global"
+check = "hardcoded-packager-tag"
+kind = "severity"
+reason = "Severity recalibrated W to E (#1788), same identity-hardcoding class as hardcoded-vendor-tag and hardcoded-distribution-tag: the build system sets the packager for the target product on every distribution, a hardcoded value misattributes rebuilds. Indented preamble lines now match like the neighbouring identity tags; empty and macro-valued tags stay quiet."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1788"
+
+[[divergence]]
+case = "global"
+check = "hardcoded-packager-tag"
+kind = "behaviour"
+reason = "Behaviour deltas beside the severity recalibration (#1788): an indented preamble `Packager:` line now fires (rpm parses it as the real tag) and a macro-valued `Packager:` stays quiet, matching hardcoded-vendor-tag and hardcoded-distribution-tag. Plain line detection; conditional branches and macro definitions are not evaluated."
+since = "0.4.8"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1788"
+
+[[divergence]]
+case = "global"
 check = "sle-version-check"
 kind = "behaviour"
 reason = "A new `sle-version-check` warning fires on every `%sle_version` / `%sles_version` comparison, so SLE-only guards get a human audit; the frozen 2.10.0 reference has no such check."
