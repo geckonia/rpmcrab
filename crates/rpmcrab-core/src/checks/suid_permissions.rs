@@ -1868,8 +1868,8 @@ mod tests {
             .collect(),
         };
         let expanded = handler.expand_paths("/usr/%{BIN}/foo");
-        assert!(expanded.contains(&"/usr/bin/foo".to_string()));
-        assert!(expanded.contains(&"/usr/sbin/foo".to_string()));
+        assert!(expanded.iter().any(|i| i == "/usr/bin/foo"));
+        assert!(expanded.iter().any(|i| i == "/usr/sbin/foo"));
     }
 
     #[test]

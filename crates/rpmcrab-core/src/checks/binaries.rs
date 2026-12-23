@@ -26838,7 +26838,6 @@ description = "explicit priority string bypasses the system crypto policy"
     }
 
     #[test]
-
     fn shell_call_gate_levels() {
         // #972 (defect-patterns): undefined references to system()/
         // popen() fire only behind the privilege/exposure gates -
