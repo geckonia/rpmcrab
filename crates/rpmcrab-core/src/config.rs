@@ -1537,7 +1537,7 @@ mod tests {
         .unwrap();
         let cfg = load_inner(&[], &[tmp.path().join("xdg")], true).unwrap();
         // Base checks plus the openSUSE append, in load order.
-        assert!(cfg.checks.contains(&"BrandingPolicyCheck".to_string()));
+        assert!(cfg.checks.iter().any(|i| i == "BrandingPolicyCheck"));
         assert_eq!(
             cfg.scoring.get("invalid-license"),
             Some(&toml::Value::Integer(100000))
@@ -1688,7 +1688,8 @@ mod tests {
         );
         assert!(
             cfg.filters
-                .contains(&"no-return-in-nonvoid-function".to_string())
+                .iter()
+                .any(|i| i == "no-return-in-nonvoid-function")
         );
         assert_eq!(
             cfg.rpmlintrc_filters,

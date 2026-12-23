@@ -857,7 +857,6 @@ fn fatal_package_does_not_stop_the_run() {
 /// Issue #699: errors fail the run by default. Permissive mode is the
 /// explicit `-P` opt-in only; no config key forces it. The parity RPM
 /// has 2 errors.
-
 #[test]
 fn errors_fail_by_default() {
     // No flags: errors -> exit 64.

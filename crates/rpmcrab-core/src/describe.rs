@@ -297,7 +297,6 @@ mod tests {
     /// or bad rebase merge changes a hash. Provenance of each file against
     /// the pinned reference (`84848c0`) is documented in
     /// `data/descriptions/README.md`.
-
     #[test]
     fn staged_toml_files_are_pinned() {
         use sha2::{Digest, Sha256};

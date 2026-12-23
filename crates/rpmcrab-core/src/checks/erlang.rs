@@ -761,7 +761,8 @@ mod tests {
             assert!(
                 info.options
                     .expect("options")
-                    .contains(&"debug_info".to_string())
+                    .iter()
+                    .any(|i| i == "debug_info")
             );
             assert_eq!(
                 info.source.as_deref(),
@@ -1866,8 +1867,8 @@ mod tests {
                 .expect("reads")
                 .expect("has compile info");
             let options = info.options.expect("options");
-            assert!(options.contains(&"debug_info".to_string()), "tag {tag}");
-            assert!(options.contains(&"café".to_string()), "tag {tag}");
+            assert!(options.iter().any(|i| i == "debug_info"), "tag {tag}");
+            assert!(options.iter().any(|i| i == "café"), "tag {tag}");
         }
     }
 

@@ -12237,7 +12237,6 @@ exit 1"#,
     /// `Source` URLs embed `%{_sourcedir}`, so a sibling worker's define
     /// leaking into a parse changes that parse's `invalid-url` lines and
     /// breaks the equality.
-
     #[test]
     fn parallel_spec_checks_match_serial_results() {
         const WORKERS: usize = 8;

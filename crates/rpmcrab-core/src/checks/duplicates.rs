@@ -491,7 +491,7 @@ impl Check for DuplicatesCheck {
         let mut findings = Self::find_duplicates(
             &files,
             self.min_size,
-            |n| pkg.config_files.contains(&n.to_string()),
+            |n| pkg.config_files.iter().any(|i| i == n),
             |n| pkg.ghost_files.contains(n),
             |a, b| self.whitelist_pairs.iter().any(|pair| pair.matches(a, b)),
         );
