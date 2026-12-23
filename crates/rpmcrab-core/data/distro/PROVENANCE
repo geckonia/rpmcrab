@@ -3,7 +3,7 @@
 # the monthly distro-config-sync CI job refreshes them.
 # upstream_repo = https://github.com/rpm-software-management/rpmlint
 # opensuse: opensuse @ a3213a188d1183d77d0bcc4b4ea940e22cef67ff (2026-11-26)
-# opensuse-whitelists: opensuse @ 2fe070c1f6c5cd0ec4f1a8ce2b86dac4c302bb32 (2026-12-09)
+# opensuse-whitelists: opensuse @ 28905a97dd1cc6085a41fe4b66eda2440f73a9d6 (2026-12-22)
 #
 # Extra Filters appended (not from upstream; see EXTRA_FILTERS):
 #   Filters: added '^mingw32-.*arch-independent-package-contains-binary-or-object.*\\.a$' (mingw -filesystem packages' rpmlintrc; exit: removed when rpmcrab loads the mingw -filesystem rpmlintrc configs the way the reference does, or upstream carries the line in its openSUSE config)
