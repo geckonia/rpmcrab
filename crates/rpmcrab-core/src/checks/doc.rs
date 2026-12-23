@@ -1,8 +1,10 @@
 //! `DocCheck` — package documentation checks.
 //!
-//! Ported from `rpmlint/checks/DocCheck.py`. Four findings:
-//! `executable-docs` (E), `doc-file-dependency` (W), `install-file-in-docs`
-//! (I), `package-with-huge-docs` (W).
+//! Ported from `rpmlint/checks/DocCheck.py`. Five findings: the four
+//! ported `executable-docs` (E), `doc-file-dependency` (W),
+//! `install-file-in-docs` (I) and `package-with-huge-docs` (W), plus the
+//! port-only fifth, `package-with-huge-translation` (W) (#1793), which has
+//! no reference counterpart.
 //!
 //! `package-with-huge-docs` is additionally skipped for package names ending in
 //! an `ExemptDocSuffixes` entry (default `-javadoc`): fix-in-port for
@@ -295,6 +297,41 @@ impl DocCheck {
             None
         }
     }
+
+    /// Percentage of the package that is language-specific, when
+    /// huge: language files are at least half the package and over
+    /// 100 KiB, and the non-language remainder is more than a
+    /// twentieth, so the package is not already the language split.
+    /// Names carrying the split markers (`-lang`, `-trans`, `-devel`,
+    /// `-doc`, `bundle-`) stay quiet.
+    fn huge_translation_pct(name: &str, files: &[PkgFile]) -> Option<u32> {
+        if name.starts_with("bundle-")
+            || ["-lang", "-trans", "-devel", "-doc"]
+                .iter()
+                .any(|marker| name.contains(marker))
+        {
+            return None;
+        }
+        let complete_size: u64 = files
+            .iter()
+            .filter(|f| is_reg(f.mode))
+            .map(|f| f.size.unwrap_or(0))
+            .sum();
+        let lang_size: u64 = files
+            .iter()
+            .filter(|f| is_reg(f.mode) && !f.lang.is_empty())
+            .map(|f| f.size.unwrap_or(0))
+            .sum();
+        if complete_size > 0
+            && lang_size * 2 >= complete_size
+            && lang_size > 100 * 1024
+            && (complete_size - lang_size) * 20 > complete_size
+        {
+            Some((lang_size * 100 / complete_size) as u32)
+        } else {
+            None
+        }
+    }
 }
 
 impl Check for DocCheck {
@@ -303,6 +340,19 @@ impl Check for DocCheck {
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
+        // The translation share is judged on the whole payload, so
+        // it fires whether or not the package marks %doc files.
+        if let Some(pct) = Self::huge_translation_pct(&pkg.name, &pkg.files) {
+            add_info(
+                out,
+                Level::Warning,
+                pkg,
+                "package-with-huge-translation",
+                &[&format!(
+                    "{pct}% (translations should be in a -lang subpackage)"
+                )],
+            );
+        }
         if pkg.doc_files.is_empty() {
             return;
         }
@@ -680,6 +730,164 @@ mod tests {
         let mut out = Filter::new(config, Color::for_tty(false)).unwrap();
         check.check_binary(pkg, config, &mut out);
         out.results().to_vec()
+    }
+
+    #[test]
+    fn huge_translation_warns_with_lang_hint() {
+        // Language files are at least half the package and over the
+        // 100 KiB floor, with a real non-language payload beside
+        // them: the -lang split advice fires even with no %doc files.
+        // The table pins every threshold boundary, each split-name
+        // marker, the regular-file and non-empty-lang filters, and
+        // the reported percentage.
+        const REG: u32 = 0o100644;
+        const LINK: u32 = 0o120777;
+        let lang = |size: u64| (size, "de", REG);
+        let rest = |size: u64| (size, "", REG);
+        let link_lang = |size: u64| (size, "de", LINK);
+        let link_rest = |size: u64| (size, "", LINK);
+        // (label, package name, [(size, lang, mode)], expected pct)
+        type Payload = (u64, &'static str, u32);
+        type Case = (&'static str, &'static str, Vec<Payload>, Option<u32>);
+        let cases: Vec<Case> = vec![
+            (
+                "mostly language payload",
+                "foo",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                Some(80),
+            ),
+            (
+                "exactly half language",
+                "foo",
+                vec![lang(200 * 1024), rest(200 * 1024)],
+                Some(50),
+            ),
+            (
+                "just under half language",
+                "foo",
+                vec![lang(199 * 1024), rest(201 * 1024)],
+                None,
+            ),
+            (
+                "exactly 100 KiB language",
+                "foo",
+                vec![lang(100 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "just over 100 KiB language",
+                "foo",
+                vec![lang(100 * 1024 + 1), rest(50 * 1024)],
+                Some(66),
+            ),
+            (
+                "remainder exactly a twentieth",
+                "foo",
+                vec![lang(190 * 1024), rest(10 * 1024)],
+                None,
+            ),
+            (
+                "remainder just over a twentieth",
+                "foo",
+                vec![lang(189 * 1024), rest(11 * 1024)],
+                Some(94),
+            ),
+            ("pure language payload", "foo", vec![lang(200 * 1024)], None),
+            (
+                "-lang package is the split already",
+                "foo-lang",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "-trans package stays quiet",
+                "foo-trans",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "-devel package stays quiet",
+                "foo-devel",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "-doc package stays quiet",
+                "foo-doc",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "bundle- package stays quiet",
+                "bundle-foo",
+                vec![lang(200 * 1024), rest(50 * 1024)],
+                None,
+            ),
+            (
+                "non-regular language file does not count",
+                "foo",
+                vec![link_lang(180 * 1024), rest(200 * 1024)],
+                None,
+            ),
+            (
+                "non-regular payload excluded from total",
+                "foo",
+                vec![
+                    lang(200 * 1024),
+                    rest(50 * 1024),
+                    link_rest(10 * 1024 * 1024),
+                ],
+                Some(80),
+            ),
+            (
+                "empty-lang payload counts in total only",
+                "foo",
+                vec![lang(120 * 1024), rest(100 * 1024)],
+                Some(54),
+            ),
+        ];
+        let config = config_with_suffixes(&["-javadoc"]);
+        let mut check = DocCheck::new(&config);
+        for (label, name, files, expected) in cases {
+            let mut pkg = fixture_pkg();
+            pkg.name = name.to_string();
+            pkg.arch = "noarch".to_string();
+            pkg.files = files
+                .iter()
+                .enumerate()
+                .map(|(i, &(size, file_lang, mode))| {
+                    let mut file = big_doc_file(&format!("/usr/share/foo/payload-{i}"));
+                    file.size = Some(size);
+                    file.lang = file_lang.to_string();
+                    file.mode = mode;
+                    file
+                })
+                .collect();
+            pkg.doc_files = Vec::new();
+            let results = run(&config, &mut check, &pkg);
+            match expected {
+                Some(pct) => {
+                    assert_eq!(
+                        results.len(),
+                        1,
+                        "{label}: expected one finding, got {results:?}"
+                    );
+                    assert_eq!(results[0].0, "package-with-huge-translation", "{label}");
+                    assert_eq!(
+                        results[0].1,
+                        format!(
+                            "{name}.noarch: W: package-with-huge-translation {pct}% \
+                             (translations should be in a -lang subpackage)"
+                        ),
+                        "{label}"
+                    );
+                }
+                None => assert!(
+                    results.is_empty(),
+                    "{label}: expected quiet, got {results:?}"
+                ),
+            }
+        }
     }
 
     #[test]
