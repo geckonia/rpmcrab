@@ -134,7 +134,19 @@ fn obsolete_tags_re() -> &'static Regex {
 static PACKAGER_RE: OnceLock<Regex> = OnceLock::new();
 fn packager_re() -> &'static Regex {
     PACKAGER_RE
-        .get_or_init(|| Regex::new(r"(?i)^Packager\s*:\s*(\S.*?)\s*$").expect("static regex"))
+        .get_or_init(|| Regex::new(r"(?i)^\s*Packager\s*:\s*(\S.*?)\s*$").expect("static regex"))
+}
+
+static VENDOR_RE: OnceLock<Regex> = OnceLock::new();
+fn vendor_re() -> &'static Regex {
+    VENDOR_RE.get_or_init(|| Regex::new(r"(?i)^\s*Vendor\s*:\s*(\S.*?)\s*$").expect("static regex"))
+}
+
+static DISTRIBUTION_RE: OnceLock<Regex> = OnceLock::new();
+fn distribution_re() -> &'static Regex {
+    DISTRIBUTION_RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*Distribution\s*:\s*(\S.*?)\s*$").expect("static regex")
+    })
 }
 
 static BUILDARCH_RE: OnceLock<Regex> = OnceLock::new();
@@ -2960,6 +2972,8 @@ pub struct SpecCheck {
     applied_patch_i_re: Regex,
     obsolete_tags_re: Regex,
     packager_re: Regex,
+    vendor_re: Regex,
+    distribution_re: Regex,
     buildarch_re: Regex,
     buildprereq_re: Regex,
     prereq_re: Regex,
@@ -3227,6 +3241,8 @@ impl SpecCheck {
             applied_patch_i_re: applied_patch_i_re().clone(),
             obsolete_tags_re: obsolete_tags_re().clone(),
             packager_re: packager_re().clone(),
+            vendor_re: vendor_re().clone(),
+            distribution_re: distribution_re().clone(),
             buildarch_re: buildarch_re().clone(),
             buildprereq_re: buildprereq_re().clone(),
             prereq_re: prereq_re().clone(),
@@ -4973,7 +4989,7 @@ impl SpecCheck {
         self.checkline_package_obsolete_tags(pkg, out, line);
         self.note_buildrequires_gcc_cxx_kf6(pkg, line);
         self.checkline_package_buildarch(pkg, out, line);
-        self.checkline_package_packager(pkg, out, line);
+        self.checkline_package_identity_tags(pkg, out, line);
         self.checkline_package_suse_prefix(pkg, out, line);
         self.checkline_package_sle_version(pkg, out, line);
         self.checkline_package_prereq(pkg, out, line);
@@ -5114,10 +5130,38 @@ impl SpecCheck {
         }
     }
 
-    fn checkline_package_packager(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+    /// `hardcoded-vendor-tag` / `hardcoded-packager-tag` /
+    /// `hardcoded-distribution-tag`: the build system sets that
+    /// identity for the target product on every distribution, so a
+    /// literal preamble value misbrands or misattributes rebuilds.
+    /// Plain detection on the preamble line, like the neighbouring
+    /// tag checks: an empty value and a macro-valued tag
+    /// (`Vendor: %{vendor}`) stay quiet; conditional branches and
+    /// macro definitions are not evaluated.
+    fn checkline_package_identity_tags(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if let Ok(Some(caps)) = self.vendor_re.captures(line) {
+            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !value.starts_with('%') {
+                self.info(out, pkg, Level::Error, "hardcoded-vendor-tag", &[value]);
+            }
+        }
         if let Ok(Some(caps)) = self.packager_re.captures(line) {
             let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            self.info(out, pkg, Level::Warning, "hardcoded-packager-tag", &[value]);
+            if !value.starts_with('%') {
+                self.info(out, pkg, Level::Error, "hardcoded-packager-tag", &[value]);
+            }
+        }
+        if let Ok(Some(caps)) = self.distribution_re.captures(line) {
+            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !value.starts_with('%') {
+                self.info(
+                    out,
+                    pkg,
+                    Level::Error,
+                    "hardcoded-distribution-tag",
+                    &[value],
+                );
+            }
         }
     }
 
@@ -11435,6 +11479,55 @@ make install
             "line: {}",
             not_applied[0]
         );
+    }
+
+    #[test]
+    fn hardcoded_identity_tags_fire_in_preamble() {
+        let spec = "Name: foo\nVendor: Acme\nPackager: somebody\nDistribution: Acme Linux\n%description\nx\n%changelog\n";
+        let results = run_mini(spec);
+        for check in [
+            "hardcoded-vendor-tag",
+            "hardcoded-packager-tag",
+            "hardcoded-distribution-tag",
+        ] {
+            let lines = lines_for(&results, check);
+            assert_eq!(lines.len(), 1, "{check}: {results:?}");
+            assert!(lines[0].contains(&format!("E: {check}")), "{}", lines[0]);
+        }
+    }
+
+    #[test]
+    fn hardcoded_identity_tags_fire_indented_and_in_subpackage() {
+        let spec = "Name: foo\n  Vendor: Acme\n Packager: somebody\n%description\nx\n%package bar\nSummary: Bar\n\tDistribution: Acme Linux\n%description bar\ny\n%changelog\n";
+        let results = run_mini(spec);
+        assert_eq!(
+            lines_for(&results, "hardcoded-vendor-tag").len(),
+            1,
+            "{results:?}"
+        );
+        assert_eq!(
+            lines_for(&results, "hardcoded-packager-tag").len(),
+            1,
+            "{results:?}"
+        );
+        assert_eq!(
+            lines_for(&results, "hardcoded-distribution-tag").len(),
+            1,
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn hardcoded_identity_tags_quiet_empty_macro_and_prose() {
+        let spec = "Name: foo\nVendor: %{vendor}\nPackager:\nDistribution:\nVendor:\nPackager: %{packager}\nDistribution: %distribution\n%description\nVendor: Acme\n%changelog\n* Mon Jan 01 2024 Someone <s@example.com> - 1-1\n- Vendor: Acme\n";
+        let results = run_mini(spec);
+        for check in [
+            "hardcoded-vendor-tag",
+            "hardcoded-packager-tag",
+            "hardcoded-distribution-tag",
+        ] {
+            assert!(!has(&results, check), "{check}: {results:?}");
+        }
     }
 
     #[test]

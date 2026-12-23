@@ -174,7 +174,12 @@ case or an explicit ledger entry):
   redundant-gcc-cxx-with-kf6-extra-cmake-modules` from a `gcc-c++`
   BuildRequires made redundant by `kf6-extra-cmake-modules`, and new
   `W: no-%check-section-with-tests` from a missing %check section when
-  the sources ship test files.
+  the sources ship test files, and new distro-agnostic `E:
+  hardcoded-vendor-tag` / `E: hardcoded-distribution-tag` from a literal
+  preamble `Vendor:` / `Distribution:` value, with
+  `hardcoded-packager-tag` recalibrated from `W:` to `E:`: the build
+  system sets that identity for the target product on every
+  distribution.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both
