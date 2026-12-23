@@ -143,7 +143,7 @@ impl KMPPolicyCheck {
     /// `has_kernel_flavor_first_member`.
     fn has_kernel_flavor_later_member(supplement: &str, kernel_flavor: &str) -> bool {
         Self::conjunction_members(supplement).is_some_and(|members| {
-            members.len() > 1 && members[1..].contains(&kernel_flavor.to_string())
+            members.len() > 1 && members[1..].iter().any(|i: &String| i == kernel_flavor)
         })
     }
 

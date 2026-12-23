@@ -1855,7 +1855,7 @@ impl TagsCheck {
         // computation. The invalid-license findings themselves are untouched.
         let mut spellchecks_emitted = 0;
         const MAX_SPELLCHECK_SUGGESTIONS: usize = 10;
-        if !self.valid_licenses.contains(&rpm_license.to_string()) {
+        if !self.valid_licenses.iter().any(|i| i == rpm_license) {
             // Each piece the split yields is a bare leaf and is validated
             // on its own. Deliberate asymmetry, not parity: the
             // WITH-exception match runs per piece, so on the WITH

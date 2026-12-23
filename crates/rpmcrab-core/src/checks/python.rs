@@ -7819,15 +7819,15 @@ mod tests {
         let reqs = PythonCheck::parse_requirements(content, false, "3.12");
         assert_eq!(reqs[0].extras, vec!["security".to_string()]);
         let names = PythonCheck::module_names(&reqs[0].name, &reqs[0].extras);
-        assert!(names.contains(&"requests-security".to_string()));
-        assert!(names.contains(&"requests_security".to_string()));
+        assert!(names.iter().any(|i| i == "requests-security"));
+        assert!(names.iter().any(|i| i == "requests_security"));
     }
 
     #[test]
     fn module_names_include_variants() {
         let names = PythonCheck::module_names("foo-bar", &[]);
-        assert!(names.contains(&"foo-bar".to_string()));
-        assert!(names.contains(&"foo_bar".to_string()));
+        assert!(names.iter().any(|i| i == "foo-bar"));
+        assert!(names.iter().any(|i| i == "foo_bar"));
     }
 
     fn requirement(name: &str) -> Requirement {
@@ -8445,7 +8445,8 @@ mod tests {
         assert!(
             check
                 .stem_variants("pyqt5-sip", &[])
-                .contains(&"sip".to_string())
+                .iter()
+                .any(|i| i == "sip")
         );
     }
 

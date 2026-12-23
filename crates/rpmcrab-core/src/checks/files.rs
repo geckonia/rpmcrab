@@ -7243,7 +7243,7 @@ impl FilesCheck {
             let base = fname.trim_end_matches(".am");
             let in_file = format!("{base}.in");
             if pkg.files.iter().any(|f| f.name == in_file)
-                && pkg.doc_files.contains(&fname.to_string())
+                && pkg.doc_files.iter().any(|i| i == fname)
             {
                 add_info(out, Level::Warning, pkg, "makefile-junk", &[fname]);
             }
@@ -14533,7 +14533,7 @@ print("hi")
         check.check(&pkg, &config, &mut out);
         let names: Vec<String> = out.results().iter().map(|(n, _)| n.clone()).collect();
         assert!(
-            !names.contains(&"infopage-not-compressed".to_string()),
+            !names.iter().any(|i| i == "infopage-not-compressed"),
             "got: {names:?}"
         );
     }
@@ -14626,7 +14626,7 @@ print("hi")
         check.check(&pkg, &config, &mut out);
         let names: Vec<String> = out.results().iter().map(|(n, _)| n.clone()).collect();
         assert!(
-            !names.contains(&"infopage-not-compressed".to_string()),
+            !names.iter().any(|i| i == "infopage-not-compressed"),
             "got: {names:?}"
         );
     }
@@ -14652,7 +14652,7 @@ print("hi")
         check.check(&pkg, &config, &mut out);
         let names: Vec<String> = out.results().iter().map(|(n, _)| n.clone()).collect();
         assert!(
-            !names.contains(&"infopage-not-compressed".to_string()),
+            !names.iter().any(|i| i == "infopage-not-compressed"),
             "got: {names:?}"
         );
     }
