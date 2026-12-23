@@ -114,6 +114,7 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("DocCheck", "executable-docs"),
     ("DocCheck", "install-file-in-docs"),
     ("DocCheck", "package-with-huge-docs"),
+    ("DocCheck", "package-with-huge-translation"),
     ("DuplicatesCheck", "files-duplicate"),
     ("DuplicatesCheck", "files-duplicated-waste"),
     ("DuplicatesCheck", "hardlink-across-config-files"),
