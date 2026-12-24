@@ -5,8 +5,8 @@
 // package's `/etc/xdg/rpmlint/*.toml` layer upstream.
 
 /// Vendored distro configs (upstream `opensuse` branch): the SUSE flavor.
-/// Selected by default (`Flavor = "opensuse"`) and for every other
-/// `Flavor` value the flavour key takes.
+/// Selected by default (`Flavor = "opensuse"`) and for `slfo`; the
+/// `generic` flavor loads no vendored set.
 const DISTRO_OPENSUSE_FILES: &[(&str, &str)] = &[
     (
         "cron-whitelist.toml",

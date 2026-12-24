@@ -92,9 +92,10 @@ pub struct Config {
     /// `BlockedFilters`.
     pub blocked_filters: Vec<String>,
     /// Distribution flavor for flavor-gated check behavior (`docs/DESIGN.md`
-    /// §4.11, `docs/flavor-implementation.md`): `"opensuse"` (default) or
-    /// `"slfo"`. Derived from the `Flavor` TOML key by [`Config::finalize`];
-    /// unknown values record a load warning and fall back to `"opensuse"`.
+    /// §4.11, `docs/flavor-implementation.md`): `"opensuse"` (default),
+    /// `"slfo"`, or `"generic"` (no vendored distro data set). Derived from
+    /// the `Flavor` TOML key by [`Config::finalize`]; unknown values record
+    /// a load warning and fall back to `"opensuse"`.
     pub flavor: String,
     /// `SkipPackagePatterns` (rpmlint#1592).
     pub skip_package_patterns: Vec<String>,
@@ -237,7 +238,7 @@ impl Config {
         // Fail closed on config the code does not understand: warn and fall
         // back to the default flavor rather than guessing.
         self.flavor = match flavor.as_str() {
-            "opensuse" | "slfo" => flavor,
+            "opensuse" | "slfo" | "generic" => flavor,
             other => {
                 self.load_warnings.push(format!(
                     "warning: unknown Flavor {other:?}, falling back to \"opensuse\""
@@ -271,6 +272,16 @@ impl Config {
     /// True when the `slfo` flavor is selected (`docs/flavor-implementation.md`).
     pub fn is_slfo(&self) -> bool {
         self.flavor == "slfo"
+    }
+
+    /// True for the SUSE flavors (`opensuse`, `slfo`): the flavors the
+    /// vendored SUSE data set serves and SUSE-gated findings error under
+    /// (`docs/flavor-implementation.md`). An empty flavor is a hand-built
+    /// `Config::default()` that never went through load, so it reads as
+    /// the default `opensuse` flavor, like the preset selection in
+    /// `SystemdInstallCheck`. `generic` is the non-SUSE configuration.
+    pub fn is_suse_flavor(&self) -> bool {
+        matches!(self.flavor.as_str(), "opensuse" | "slfo" | "")
     }
 
     /// Whether a `[[divergence]]` ledger entry applies under this config's
@@ -768,7 +779,7 @@ fn load_inner(
             }
         }
         let flavor = match flavor.as_str() {
-            "opensuse" | "slfo" => flavor,
+            "opensuse" | "slfo" | "generic" => flavor,
             other => {
                 early_warnings.push(format!(
                     "warning: unknown Flavor {other:?}, falling back to \"opensuse\""
@@ -780,8 +791,13 @@ fn load_inner(
         // Insert the vendored distro config right after the bundled defaults
         // so XDG-discovered and -c configs override it, mirroring upstream
         // layering. One vendored data set ships — the SUSE flavour's — and
-        // it serves every `Flavor` value.
-        let distro_files = DISTRO_OPENSUSE_FILES;
+        // it serves the SUSE flavors (`opensuse`, `slfo`). The `generic`
+        // flavor loads no vendored set: builtin defaults plus user config.
+        let distro_files: &[(&str, &str)] = if flavor == "generic" {
+            &[]
+        } else {
+            DISTRO_OPENSUSE_FILES
+        };
         let vendored: Vec<(bool, String, Layer)> = distro_files
             .iter()
             .map(|(name, content)| {
@@ -2060,6 +2076,34 @@ mod tests {
                 .iter()
                 .any(|f| f.starts_with("<distro:opensuse>"))
         );
+    }
+
+    #[test]
+    fn flavor_generic_is_recognized_without_vendored_set() {
+        // The non-SUSE configuration (#1788): `generic` is recognised,
+        // loads no vendored SUSE data set, and is not a SUSE flavor.
+        let cfg = config_with_toml("Flavor = \"generic\"\n");
+        assert_eq!(cfg.flavor, "generic");
+        assert!(!cfg.is_suse_flavor());
+        assert!(
+            !cfg.conf_files.iter().any(|f| f.starts_with("<distro:")),
+            "generic must load no vendored set, got {:?}",
+            cfg.conf_files
+        );
+        assert!(
+            !cfg.load_warnings
+                .iter()
+                .any(|w| w.contains("unknown Flavor")),
+            "generic is a known flavor: {:?}",
+            cfg.load_warnings
+        );
+    }
+
+    #[test]
+    fn suse_flavors_report_is_suse_flavor() {
+        assert!(load_inner(&[], &[], false).unwrap().is_suse_flavor());
+        assert!(config_with_toml("Flavor = \"slfo\"\n").is_suse_flavor());
+        assert!(config_with_toml("Flavor = \"opensuse\"\n").is_suse_flavor());
     }
 
     #[test]
