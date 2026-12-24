@@ -508,11 +508,15 @@ jobs:
           packages: librpm-dev rpm file devscripts dash desktop-file-utils appstream-util python3-rpm git binutils
           version: ${{ steps.apt-cache-version.outputs.version }}
       # setup-rpmlint-ref.sh builds the reference venv with uv; both the
-      # action and the uv version it installs are pinned.
+      # action and the uv version it installs are pinned. Dependabot
+      # tracks the action SHA; the uv version pin lives in
+      # .tool-versions, checked by freshness and bumped weekly by
+      # tool-pin-bump (scripts/check-tool-pins.py, the generic pin
+      # mechanism -- no per-pin script or workflow).
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.5"
+          version-file: ".tool-versions"
       # Spellcheck findings need real hunspell dictionaries; grab the
       # LibreOffice en_US pair (the same source openSUSE packages from).
       - name: Install hunspell dictionaries
@@ -522,6 +526,7 @@ jobs:
       - run: python3 scripts/test_parity_runner.py
       - run: python3 scripts/test_check_ledger_since.py
       - run: python3 scripts/test_check_python_magic_table.py
+      - run: python3 scripts/test_check_tool_pins.py
       - run: python3 scripts/test_check_python_module_stems.py
       - run: python3 scripts/test_check_rust_layering.py
       # A new ledger entry must name the next release, not one that has
