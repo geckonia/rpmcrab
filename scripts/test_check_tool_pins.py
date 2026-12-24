@@ -75,17 +75,42 @@ class CheckToolPinsTest(unittest.TestCase):
         ci = CI.replace('version-file: ".tool-versions"', 'version: "0.14.0"')
         self.assertEqual(self.run_main("uv 0.14.0\n", ci=ci)[0], 1)
 
+    def test_inline_pin_spellings_fail_on_separate_action(self):
+        # setup-uv keeps version-file, so only the inline-pin
+        # guard can trip: single quotes, trailing space, a v
+        # prefix and a two-part version are all valid YAML
+        # spellings of an exact pin.
+        for spelling in (
+            "version: '0.14.0'",
+            'version: "0.14.0" ',
+            "version: v0.14.0",
+            "version: 0.14",
+        ):
+            ci = CI + f"""\
+      - uses: some/action@0123456789abcdef0123456789abcdef01234567
+        with:
+          {spelling}
+"""
+            self.assertEqual(
+                self.run_main("uv 0.14.0\n", ci=ci)[0], 1, spelling
+            )
+
     def test_setup_uv_without_pin_file_fails(self):
         ci = CI.replace('          version-file: ".tool-versions"\n', "")
         self.assertEqual(self.run_main("uv 0.14.0\n", ci=ci)[0], 1)
 
     def test_diverging_toolchain_pins_fail(self):
-        ci = CI + """\
+        # A two-part spelling diverges just like a three-part
+        # one; neither may escape the one-value check.
+        for toolchain in ('"1.98.0"', '"1.98"'):
+            ci = CI + f"""\
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
-          toolchain: "1.98.0"
+          toolchain: {toolchain}
 """
-        self.assertEqual(self.run_main("uv 0.14.0\n", ci=ci)[0], 1)
+            self.assertEqual(
+                self.run_main("uv 0.14.0\n", ci=ci)[0], 1, toolchain
+            )
 
     def test_lookup_failure_and_unorderable_fail(self):
         self.assertEqual(

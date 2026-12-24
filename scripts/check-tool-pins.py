@@ -45,6 +45,10 @@ TOOL_PINS = {
     "uv": ("pypi", "uv"),
 }
 
+# Exact-pin spellings: optional v prefix, two or more dotted
+# numeric parts (v0.14.0, 0.14, 0.14.0.1 all pin exactly).
+PIN_VERSION = r"v?\d+(?:\.\d+)+"
+
 
 def fetch_json(url):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -121,11 +125,13 @@ def workflow_failures(root):
     for path in files:
         lines = path.read_text().splitlines()
         for index, line in enumerate(lines):
-            match = re.fullmatch(r'\s+toolchain:\s*"?(\d+\.\d+\.\d+)"?\s*', line)
+            match = re.fullmatch(
+                rf"\s+toolchain:\s*[\"']?({PIN_VERSION})[\"']?\s*(?:#.*)?", line
+            )
             if match:
                 toolchains.add(match.group(1))
             match = re.fullmatch(
-                r'\s+version:\s*"?(\d+\.\d+\.\d+)"?(?:\s+#.*)?', line
+                rf"\s+version:\s*[\"']?({PIN_VERSION})[\"']?\s*(?:#.*)?", line
             )
             if match:
                 failures.append(
@@ -147,7 +153,8 @@ def workflow_failures(root):
                     if indent < step_indent:
                         break
                     if re.fullmatch(
-                        r'\s+version-file:\s*"?\.tool-versions"?\s*', following
+                        r"\s+version-file:\s*[\"']?\.tool-versions[\"']?\s*(?:#.*)?",
+                        following,
                     ):
                         reads_pin_file = True
                         break
