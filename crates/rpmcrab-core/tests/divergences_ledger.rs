@@ -96,6 +96,10 @@ fn missing_findings_declare_their_kind() {
     }
 }
 
+fn flavor_is_known(flavor: &str) -> bool {
+    matches!(flavor, "opensuse" | "slfo" | "generic")
+}
+
 /// The `flavor` key is optional; when present it must be a known flavor.
 /// (Per #56, `upstream` is optional too — link it when the divergence is
 /// tracked upstream, but the ledger is complete without it.)
@@ -104,10 +108,18 @@ fn ledger_flavor_values_are_valid() {
     for (i, entry) in entries().iter().enumerate() {
         if let Some(flavor) = entry.get("flavor").and_then(toml::Value::as_str) {
             assert!(
-                matches!(flavor, "opensuse" | "slfo"),
-                "entry {i} (`{}`) has unknown flavor `{flavor}`: must be `opensuse` or `slfo`",
+                flavor_is_known(flavor),
+                "entry {i} (`{}`) has unknown flavor `{flavor}`: must be `opensuse`, `slfo` or `generic`",
                 field(entry, "check", i)
             );
         }
     }
+}
+
+#[test]
+fn ledger_known_flavors_match_config_flavors() {
+    for flavor in ["opensuse", "slfo", "generic"] {
+        assert!(flavor_is_known(flavor), "flavor {flavor:?}");
+    }
+    assert!(!flavor_is_known("fedora"));
 }

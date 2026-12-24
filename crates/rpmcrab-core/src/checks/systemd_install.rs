@@ -87,11 +87,12 @@ impl SystemdInstallCheck {
             fancy_regex::escape(&unit_dir)
         ))
         .expect("unit regex");
-        // The preset data is baked in, one file per flavour; the
-        // default flavour, and any flavour a hand-built Config names
-        // that load_config would have normalized to it, read the
-        // openSUSE set. A malformed baked file is a programming
-        // error, so parsing panics like malformed check
+        // The preset data is baked in, one file per flavour. Only the
+        // exact `slfo` and `generic` values select their own data;
+        // the default flavour and any unknown or unnormalised
+        // hand-built value fail closed to the openSUSE set, matching
+        // `Config::is_suse_flavor`. A malformed baked file is a
+        // programming error, so parsing panics like malformed check
         // configuration does elsewhere.
         let preset_toml = match config.flavor.as_str() {
             "slfo" => include_str!("../../data/presets/slfo.toml"),
@@ -2540,6 +2541,19 @@ mod tests {
         };
         let generic_check = SystemdInstallCheck::new(&generic_config);
         assert!(generic_check.preset_rules.is_empty());
+        // Hand-built unknown or unnormalised flavors fail closed to the
+        // openSUSE preset set, matching `Config::is_suse_flavor`.
+        for flavor in ["fedora", "GENERIC"] {
+            let config = Config {
+                flavor: flavor.to_string(),
+                ..Default::default()
+            };
+            let check = SystemdInstallCheck::new(&config);
+            assert!(
+                SystemdInstallCheck::preset_enabled(&check.preset_rules, "cups.service"),
+                "flavor {flavor:?}"
+            );
+        }
     }
 
     #[test]
