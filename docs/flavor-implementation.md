@@ -10,12 +10,13 @@ behaviour.
 (`crates/rpmcrab-core/src/config.rs`):
 
 - The `Flavor` top-level TOML key sets it; values are case-insensitive.
-- `"opensuse"` is the default; `"slfo"` is recognised; unknown values
-  warn and fall back to `"opensuse"`.
+- `"opensuse"` is the default; `"slfo"` and `"generic"` are recognised;
+  unknown values warn and fall back to `"opensuse"`.
 - A pre-pass over the config file layers reads the key before the
   vendored layer is chosen, so the pre-pass and `Config::finalize()`
   agree on the selection for every input.
-- `Config::is_slfo()` reports the selection, and the parity ledger's
+- `Config::is_slfo()` / `Config::is_suse_flavor()` report the selection,
+  and the parity ledger's
   `divergence_applies()` applies a ledger entry's `flavor` key against
   it, so flavour-gated divergences stay expressible in code and in the
   ledger.
@@ -26,8 +27,12 @@ behaviour.
 upstream rpmlint's `opensuse` branch at a pinned commit into
 `crates/rpmcrab-core/data/distro/opensuse/`, and
 `crates/rpmcrab-core/src/distro_files_generated.rs` embeds that set as
-`DISTRO_OPENSUSE_FILES`. Every recognised `Flavor` value selects this
-set: the SUSE flavour's data serves openSUSE, SLFO and SLE targets.
+`DISTRO_OPENSUSE_FILES`. The SUSE flavors select this set: the SUSE
+flavour's data serves openSUSE, SLFO and SLE targets. The `generic`
+flavor loads no vendored set (builtin defaults plus user config) and is
+the non-SUSE configuration flavor-gated findings preserve their generic
+behaviour under — the identity tags (#1788) error under the SUSE flavors
+and keep the pre-existing behaviour under `generic`.
 
 The set carries the generator's extras on top of upstream:
 `XinetdDepCheck` and `PAMModulesCheck` in `Checks`, the MinGW
@@ -52,9 +57,9 @@ visible as it lands.
 
 ## Gating pattern
 
-Checks branch at the decision point on `config.is_slfo()`. For
-severity flips, the level is a variable rather than a duplicated emit
-call:
+Checks branch at the decision point on `config.is_slfo()` (or
+`config.is_suse_flavor()` for SUSE-family gating). For severity flips,
+the level is a variable rather than a duplicated emit call:
 
 ```rust
 let level = if config.is_slfo() { Level::Error } else { Level::Warning };

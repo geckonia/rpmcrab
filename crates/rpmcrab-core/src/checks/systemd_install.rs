@@ -95,6 +95,8 @@ impl SystemdInstallCheck {
         // configuration does elsewhere.
         let preset_toml = match config.flavor.as_str() {
             "slfo" => include_str!("../../data/presets/slfo.toml"),
+            // The generic flavor is not a SUSE target: no preset data.
+            "generic" => "",
             _ => include_str!("../../data/presets/opensuse.toml"),
         };
         let preset_rules = Self::parse_preset_rules(preset_toml);
@@ -107,6 +109,10 @@ impl SystemdInstallCheck {
 
     /// Parse baked preset data into evaluation-order rules.
     fn parse_preset_rules(text: &str) -> Vec<PresetRule> {
+        if text.is_empty() {
+            // The generic flavor carries no preset data.
+            return Vec::new();
+        }
         let value: toml::Value = toml::from_str(text).expect("baked preset data parses as TOML");
         let Some(arr) = value.get("SystemdPresetRule").and_then(|v| v.as_array()) else {
             panic!("SystemdInstallCheck: baked preset data has no SystemdPresetRule array");
@@ -2528,6 +2534,12 @@ mod tests {
             &opensuse_check.preset_rules,
             "wpa_supplicant.service"
         ));
+        let generic_config = Config {
+            flavor: "generic".to_string(),
+            ..Default::default()
+        };
+        let generic_check = SystemdInstallCheck::new(&generic_config);
+        assert!(generic_check.preset_rules.is_empty());
     }
 
     #[test]

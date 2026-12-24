@@ -2963,6 +2963,9 @@ fn has_version_macro(name: &str) -> bool {
 
 pub struct SpecCheck {
     mini_mode: bool,
+    /// SUSE flavor selected (`Config::is_suse_flavor`): gates the
+    /// identity-tag errors (#1788).
+    suse_flavor: bool,
     macro_re: Regex,
     patch_re: Regex,
     applied_patch_rpm420_re: Regex,
@@ -3232,6 +3235,7 @@ impl SpecCheck {
             .unwrap_or_default();
         Self {
             mini_mode: config.mini_mode,
+            suse_flavor: config.is_suse_flavor(),
             macro_re: macro_regex().clone(),
             patch_re: patch_re().clone(),
             applied_patch_rpm420_re: applied_patch_rpm420_re().clone(),
@@ -5131,14 +5135,26 @@ impl SpecCheck {
     }
 
     /// `hardcoded-vendor-tag` / `hardcoded-packager-tag` /
-    /// `hardcoded-distribution-tag`: the build system sets that
-    /// identity for the target product on every distribution, so a
-    /// literal preamble value misbrands or misattributes rebuilds.
-    /// Plain detection on the preamble line, like the neighbouring
-    /// tag checks: an empty value and a macro-valued tag
+    /// `hardcoded-distribution-tag` (#1788): under the SUSE flavors the
+    /// build system sets that identity for the target product, so a
+    /// literal preamble value misbrands or misattributes rebuilds and
+    /// errors. Plain detection on the preamble line, like the
+    /// neighbouring tag checks: an empty value and a macro-valued tag
     /// (`Vendor: %{vendor}`) stay quiet; conditional branches and
-    /// macro definitions are not evaluated.
+    /// macro definitions are not evaluated. Outside the SUSE flavors
+    /// the pre-existing behaviour is preserved: no Vendor/Distribution
+    /// finding, and `hardcoded-packager-tag` at Warning on an
+    /// unindented line, macro-valued or not.
     fn checkline_package_identity_tags(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        if !self.suse_flavor {
+            if !line.starts_with(char::is_whitespace)
+                && let Ok(Some(caps)) = self.packager_re.captures(line)
+            {
+                let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                self.info(out, pkg, Level::Warning, "hardcoded-packager-tag", &[value]);
+            }
+            return;
+        }
         if let Ok(Some(caps)) = self.vendor_re.captures(line) {
             let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             if !value.starts_with('%') {
@@ -11528,6 +11544,58 @@ make install
         ] {
             assert!(!has(&results, check), "{check}: {results:?}");
         }
+    }
+
+    #[test]
+    fn hardcoded_identity_tags_suse_flavor_errors_generic_preserves_packager_warning() {
+        // Same spec under both configurations (#1788): the SUSE flavors
+        // error on all three identity tags; the generic flavor preserves
+        // the pre-existing behaviour (no Vendor/Distribution finding,
+        // Packager at Warning, indented Packager quiet, macro-valued
+        // Packager still fires).
+        let spec = "Name: foo\nVendor: Acme\nPackager: somebody\nDistribution: Acme Linux\n%description\nx\n%changelog\n";
+        for flavor in ["opensuse", "slfo"] {
+            let config = Config {
+                mini_mode: true,
+                flavor: flavor.to_string(),
+                ..Config::default()
+            };
+            let results = run_with(spec, &config);
+            for check in [
+                "hardcoded-vendor-tag",
+                "hardcoded-packager-tag",
+                "hardcoded-distribution-tag",
+            ] {
+                let lines = lines_for(&results, check);
+                assert_eq!(lines.len(), 1, "{flavor} {check}: {results:?}");
+                assert!(lines[0].contains(&format!("E: {check}")), "{}", lines[0]);
+            }
+        }
+        let generic = Config {
+            mini_mode: true,
+            flavor: "generic".to_string(),
+            ..Config::default()
+        };
+        let results = run_with(spec, &generic);
+        assert!(!has(&results, "hardcoded-vendor-tag"), "{results:?}");
+        assert!(!has(&results, "hardcoded-distribution-tag"), "{results:?}");
+        let lines = lines_for(&results, "hardcoded-packager-tag");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(
+            lines[0].contains("W: hardcoded-packager-tag"),
+            "{}",
+            lines[0]
+        );
+        let legacy =
+            "Name: foo\n Packager: somebody\nPackager: %{packager}\n%description\nx\n%changelog\n";
+        let results = run_with(legacy, &generic);
+        let lines = lines_for(&results, "hardcoded-packager-tag");
+        assert_eq!(lines.len(), 1, "{results:?}");
+        assert!(
+            lines[0].contains("W: hardcoded-packager-tag"),
+            "{}",
+            lines[0]
+        );
     }
 
     #[test]

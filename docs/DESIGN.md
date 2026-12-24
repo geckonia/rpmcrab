@@ -174,12 +174,12 @@ case or an explicit ledger entry):
   redundant-gcc-cxx-with-kf6-extra-cmake-modules` from a `gcc-c++`
   BuildRequires made redundant by `kf6-extra-cmake-modules`, and new
   `W: no-%check-section-with-tests` from a missing %check section when
-  the sources ship test files, and new distro-agnostic `E:
+  the sources ship test files, and new SUSE-flavor `E:
   hardcoded-vendor-tag` / `E: hardcoded-distribution-tag` from a literal
   preamble `Vendor:` / `Distribution:` value, with
-  `hardcoded-packager-tag` recalibrated from `W:` to `E:`: the build
-  system sets that identity for the target product on every
-  distribution.
+  `hardcoded-packager-tag` recalibrated from `W:` to `E:` under the SUSE
+  flavors (the generic flavor preserves the pre-existing behaviour): the
+  build system sets that identity for the target product.
 - `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both
@@ -477,7 +477,7 @@ rpmcrab controls flavor-specific behavior with a single config key, and
 ships one vendored data set: the SUSE flavour's.
 
 - **Key:** `Flavor` (top-level TOML key, case-insensitive value).
-- **Values:** `"opensuse"` (default), `"slfo"`.
+- **Values:** `"opensuse"` (default), `"slfo"`, `"generic"`.
 - **Semantics:** Unknown values warn and fall back to `"opensuse"`
   (defensive: fail closed on config the code does not understand).
 - **No auto-detection.** rpmcrab lints arbitrary packages, often cross-distro
@@ -485,14 +485,19 @@ ships one vendored data set: the SUSE flavour's.
   *target*, not the host, so it is explicit config.
 - **Vendored data.** The shipped tree carries one vendored data set — the
   openSUSE data (`crates/rpmcrab-core/data/distro/opensuse/`, vendored
-  from upstream's `opensuse` branch) — and every recognised `Flavor`
-  value selects it. The key, the pre-pass that reads it,
-  `Config::is_slfo()` and the divergence ledger's `flavor` gating form
-  the mechanism a future flavour plugs into with its own vendored set.
+  from upstream's `opensuse` branch) — and the SUSE flavors (`opensuse`,
+  `slfo`) select it. `"generic"` is the non-SUSE configuration: no
+  vendored set, builtin defaults plus user config. The key, the pre-pass
+  that reads it, `Config::is_slfo()` / `Config::is_suse_flavor()` and the
+  divergence ledger's `flavor` gating form the mechanism a future
+  flavour plugs into with its own vendored set.
 
 Flavor selects the vendored data set and the configured check list.
-Severity recalibrations are unconditional: a finding reports the same
-level under every flavor, and its ledger entry carries no flavor field.
+Severity recalibrations are unconditional unless a finding is
+flavor-gated by its tracking issue: the identity tags
+(`hardcoded-vendor-tag`, `hardcoded-packager-tag`,
+`hardcoded-distribution-tag`, #1788) error under the SUSE flavors and
+preserve the pre-existing behaviour under `generic`.
 
 **The SLFO audit.** The reference maintains separate git branches for
 distribution flavors (`opensuse`, `opensuse-slfo-1.2`,
@@ -533,10 +538,13 @@ consumers a finding must serve to survive:
    supported. A new flavor enters support only when a maintainer steps up to
    own that flow end to end (vendored config, parity corpus, drift guard).
 
-Consequence: the **generic/no-overlay flavor is not a supported use case**.
-"The generic flavor still emits it" is not a valid argument for retaining a
-finding when neither SUSE nor Fedora lets it fire. Findings that fire nowhere
-in the supported set are dead weight and are removed, with a ledger entry.
+Consequence: the **generic/no-overlay flavor is not a supported distro
+target** — it carries no vendored data set and no parity corpus; it exists
+so flavor-gated findings preserve their generic behaviour outside the SUSE
+flavors. "The generic flavor still emits it" is not a valid argument for
+retaining a finding when neither SUSE nor Fedora lets it fire. Findings
+that fire nowhere in the supported set are dead weight and are removed,
+with a ledger entry.
 
 ---
 
