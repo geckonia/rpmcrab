@@ -2,7 +2,11 @@
 #
 # Runs weekly (and on demand). It fails on a stale Cargo.lock, unused
 # dependencies, outdated dependencies, advisories, and cargo-deny
-# policy failures, via the shared freshness action.
+# policy failures, via the shared freshness action, and on any
+# tool pin (.tool-versions) differing from its registry latest
+# (scripts/check-tool-pins.py, run last so a pin failure does
+# not skip the audit checks above). The weekly tool-pin-bump
+# workflow rewrites behind pins and opens the bump PR.
 #
 # This workflow is separate from ci.yml on purpose: a freshness
 # failure does not block feature PRs, but it stays visible. The repo
@@ -36,3 +40,4 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: geckonia/shared-ci-actions/freshness@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+      - run: python3 scripts/check-tool-pins.py
