@@ -276,19 +276,22 @@ impl Config {
 
     /// True for the SUSE flavors (`opensuse`, `slfo`): the flavors the
     /// vendored SUSE data set serves and SUSE-gated findings error under
-    /// (`docs/flavor-implementation.md`). An empty flavor is a hand-built
-    /// `Config::default()` that never went through load, so it reads as
-    /// the default `opensuse` flavor, like the preset selection in
-    /// `SystemdInstallCheck`. `generic` is the non-SUSE configuration.
+    /// (`docs/flavor-implementation.md`). Only the exact `generic` value
+    /// is the non-SUSE configuration. Load normalizes the `Flavor` key
+    /// and falls back to `opensuse` on unknown values, so any other
+    /// value here is a hand-built `Config` that never went through
+    /// load; it fails closed to the default SUSE flavor, like the
+    /// preset selection in `SystemdInstallCheck`.
     pub fn is_suse_flavor(&self) -> bool {
-        matches!(self.flavor.as_str(), "opensuse" | "slfo" | "")
+        self.flavor != "generic"
     }
 
     /// Whether a `[[divergence]]` ledger entry applies under this config's
-    /// flavor. An entry without a `flavor` key applies to every flavor; a
-    /// `flavor = "slfo"` entry only excuses a difference on an slfo run. Under
-    /// opensuse such an entry neither fails the comparison nor goes invisible:
-    /// it simply does not apply (`docs/flavor-implementation.md`).
+    /// flavor. An entry without a `flavor` key applies to every flavor; an
+    /// entry with one (`opensuse`, `slfo` or `generic`) only excuses a
+    /// difference on a run of that flavor. Under another flavor such an
+    /// entry neither fails the comparison nor goes invisible: it simply
+    /// does not apply (`docs/flavor-implementation.md`).
     pub fn divergence_applies(&self, entry_flavor: Option<&str>) -> bool {
         entry_flavor.is_none_or(|f| f == self.flavor)
     }
@@ -2035,6 +2038,12 @@ mod tests {
         assert!(slfo.divergence_applies(None));
         assert!(slfo.divergence_applies(Some("slfo")));
         assert!(!slfo.divergence_applies(Some("opensuse")));
+
+        let generic = config_with_toml("Flavor = \"generic\"\n");
+        assert!(generic.divergence_applies(None));
+        assert!(generic.divergence_applies(Some("generic")));
+        assert!(!generic.divergence_applies(Some("opensuse")));
+        assert!(!opensuse.divergence_applies(Some("generic")));
     }
 
     #[test]
@@ -2104,6 +2113,26 @@ mod tests {
         assert!(load_inner(&[], &[], false).unwrap().is_suse_flavor());
         assert!(config_with_toml("Flavor = \"slfo\"\n").is_suse_flavor());
         assert!(config_with_toml("Flavor = \"opensuse\"\n").is_suse_flavor());
+    }
+
+    #[test]
+    fn hand_built_unknown_flavor_fails_closed_to_suse() {
+        // A hand-built Config bypasses load normalization, so an unknown
+        // or unnormalised flavor must read as the default SUSE flavor,
+        // like the load fallback and the systemd preset selection.
+        // Only the exact `generic` value is the non-SUSE configuration.
+        for flavor in ["", "opensuse", "slfo", "fedora", "GENERIC", "SLFO"] {
+            let cfg = Config {
+                flavor: flavor.to_string(),
+                ..Default::default()
+            };
+            assert!(cfg.is_suse_flavor(), "flavor {flavor:?}");
+        }
+        let generic = Config {
+            flavor: "generic".to_string(),
+            ..Default::default()
+        };
+        assert!(!generic.is_suse_flavor());
     }
 
     #[test]
