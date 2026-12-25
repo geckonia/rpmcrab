@@ -75,7 +75,10 @@ use std::path::Path;
 use std::process::Stdio;
 
 use fancy_regex::Regex;
-use opensuse_spec_model::spec::{TagLine, TagNumber, parse_directive_line, parse_tag_line};
+use opensuse_spec_model::document::parse_document;
+use opensuse_spec_model::spec::{
+    ConditionalKind, ParserDirectiveKind, TagLine, TagNumber, parse_directive_line, parse_tag_line,
+};
 
 use crate::check::{Check, add_info, spec_add_info};
 use crate::checks::shared::{UrlShape, macro_regex, url_shape};
@@ -300,6 +303,201 @@ fn qt_section(line: &str) -> Option<&'static str> {
         return None;
     }
     directive.section_name()
+}
+
+/// The section classes the Qt collectors distinguish, as a set
+/// of the classes a line may stand in. A conditional's arms are
+/// read as declared (a `Requires:` inside a conditional counts,
+/// whichever way the condition falls), so the class is a set:
+/// a section header inside one arm must not leak into its
+/// sibling arm, and after `%endif` every arm's ending class is
+/// possible. Only `%package` is a preamble, only `%files` is
+/// the files list, and every other section in rpm's set is
+/// neither.
+const QT_PREAMBLE: u8 = 1;
+const QT_FILES: u8 = 2;
+const QT_OTHER: u8 = 4;
+
+/// What one line is for the Qt collectors: collectable content,
+/// a section/conditional/parser directive line (never itself a
+/// `Requires:` or a `%files` entry, whatever path or tag shape
+/// its arguments carry), or macro-body text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QtLineKind {
+    Content,
+    Directive,
+    Body,
+}
+
+/// One line's Qt-collector state: its kind and the set of
+/// section classes it may stand in.
+#[derive(Clone, Copy)]
+struct QtLineState {
+    kind: QtLineKind,
+    possible: u8,
+}
+
+impl QtLineState {
+    fn in_preamble(self) -> bool {
+        self.possible & QT_PREAMBLE != 0
+    }
+
+    fn in_files(self) -> bool {
+        self.possible & QT_FILES != 0
+    }
+}
+
+/// One open conditional for the Qt collectors: the section
+/// classes at the opener, restored for every sibling arm
+/// (`%elif`/`%else`), the ending classes of the arms already
+/// completed, merged back at `%endif`, and whether the
+/// `%else` arm has been seen (without one, the classes at the
+/// opener are themselves a possible ending).
+struct QtConditionalFrame {
+    entry: u8,
+    completed_arms: u8,
+    has_else: bool,
+}
+
+/// Whether a line continues onto the next: an odd run of
+/// trailing backslashes, the line terminator stripped first.
+/// An even run is escaped backslashes and a backslash followed
+/// by blanks is an escaped blank; neither continues, as
+/// `rpmspec` reads a `%define` body.
+fn qt_line_continues(line: &str) -> bool {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+/// Classify every line for the Qt collectors
+/// (`collect_plain_requires`, `collect_own_qml_uris`), the one
+/// section walk both share (#1797, #1800).
+///
+/// Section headers go through `qt_section` (column zero,
+/// case-insensitive, rpm's whole set). Conditional directives
+/// are the spec model's exact-case family (`%IF` is no
+/// conditional, as in rpm) at any indent: the opener saves
+/// the section classes, a sibling arm restores them, and
+/// `%endif` merges every arm's ending classes (plus the
+/// opener's, when no `%else` arm ran). An unmatched or
+/// duplicated branch is rpm-invalid and fails closed: nothing
+/// from it on is collected.
+///
+/// Macro bodies are body text, never section or conditional
+/// directives, however header-shaped: the continued body of
+/// a `%define`/`%global` (only those two parser directives
+/// take a continued body; `%undefine`, `%bcond_with` and
+/// `%dnl` continuations swallow nothing in rpm), and a line a
+/// multiline macro span (`%{expand:`, `%(`, `%{define:`)
+/// opened on an earlier line still covers, by the spec
+/// model's `macro_depth` — which already excludes spans
+/// opening in a comment or in `%changelog` prose, where rpm
+/// swallows nothing either. A line whose model context is
+/// inexact (the exotic span fallback) fails closed the same
+/// way. The bound: a conditional line inside a continued
+/// `%define` body is body text even when the definition
+/// stands in an arm rpm would skip and would therefore read
+/// the `%else`/`%endif` as live — the collectors read every
+/// arm as declared, so the definition reads as executed.
+fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
+    let text: String = lines.concat();
+    let document = parse_document(&text);
+    // The document's lines are the input's physical lines;
+    // anything else is a shape this walk cannot judge, and
+    // fails closed rather than guessing a mapping.
+    let aligned = document.lines.len() == lines.len();
+    let mut states = Vec::with_capacity(lines.len());
+    let mut possible = QT_PREAMBLE;
+    let mut frames: Vec<QtConditionalFrame> = Vec::new();
+    let mut macro_body = false;
+    let mut stopped = !aligned;
+    for (index, line) in lines.iter().enumerate() {
+        if stopped {
+            states.push(QtLineState {
+                kind: QtLineKind::Body,
+                possible,
+            });
+            continue;
+        }
+        let model_line = &document.lines[index];
+        if !model_line.context_exact {
+            stopped = true;
+            states.push(QtLineState {
+                kind: QtLineKind::Body,
+                possible,
+            });
+            continue;
+        }
+        if macro_body || model_line.macro_depth > 0 {
+            // Body text mutates nothing. A continued
+            // `%define` body runs while each body line itself
+            // continues; a span body runs to its closer, and
+            // a backslash inside it opens no body of its own.
+            if macro_body {
+                macro_body = qt_line_continues(line);
+            }
+            states.push(QtLineState {
+                kind: QtLineKind::Body,
+                possible,
+            });
+            continue;
+        }
+        let mut kind = QtLineKind::Content;
+        if let Some(directive) = parse_directive_line(line) {
+            if let Some(conditional) = ConditionalKind::classify(directive.token) {
+                kind = QtLineKind::Directive;
+                if conditional.is_opener() {
+                    frames.push(QtConditionalFrame {
+                        entry: possible,
+                        completed_arms: 0,
+                        has_else: false,
+                    });
+                } else if conditional.is_branch() {
+                    match frames.last_mut() {
+                        Some(frame) if !frame.has_else => {
+                            frame.completed_arms |= possible;
+                            possible = frame.entry;
+                            frame.has_else = conditional == ConditionalKind::Else;
+                        }
+                        _ => stopped = true,
+                    }
+                } else {
+                    match frames.pop() {
+                        Some(frame) => {
+                            possible |= frame.completed_arms;
+                            if !frame.has_else {
+                                possible |= frame.entry;
+                            }
+                        }
+                        None => stopped = true,
+                    }
+                }
+                if stopped {
+                    kind = QtLineKind::Body;
+                }
+            } else if let Some(section) = qt_section(line) {
+                kind = QtLineKind::Directive;
+                possible = match section {
+                    "package" => QT_PREAMBLE,
+                    "files" => QT_FILES,
+                    _ => QT_OTHER,
+                };
+            } else if let Some(parser) = ParserDirectiveKind::classify(directive.token) {
+                kind = QtLineKind::Directive;
+                if matches!(
+                    parser,
+                    ParserDirectiveKind::Define | ParserDirectiveKind::Global
+                ) && !directive.args.is_empty()
+                    && qt_line_continues(line)
+                {
+                    macro_body = true;
+                }
+            }
+        }
+        states.push(QtLineState { kind, possible });
+    }
+    states
 }
 
 /// A tag line carrying one of `names` (case-insensitively) and
@@ -7946,33 +8144,44 @@ fn qt_walk_top_file(path: &Path, name: &str, state: &mut QtWalkState) {
 /// packager declared it. Only the main and `%package` preambles
 /// declare dependencies: a literal `Requires:` line in
 /// `%description` / `%changelog` prose, a scriptlet body (a shell
-/// heredoc included), or any other section body does not count.
-/// Line continuations (`\`) are joined before parsing.
+/// heredoc included), a macro body, or any other section body does
+/// not count. Section, conditional-arm and macro-body tracking is
+/// the shared `qt_line_states` walk (#1797, #1800). A plain
+/// `Requires:` value's own line continuations (`\\`) are joined
+/// before parsing; no other line's continuation swallows the next
+/// line, as in rpm a `Requires:` after a continued `Summary:` is a
+/// tag of its own.
 fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
+    fn plain_requires(text: &str) -> Option<&str> {
+        // A plain `Requires:` line: no qualifier, anchored at
+        // column zero, no whitespace before the colon.
+        let tag = tag_named(text, &["Requires"])?;
+        (tag.indent == 0 && tag.qualifier.is_none() && !tag.whitespace_before_colon)
+            .then_some(tag.value)
+    }
+    let states = qt_line_states(lines);
     let mut values = Vec::new();
     let mut anchor = None;
     let mut i = 0;
-    // Ending a prose section does not start a preamble: only a
-    // `%package` header (re)opens one, every other section in
-    // rpm's set ends it. Section tracking goes through
-    // `qt_section` (#1797), so an upper-case `%DESCRIPTION`
-    // opens prose and a macro line such as `%description-foo`
-    // opens nothing.
-    let mut in_preamble = true;
     while i < lines.len() {
-        if let Some(sec) = qt_section(&lines[i]) {
-            in_preamble = sec == "package";
+        let state = states[i];
+        if state.kind != QtLineKind::Content || !state.in_preamble() {
+            i += 1;
+            continue;
         }
-        if !in_preamble {
+        if plain_requires(&lines[i]).is_none() {
             i += 1;
             continue;
         }
         let mut logical = lines[i].clone();
         let first = (i + 1) as u32;
-        // The lines keep their trailing newline, so the backslash
-        // test runs on the line without it: `ends_with('\\')` on
-        // the raw line is always false. A CRLF line ends `\\\r\n`,
-        // so the `\r` is stripped too before the test.
+        // Join the value's continuation lines. The lines keep
+        // their trailing newline, so the backslash test runs on
+        // the line without it; a CRLF line ends `\\\r\n`, so the
+        // `\r` is stripped too. The joined lines' own section
+        // transitions already stand in `states`, so a header
+        // spelled in a continuation still opens its section for
+        // the lines after it, as in rpm.
         while i + 1 < lines.len() {
             let stripped = without_newline(&logical);
             let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
@@ -7985,19 +8194,12 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
             i += 1;
             logical.push_str(&lines[i]);
         }
-        // A plain `Requires:` line: no qualifier, anchored at
-        // column zero, no whitespace before the colon.
-        if let Some(tag) = tag_named(&logical, &["Requires"])
-            && tag.indent == 0
-            && tag.qualifier.is_none()
-            && !tag.whitespace_before_colon
-        {
+        if let Some(value) = plain_requires(&logical) {
             if anchor.is_none() {
                 anchor = Some(first);
             }
             // A `#` comment can name the required package (#1690):
             // only the dependency list before it counts.
-            let value = tag.value;
             let value = match value.split_once('#') {
                 Some((head, _)) => head,
                 None => value,
@@ -8037,20 +8239,16 @@ fn requires_has_qmlimport(requires_raw: &[String], module: &str) -> bool {
 /// (#1660, #1690). A directory entry names the module directly; a
 /// file entry names it through its parent directory — the module is
 /// the directory holding the `qmldir` file. `%exclude`d directories
-/// do not count either.
+/// do not count either. Section, conditional-arm and macro-body
+/// tracking is the shared `qt_line_states` walk (#1797, #1800), so
+/// a `%files` lookalike or a qmldir path inside a macro definition
+/// names no module, and an entry in a conditional's sibling arm
+/// stands where that arm starts, not where the previous arm ended.
 fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
+    let states = qt_line_states(lines);
     let mut uris = BTreeSet::new();
-    let mut in_files = false;
-    for line in lines {
-        // `qt_section` tracking, as in `collect_plain_requires`:
-        // every section in rpm's set ends `%files`, an
-        // upper-case `%FILES` opens it, and a lookalike
-        // `%files-foo` opens none (#1797).
-        if let Some(sec) = qt_section(line) {
-            in_files = sec == "files";
-            continue;
-        }
-        if !in_files {
+    for (line, state) in lines.iter().zip(&states) {
+        if state.kind != QtLineKind::Content || !state.in_files() {
             continue;
         }
         if line.trim_start().starts_with('#') {
@@ -10175,6 +10373,470 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The Qt collectors read conditional arms and macro
+    /// bodies as rpm does (#1800), judged against `rpmspec -q`
+    /// on minimal specs. A section header inside one
+    /// conditional arm does not leak into the sibling arm: the
+    /// arm starts from the classes at the opener, and after
+    /// `%endif` every arm's ending class is possible (the
+    /// collectors read arms as declared). A continued
+    /// `%define`/`%global` body and a multiline macro span are
+    /// body text: a `%package`/`%files` lookalike or a
+    /// `Requires:`/qmldir path spelled there opens and
+    /// declares nothing.
+    #[test]
+    fn qt_collectors_conditional_arms_and_macro_bodies_1800() {
+        fn lines(text: &[&str]) -> Vec<String> {
+            text.iter().map(|line| format!("{line}\n")).collect()
+        }
+        fn requires(text: &[&str]) -> Vec<String> {
+            collect_plain_requires(&lines(text)).0
+        }
+        fn own_uris(text: &[&str]) -> Vec<String> {
+            collect_own_qml_uris(&lines(text)).into_iter().collect()
+        }
+        let entry = "%{_qt6_qmldir}/org/kde/foo/";
+
+        // The review's sibling arm: `%prep` in the first arm
+        // ends the preamble there, the `%else` arm starts from
+        // the main preamble again, and `rpmspec -q --requires`
+        // reports the dependency.
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%else",
+                "Requires: qt6-sql-sqlite",
+                "%endif",
+            ]),
+            ["qt6-sql-sqlite"]
+        );
+        // After `%endif` every arm's ending is possible,
+        // whichever arm carries the section header, and a
+        // conditional with no `%else` may also not have run.
+        for text in [
+            vec!["%if 1", "%else", "%prep", "%endif", "Requires: real"],
+            vec!["%if 0", "%prep", "%else", "%endif", "Requires: real"],
+            vec!["%if 0", "%prep", "%endif", "Requires: real"],
+            vec![
+                "%description",
+                "%if 0",
+                "%package -n sub",
+                "%endif",
+                "Requires: real",
+            ],
+        ] {
+            assert_eq!(requires(&text), ["real"], "{text:?}");
+        }
+        // But when every arm ends outside the preamble, the
+        // line after `%endif` is outside it too.
+        assert!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%else",
+                "%description",
+                "%endif",
+                "Requires: prose",
+            ])
+            .is_empty()
+        );
+        assert!(
+            own_uris(&[
+                "%files",
+                "%if 0",
+                "%description",
+                "%else",
+                "%description",
+                "%endif",
+                entry,
+            ])
+            .is_empty()
+        );
+        // `%elif` arms restore the same way, and every
+        // conditional form in rpm's family is an opener or a
+        // branch; `%elifnarch` is none of them.
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%elif 0",
+                "%description",
+                "%elif 1",
+                "Requires: real",
+                "%else",
+                "Requires: other",
+                "%endif",
+            ]),
+            ["real", "other"]
+        );
+        for opener in [
+            "%if 0",
+            "%ifarch x86_64",
+            "%ifnarch x86_64",
+            "%ifos linux",
+            "%ifnos linux",
+        ] {
+            assert_eq!(
+                requires(&[opener, "%prep", "%else", "Requires: real", "%endif"]),
+                ["real"],
+                "{opener}"
+            );
+        }
+        for branch in ["%elif 1", "%elifarch x86_64", "%elifos linux"] {
+            assert_eq!(
+                requires(&["%if 0", "%prep", branch, "Requires: real", "%endif"]),
+                ["real"],
+                "{branch}"
+            );
+        }
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%elifnarch x86_64",
+                "Requires: prose",
+                "%else",
+                "Requires: real",
+                "%endif",
+            ]),
+            ["real"]
+        );
+        // Nested conditionals restore level by level.
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%else",
+                "%if 0",
+                "%description",
+                "%else",
+                "Requires: real",
+                "%endif",
+                "%endif",
+            ]),
+            ["real"]
+        );
+        // The sibling arm stands where the opener stood, in a
+        // `%package` preamble, in prose and in a trigger
+        // scriptlet alike: a `%package` spelled in the first
+        // arm reopens no preamble for the second.
+        assert_eq!(
+            requires(&[
+                "%package -n sub",
+                "%if 0",
+                "%prep",
+                "%else",
+                "Requires: real",
+                "%endif",
+            ]),
+            ["real"]
+        );
+        for opener_section in ["%description", "%triggerin -- bar", "%post", "%files"] {
+            assert!(
+                requires(&[
+                    opener_section,
+                    "%if 0",
+                    "%package ghost",
+                    "%else",
+                    "Requires: prose",
+                    "%endif",
+                ])
+                .is_empty(),
+                "{opener_section}"
+            );
+        }
+        // The files collector's sibling arm likewise.
+        assert_eq!(
+            own_uris(&["%files", "%if 0", "%description", "%else", entry, "%endif"]),
+            ["org.kde.foo"]
+        );
+        assert!(
+            own_uris(&["%description", "%if 0", "%files", "%else", entry, "%endif",]).is_empty()
+        );
+        // Every section in rpm's set, in either case, as the
+        // header inside the first arm: the sibling arm is
+        // unaffected, from a preamble, from prose and from
+        // `%files` alike.
+        let extra = [
+            "generate_buildrequires",
+            "conf",
+            "preuntrans",
+            "postuntrans",
+            "sepolicy",
+            "end",
+            "sourcelist",
+            "patchlist",
+        ];
+        for section in SECTION_NAMES
+            .iter()
+            .chain(RPM_SCRIPTLETS)
+            .chain(extra.iter())
+        {
+            for header in [
+                format!("%{section}"),
+                format!("%{}", section.to_uppercase()),
+            ] {
+                assert_eq!(
+                    requires(&["%if 0", &header, "%else", "Requires: real", "%endif"]),
+                    ["real"],
+                    "{header} in arm from preamble"
+                );
+                assert!(
+                    requires(&[
+                        "%description",
+                        "%if 0",
+                        &header,
+                        "%else",
+                        "Requires: prose",
+                        "%endif",
+                    ])
+                    .is_empty(),
+                    "{header} in arm from prose"
+                );
+                assert_eq!(
+                    own_uris(&["%files", "%if 0", &header, "%else", entry, "%endif"]),
+                    ["org.kde.foo"],
+                    "{header} in arm from files"
+                );
+                assert!(
+                    own_uris(&["%description", "%if 0", &header, "%else", entry, "%endif",])
+                        .is_empty(),
+                    "{header} in arm from prose, files"
+                );
+            }
+        }
+        // Conditional directives are exact-case and may be
+        // indented; section headers stay column-zero and
+        // case-insensitive inside arms.
+        assert!(requires(&["%IF 0", "%prep", "%ELSE", "Requires: prose", "%ENDIF"]).is_empty());
+        assert_eq!(
+            requires(&["  %if 0", "%PREP", "  %else", "Requires: real", "  %endif",]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&[
+                "%description",
+                "%if 0",
+                "%prep",
+                "%else",
+                "%PACKAGE -n sub",
+                "Requires: real",
+                "%endif",
+            ]),
+            ["real"]
+        );
+        // An unmatched or duplicated branch is rpm-invalid:
+        // collection fails closed from it on.
+        assert_eq!(
+            requires(&["Requires: real", "%else", "Requires: prose"]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&["Requires: real", "%endif", "Requires: prose"]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%else",
+                "Requires: real",
+                "%else",
+                "Requires: prose",
+                "%endif",
+            ]),
+            ["real"]
+        );
+
+        // The review's continued macro body: in a trigger
+        // scriptlet the `%package` line is macro text, the
+        // heredoc `Requires:` stays shell, and `rpmspec -q`
+        // reports only `/bin/sh`.
+        assert!(
+            requires(&[
+                "%description",
+                "desc",
+                "%triggerin -- bar",
+                "%define unused \\",
+                "%package ghost",
+                "cat <<EOF",
+                "Requires: qt6-sql-sqlite",
+                "EOF",
+            ])
+            .is_empty()
+        );
+        // A header, a `Requires:` line or a qmldir path inside
+        // a continued `%define`/`%global` body, in any section,
+        // opens and declares nothing; the line after the body
+        // stands where the definition stood.
+        for define in [
+            "%define unused \\",
+            "%global unused \\",
+            "  %define unused \\",
+            "%define unused() \\",
+            "%define unused foo bar \\",
+        ] {
+            assert_eq!(
+                requires(&[define, "%description", "Requires: real"]),
+                ["real"],
+                "{define}"
+            );
+            assert!(
+                requires(&[define, "Requires: prose"]).is_empty(),
+                "{define}"
+            );
+            assert!(own_uris(&[define, "%files", entry]).is_empty(), "{define}");
+            assert_eq!(
+                own_uris(&["%files", define, "%description", entry]),
+                ["org.kde.foo"],
+                "{define}"
+            );
+            assert!(own_uris(&["%files", define, entry]).is_empty(), "{define}");
+        }
+        assert!(
+            requires(&[
+                "%description",
+                "%define unused \\",
+                "%package ghost",
+                "Requires: prose",
+            ])
+            .is_empty()
+        );
+        assert_eq!(
+            requires(&[
+                "%package -n sub",
+                "%define unused \\",
+                "%description",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        // Every section spelling inside a continued body, from
+        // the preamble, from prose and from `%files`.
+        for section in SECTION_NAMES
+            .iter()
+            .chain(RPM_SCRIPTLETS)
+            .chain(extra.iter())
+        {
+            for header in [
+                format!("%{section}"),
+                format!("%{}", section.to_uppercase()),
+            ] {
+                assert_eq!(
+                    requires(&["%define unused \\", &header, "Requires: real"]),
+                    ["real"],
+                    "{header} in macro body from preamble"
+                );
+                assert!(
+                    requires(&[
+                        "%description",
+                        "%define unused \\",
+                        &header,
+                        "Requires: prose",
+                    ])
+                    .is_empty(),
+                    "{header} in macro body from prose"
+                );
+                assert_eq!(
+                    own_uris(&["%files", "%define unused \\", &header, entry]),
+                    ["org.kde.foo"],
+                    "{header} in macro body from files"
+                );
+                assert!(
+                    own_uris(&["%define unused \\", &header, entry]).is_empty(),
+                    "{header} in macro body, files from preamble"
+                );
+            }
+        }
+        // The body runs while each line continues, and only an
+        // odd trailing backslash run continues it: an even run
+        // or a backslash before blanks ends the definition, so
+        // the header after it is live.
+        assert_eq!(
+            requires(&[
+                "%define unused \\",
+                "foo \\",
+                "%description \\",
+                "bar",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        assert!(requires(&["%define unused \\\\", "%description", "Requires: prose"]).is_empty());
+        assert_eq!(
+            requires(&["%define unused \\\\\\", "%description", "Requires: real"]),
+            ["real"]
+        );
+        assert!(requires(&["%define unused \\ ", "%description", "Requires: prose"]).is_empty());
+        // Only `%define`/`%global` take a continued body; the
+        // other parser directives swallow nothing, and their
+        // exact-case spellings define nothing.
+        for directive in [
+            "%undefine unused \\",
+            "%bcond_with unused \\",
+            "%bcond_without unused \\",
+            "%dnl comment \\",
+            "%DEFINE unused \\",
+        ] {
+            assert!(
+                requires(&[directive, "%description", "Requires: prose"]).is_empty(),
+                "{directive}"
+            );
+        }
+        // A multiline macro span is body text the same way,
+        // braced definition included; a span opening in a
+        // comment swallows nothing, as in rpm.
+        assert_eq!(
+            requires(&[
+                "%define unused %{expand:",
+                "%description",
+                "}",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        assert!(requires(&["%define unused %{expand:", "Requires: prose", "}"]).is_empty());
+        assert_eq!(
+            requires(&["%{define:unused \\", "%description", "}", "Requires: real"]),
+            ["real"]
+        );
+        assert!(own_uris(&["%files", "%define unused %{expand:", entry, "}"]).is_empty());
+        assert!(requires(&["# %{expand:", "%description", "}", "Requires: prose"]).is_empty());
+        // The bound: a conditional line inside a continued
+        // body is body text (the arm is read as declared, so
+        // the definition reads as executed).
+        assert_eq!(
+            requires(&[
+                "%define unused \\",
+                "%if 0 \\",
+                "%description \\",
+                "%endif",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        assert!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%define unused \\",
+                "%else",
+                "Requires: prose",
+                "%endif",
+            ])
+            .is_empty()
+        );
+        // No other line's continuation swallows the next line:
+        // a `Requires:` after a continued `Summary:` is a tag
+        // of its own, while a plain `Requires:` value's own
+        // continuation still joins.
+        assert_eq!(requires(&["Summary: x \\", "Requires: real"]), ["real"]);
+        assert_eq!(
+            requires(&["Requires: foo \\", "    qt6-sql-sqlite"]),
+            ["foo     qt6-sql-sqlite"]
+        );
     }
 
     #[test]
