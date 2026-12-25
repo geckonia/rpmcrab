@@ -16,8 +16,9 @@ malformed line, an exact `version:` input in a workflow (the
 bump PAT cannot push workflow files, so inline pins could
 never auto-update), or a setup-uv step not reading
 .tool-versions all fail. Exact `toolchain:` pins are
-deliberate (mutants/release reproducibility) and only checked
-for one value across the workflows; Dependabot covers
+deliberate (mutants/release reproducibility), checked for one
+value across the workflows and for not sitting below the
+workspace `rust-version` in Cargo.toml; Dependabot covers
 cargo/actions/docker, the shared toolchain-pin action covers
 the dtolnay SHA, and the rpmlint reference SHA in
 scripts/setup-rpmlint-ref.sh is a frozen parity contract.
@@ -32,6 +33,7 @@ Run from the repository root: python3 scripts/check-tool-pins.py [--fix]
 
 import json
 import re
+import tomllib
 import sys
 import urllib.request
 from pathlib import Path
@@ -116,6 +118,25 @@ def parse_tool_versions(text):
     return pins, failures
 
 
+def workspace_rust_version(root):
+    """The [workspace.package] rust-version in root/Cargo.toml, else None."""
+    cargo = root / "Cargo.toml"
+    if not cargo.is_file():
+        return None
+    try:
+        with cargo.open("rb") as handle:
+            data = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    floor = (
+        data.get("workspace", {}).get("package", {}).get("rust-version")
+        if isinstance(data.get("workspace"), dict)
+        and isinstance(data.get("workspace", {}).get("package"), dict)
+        else None
+    )
+    return floor if isinstance(floor, str) else None
+
+
 def workflow_failures(root):
     """Pins hiding in workflows, outside the bump mechanism."""
     failures = []
@@ -164,12 +185,33 @@ def workflow_failures(root):
                         " .tool-versions (version-file); its uv pin"
                         " would float or rot outside the mechanism"
                     )
+    floor = workspace_rust_version(root)
+    if floor is None or version_key(floor) is None:
+        failures.append(
+            "Cargo.toml: no orderable workspace rust-version found;"
+            " exact toolchain pins cannot be checked against the floor"
+        )
+        floor = None
+    else:
+        for toolchain in sorted(toolchains):
+            action = pin_action(toolchain.lstrip("v"), floor)
+            if action == "bump":
+                failures.append(
+                    f"exact toolchain pin {toolchain} is below the"
+                    f" workspace rust-version {floor}; bump the pin"
+                    " with the floor"
+                )
+            elif action == "unknown":
+                failures.append(
+                    f"exact toolchain pin {toolchain} cannot be ordered"
+                    f" against the workspace rust-version {floor}"
+                )
     if len(toolchains) > 1:
         failures.append(
             "exact toolchain pins diverge across workflows:"
             f" {', '.join(sorted(toolchains))}"
         )
-    elif toolchains:
+    elif toolchains and floor is not None and not failures:
         print(f"ok: exact toolchain pin {toolchains.pop()} (deliberate, in sync)")
     return failures
 
