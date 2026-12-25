@@ -45,7 +45,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ("post.rs", "prereq regex", "package"),
     ("python.rs", "Regex::new(&pattern)", "package"),
     ("source.rs", "Regex::new(&format!", "package"),
-    ("spec.rs", "^%{n}(?:\\s|$)", "package"),
     ("suid_permissions.rs", "Regex::new(&pattern)", "package"),
     ("systemd_install.rs", "Regex::new(pattern)", "package"),
     // The manual systemctl credit pattern embeds the unit basename
@@ -79,7 +78,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ("tags.rs", "license_exception_re", "ctor-once"),
     ("tags.rs", "pkg_config_re", "ctor-once"),
     ("tags.rs", "isa_qualifier_re", "ctor-once"),
-    ("tags.rs", "tag_re:", "ctor-once"),
     ("shared_library_policy.rs", "re_so_files", "ctor-once"),
     (
         "shared_library_policy.rs",
@@ -120,10 +118,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     // static; compiled once per package in check_files, never per file.
     ("buildroot_and_date.rs", "Regex::new(&format!", "runtime"),
     ("buildroot_and_date.rs", "fn sde_stamp_regex", "runtime"),
-    // spec.rs: `section_res` builds ~30 patterns per call, but the result
-    // is compiled once in the constructor and stored in the struct, so the
-    // factory shape is legitimate (ctor-once, like the entries above).
-    ("spec.rs", "fn section_res", "ctor-once"),
     // binaries.rs: `forbidden_function_calls` returns config-driven
     // `good_param` waiver patterns (WarnOnFunction entries), compiled per
     // file because the helper is a free function over `&Config`; a static
@@ -413,15 +407,15 @@ fn owned_factory_violation_consults_the_joined_signature() {
 
 #[test]
 fn allowlist_matching_is_token_anchored() {
-    // "tag_re:" is allowlisted for tags.rs; a longer identifier merely
-    // containing it must not be permitted.
+    // "isa_qualifier_re" is allowlisted for tags.rs; a longer
+    // identifier merely containing it must not be permitted.
     assert!(is_allowlisted(
         "tags.rs",
-        "        tag_re: Regex::new(r\"x\"),"
+        "        isa_qualifier_re: Regex::new(r\"x\"),"
     ));
     assert!(!is_allowlisted(
         "tags.rs",
-        "        my_tag_re: Regex::new(r\"x\"),"
+        "        my_isa_qualifier_re: Regex::new(r\"x\"),"
     ));
     // Full-call fragments still match as whole tokens.
     let call = "        filter_map(|gp| Regex::new(gp).ok()),";

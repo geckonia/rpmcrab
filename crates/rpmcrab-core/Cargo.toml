@@ -153,6 +153,9 @@ url = "2.5"
 # Apache-2.0) AND Unicode-DFS-2016, all in deny.toml's allow list.
 unicode_names2 = "4"
 
+# Apache-2.0, in deny.toml's allow list.
+opensuse-spec-model = "0.5.0"
+
 [dev-dependencies]
 criterion = "0.8"
 # Tests build a header directly (e.g. `Pkg::installed`); the crate already uses
