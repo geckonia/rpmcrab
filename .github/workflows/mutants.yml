@@ -87,7 +87,7 @@ jobs:
           # Exact pin, not floating stable: a roll mid-run across shards
           # would poison the comparison. Bump deliberately; release.yml
           # pins the same toolchain for the same reason.
-          toolchain: "1.99.0"
+          toolchain: "1.100.1"
       - name: Install system dependencies
         # The full workspace suite needs the same tooling as ci.yml's rust
         # legs (binary_cli shells out to rpm/file/dash/devscripts tooling):

@@ -139,7 +139,7 @@ jobs:
         with:
           # Pinned, not floating stable: release artifacts must be
           # reproducible; bump deliberately.
-          toolchain: 1.99.0
+          toolchain: 1.100.1
       # Releases are built hermetically — no cargo cache, so restored build
       # state can never influence published artifacts.
       - name: Install RPM development headers
@@ -209,10 +209,10 @@ jobs:
       # fail the job; the gate reports "no-baseline" only when no
       # previous release exists.
       # The baseline is rebuilt from source below, so the job needs the
-      # same pinned toolchain as the build job (1.99.0, not floating).
+      # same pinned toolchain as the build job (1.100.1, not floating).
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.1
       - name: Resolve and rebuild the baseline (previous release)
         id: baseline
         env:
@@ -301,7 +301,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.1
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
       - name: Authenticate with crates.io
@@ -526,7 +526,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.1
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
       - uses: geckonia/shared-ci-actions/post-release-bump@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
