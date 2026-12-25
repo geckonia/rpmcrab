@@ -282,6 +282,26 @@ fn spec_section(line: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// The section a line opens for the Qt collectors
+/// (`collect_plain_requires`, `collect_own_qml_uris`), by its
+/// canonical name. Distinct from `spec_section`: the walked
+/// set above is the reference's exact-case set, but the Qt
+/// collectors' deleted section pattern matched
+/// case-insensitively, and `rpmspec` reads section names
+/// case-insensitively over rpm's whole section set
+/// (`%DESCRIPTION`, `%FILES`, `%conf`, `%sepolicy`, ...), so
+/// they classify through the spec model's canonical section
+/// name (#1797). The column-zero anchor and the exact-token
+/// boundary are preserved: an indented header or a lookalike
+/// macro line (`%files-foo`) opens no section.
+fn qt_section(line: &str) -> Option<&'static str> {
+    let directive = parse_directive_line(line)?;
+    if directive.indent != 0 {
+        return None;
+    }
+    directive.section_name()
+}
+
 /// A tag line carrying one of `names` (case-insensitively) and
 /// no number, through the shared spec model (#1797). The
 /// guards the reference regexes encoded per tag — column-zero
@@ -7923,26 +7943,27 @@ fn qt_walk_top_file(path: &Path, name: &str, state: &mut QtWalkState) {
 /// Plain `Requires:` values across the whole spec (every subpackage),
 /// with the first `Requires:` line number for the finding anchor
 /// (#1659, #1660). A `Requires:` inside a conditional counts — the
-/// packager declared it. A literal `Requires:` line inside
-/// `%description` / `%changelog` is prose and does not count. Line
-/// continuations (`\`) are joined before parsing.
+/// packager declared it. Only the main and `%package` preambles
+/// declare dependencies: a literal `Requires:` line in
+/// `%description` / `%changelog` prose, a scriptlet body (a shell
+/// heredoc included), or any other section body does not count.
+/// Line continuations (`\`) are joined before parsing.
 fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
     let mut values = Vec::new();
     let mut anchor = None;
     let mut i = 0;
-    // A literal `Requires:` line inside `%description` / `%changelog`
-    // is prose, not a dependency: skip those sections. Section
-    // tracking goes through `spec_section` like every other
-    // `SpecCheck` walk (#1797), so the whole walked set (the
-    // trigger/filetrigger scriptlets included) ends a prose
-    // section and a macro line such as `%description-foo` or an
-    // upper-case `%FILES` opens none.
-    let mut in_prose = false;
+    // Ending a prose section does not start a preamble: only a
+    // `%package` header (re)opens one, every other section in
+    // rpm's set ends it. Section tracking goes through
+    // `qt_section` (#1797), so an upper-case `%DESCRIPTION`
+    // opens prose and a macro line such as `%description-foo`
+    // opens nothing.
+    let mut in_preamble = true;
     while i < lines.len() {
-        if let Some((sec, _)) = spec_section(&lines[i]) {
-            in_prose = matches!(sec, "description" | "changelog");
+        if let Some(sec) = qt_section(&lines[i]) {
+            in_preamble = sec == "package";
         }
-        if in_prose {
+        if !in_preamble {
             i += 1;
             continue;
         }
@@ -8021,10 +8042,11 @@ fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
     let mut uris = BTreeSet::new();
     let mut in_files = false;
     for line in lines {
-        // `spec_section` tracking, as in `collect_plain_requires`:
-        // every walked section ends `%files`, and `%files-foo` /
-        // `%FILES` opens none (#1797).
-        if let Some((sec, _)) = spec_section(line) {
+        // `qt_section` tracking, as in `collect_plain_requires`:
+        // every section in rpm's set ends `%files`, an
+        // upper-case `%FILES` opens it, and a lookalike
+        // `%files-foo` opens none (#1797).
+        if let Some(sec) = qt_section(line) {
             in_files = sec == "files";
             continue;
         }
@@ -9990,13 +10012,18 @@ mod tests {
     }
 
     /// The Qt collectors (#1659, #1660) track sections through
-    /// `spec_section` like every other `SpecCheck` walk (#1797):
-    /// the whole walked set resets them, and a macro line that
-    /// merely starts with a section word (`%files-foo`,
-    /// `%description-foo`) or an upper-case spelling (`%FILES`)
-    /// opens no section. The deleted `QT_FILES_SECTION_RE`
-    /// matched all three and missed the trigger/filetrigger
-    /// scriptlets.
+    /// the spec model's section classification (#1797): exact
+    /// directive tokens at column zero, matched
+    /// case-insensitively over rpm's whole section set, as
+    /// `rpmspec` reads them. A macro line that merely starts
+    /// with a section word (`%files-foo`, `%description-foo`)
+    /// opens no section, while an upper-case spelling
+    /// (`%FILES`, `%DESCRIPTION`) opens that section. Plain
+    /// `Requires:` counts only in the main or a `%package`
+    /// preamble: ending a prose section does not start one, so
+    /// a `Requires:` line in a trigger scriptlet body (a shell
+    /// heredoc included) or any other section body is not a
+    /// dependency.
     #[test]
     fn qt_collectors_follow_spec_section_grammar_1797() {
         fn lines(text: &[&str]) -> Vec<String> {
@@ -10009,72 +10036,22 @@ mod tests {
             collect_own_qml_uris(&lines(text)).into_iter().collect()
         }
 
-        // A macro line opens no prose section: the `Requires:`
-        // after it is a dependency, not description prose.
-        for header in [
-            "%description-foo",
-            "%changelog-foo",
-            "%DESCRIPTION",
-            "%CHANGELOG",
-        ] {
+        // Lookalike macro lines open no section: in the main
+        // preamble the `Requires:` after one is a dependency,
+        // after `%description` it stays prose (a
+        // `%package-foo` macro reopens no preamble), and no
+        // `%files` section opens either.
+        for header in ["%description-foo", "%changelog-foo"] {
             assert_eq!(
                 requires(&[header, "Requires: qt6-sql-sqlite"]),
                 ["qt6-sql-sqlite"],
                 "{header}"
             );
         }
-        // ...and no `%files` section either.
-        for header in ["%files-foo", "%FILES"] {
-            assert!(
-                own_uris(&[header, "%{_qt6_qmldir}/org/kde/foo/"]).is_empty(),
-                "{header}"
-            );
-        }
-
-        // Every walked non-prose section ends a prose section,
-        // the trigger/filetrigger scriptlets included; the two
-        // prose sections keep skipping.
-        for section in SECTION_NAMES.iter().chain(RPM_SCRIPTLETS) {
-            let header = format!("%{section}");
-            let got = requires(&["%description", "Requires: prose", &header, "Requires: real"]);
-            if matches!(*section, "description" | "changelog") {
-                assert!(got.is_empty(), "{header}: {got:?}");
-            } else {
-                assert_eq!(got, ["real"], "{header}");
-            }
-        }
-        // Every walked non-`%files` section ends `%files`.
-        for section in SECTION_NAMES.iter().chain(RPM_SCRIPTLETS) {
-            if *section == "files" {
-                continue;
-            }
-            let header = format!("%{section}");
-            assert_eq!(
-                own_uris(&[
-                    "%files",
-                    "%{_qt6_qmldir}/org/kde/foo/",
-                    &header,
-                    "%{_qt6_qmldir}/org/kde/bar/",
-                ]),
-                ["org.kde.foo"],
-                "{header}"
-            );
-        }
-
-        // A non-section line changes neither state: prose stays
-        // prose and `%files` stays open past a macro line, an
-        // upper-case spelling, and the model's wider section set
-        // `SpecCheck` does not walk (`%conf`, `%sourcelist`,
-        // `%generate_buildrequires`).
-        for header in [
-            "%files-foo",
-            "%description-foo",
-            "%FILES",
-            "%DESCRIPTION",
-            "%conf",
-            "%sourcelist",
-            "%generate_buildrequires",
-        ] {
+        assert!(requires(&["%description", "%package-foo", "Requires: prose"]).is_empty());
+        assert!(own_uris(&["%files-foo", "%{_qt6_qmldir}/org/kde/foo/"]).is_empty());
+        // A non-section line ends neither state.
+        for header in ["%files-foo", "%description-foo", " %description", " %files"] {
             assert!(
                 requires(&["%description", header, "Requires: prose"]).is_empty(),
                 "{header}"
@@ -10084,6 +10061,119 @@ mod tests {
                 ["org.kde.foo"],
                 "{header}"
             );
+        }
+
+        // Upper- and mixed-case spellings are the section
+        // itself, separate from the lookalikes above.
+        for header in ["%DESCRIPTION", "%CHANGELOG", "%DeScRiPtIoN"] {
+            assert!(
+                requires(&[header, "Requires: qt6-sql-sqlite"]).is_empty(),
+                "{header}"
+            );
+        }
+        for header in ["%FILES", "%FiLeS"] {
+            assert_eq!(
+                own_uris(&[header, "%{_qt6_qmldir}/org/kde/foo/"]),
+                ["org.kde.foo"],
+                "{header}"
+            );
+        }
+        assert_eq!(
+            requires(&[
+                "%description",
+                "Requires: prose",
+                "%PACKAGE -n sub",
+                "Requires: subdep",
+            ]),
+            ["subdep"]
+        );
+
+        // The trigger example: a `Requires:` line inside a
+        // shell heredoc in a trigger scriptlet contributes
+        // nothing and sets no anchor; `rpmspec -q --requires`
+        // reports only `/bin/sh` for it.
+        let (values, anchor) = collect_plain_requires(&lines(&[
+            "%description",
+            "desc",
+            "%triggerin -- bar",
+            "cat <<EOF",
+            "Requires: qt6-sql-sqlite",
+            "EOF",
+        ]));
+        assert!(values.is_empty(), "{values:?}");
+        assert_eq!(anchor, None);
+
+        // Main and `%package` preambles collect; the prose and
+        // body sections between them do not.
+        assert_eq!(
+            requires(&[
+                "Requires: maindep",
+                "%description",
+                "Requires: prose",
+                "%package -n sub",
+                "Requires: subdep",
+                "%description -n sub",
+                "Requires: prose",
+            ]),
+            ["maindep", "subdep"]
+        );
+
+        // Every section in rpm's set, in either case: only
+        // `%package` (re)opens a preamble, from the main
+        // preamble and after a prose section alike, and only
+        // `%files` opens or keeps the files list. The walked
+        // set plus the model-only sections (`%conf`,
+        // `%sourcelist`, ...) is the whole set.
+        let extra = [
+            "generate_buildrequires",
+            "conf",
+            "preuntrans",
+            "postuntrans",
+            "sepolicy",
+            "end",
+            "sourcelist",
+            "patchlist",
+        ];
+        for section in SECTION_NAMES
+            .iter()
+            .chain(RPM_SCRIPTLETS)
+            .chain(extra.iter())
+        {
+            for header in [
+                format!("%{section}"),
+                format!("%{}", section.to_uppercase()),
+            ] {
+                let want: &[&str] = if *section == "package" {
+                    &["real"]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    requires(&[&header, "Requires: real"]),
+                    want,
+                    "{header} from the main preamble"
+                );
+                assert_eq!(
+                    requires(&["%description", "Requires: prose", &header, "Requires: real"]),
+                    want,
+                    "{header} after %description"
+                );
+                let want_uris: &[&str] = if *section == "files" {
+                    &["org.kde.bar", "org.kde.foo"]
+                } else {
+                    &["org.kde.foo"]
+                };
+                assert_eq!(
+                    own_uris(&[
+                        "%files",
+                        "%{_qt6_qmldir}/org/kde/foo/",
+                        &header,
+                        "%{_qt6_qmldir}/org/kde/bar/",
+                    ]),
+                    want_uris,
+                    "{header} after %files"
+                );
+            }
         }
     }
 
