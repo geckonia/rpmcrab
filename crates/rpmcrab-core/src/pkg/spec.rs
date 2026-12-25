@@ -10,6 +10,8 @@ use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use opensuse_spec_model::spec::{TagNumber, parse_directive_line, parse_tag_line};
+
 /// A `.spec` file being linted.
 #[derive(Debug)]
 pub struct SpecPkg {
@@ -235,39 +237,27 @@ fn scan_preamble(lines: &[String]) -> PreambleScan {
         if line.starts_with('#') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('%') {
+        if line.starts_with('%') {
             // A macro-expansion statement (`%{?mpi_flavor:%{bcond_without
             // mpi}}` and friends) is preamble content, not a section:
             // it expands for its side effects and the preamble runs on.
-            if rest.starts_with(['{', '(', '[']) {
-                continue;
-            }
-            let directive: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
-                .collect();
-            // A directive word ends at a word boundary: the
-            // reference requires whitespace or the end of the line
-            // after a directive keyword, so any other character
-            // right after the word makes the token something else —
+            // The directive grammar is the shared spec model's
+            // (#1797): a directive word ends at a word boundary, so
             // a longer macro name (`%files-foo`, `%define2`), a
             // suffixed token (`%files.foo`, `%files/foo`) or a
-            // parenthesised conditional (`%if(0)`) — which is
-            // preamble content like any other invocation.
-            if matches!(
-                rest[directive.len()..].chars().next(),
-                Some(c) if !c.is_whitespace()
-            ) {
+            // parenthesised conditional (`%if(0)`) parses as no
+            // directive — preamble content like any other invocation.
+            let Some(directive) = parse_directive_line(line) else {
                 continue;
-            }
-            match directive.as_str() {
+            };
+            match directive.name {
                 "define" | "global" => {
-                    if let Some((name, body)) = parse_macro(&rest[directive.len()..]) {
+                    if let Some((name, body)) = parse_macro(directive.rest) {
                         events.push((pos, MacroEvent::Define(name, body, cond_depth)));
                     }
                 }
                 "undefine" => {
-                    if let Some(name) = parse_undefine(&rest[directive.len()..]) {
+                    if let Some(name) = parse_undefine(directive.rest) {
                         events.push((pos, MacroEvent::Undefine(name, cond_depth)));
                     }
                 }
@@ -280,35 +270,32 @@ fn scan_preamble(lines: &[String]) -> PreambleScan {
             }
             continue;
         }
-        let Some((tag, value)) = line.split_once(':') else {
+        let Some(tag) = parse_tag_line(line) else {
             continue;
         };
-        if !tag.trim().eq_ignore_ascii_case("name") {
+        if !tag.name_is("Name") || tag.qualifier.is_some() || tag.number != TagNumber::Bare {
             continue;
         }
-        let value = value.trim();
-        if !value.is_empty() {
-            names.push((pos, value.to_string()));
+        if !tag.value.is_empty() {
+            names.push((pos, tag.value.to_string()));
         }
     }
     (names, events)
 }
 
-/// Whether `line` opens a `%define` / `%global` definition.
+/// Whether `line` opens a `%define` / `%global` definition,
+/// through the shared spec model's directive grammar (#1797).
 fn is_definition_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix('%') else {
-        return false;
-    };
-    ["define", "global"].iter().any(|d| {
-        rest.strip_prefix(d)
-            .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
-    })
+    parse_directive_line(line)
+        .is_some_and(|directive| matches!(directive.name, "define" | "global"))
 }
 
-/// Whether `line` is a `Name:` tag line.
+/// Whether `line` is a `Name:` tag line, through the shared
+/// spec model's tag grammar (#1797).
 fn is_name_line(line: &str) -> bool {
-    line.split_once(':')
-        .is_some_and(|(tag, _)| tag.trim().eq_ignore_ascii_case("name"))
+    parse_tag_line(line).is_some_and(|tag| {
+        tag.name_is("Name") && tag.qualifier.is_none() && tag.number == TagNumber::Bare
+    })
 }
 
 /// Parse one `%define` / `%global` definition from the text after

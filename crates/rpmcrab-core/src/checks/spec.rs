@@ -75,6 +75,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use fancy_regex::Regex;
+use opensuse_spec_model::spec::{TagLine, TagNumber, parse_directive_line, parse_tag_line};
 
 use crate::check::{Check, add_info, spec_add_info};
 use crate::checks::shared::{UrlShape, macro_regex, url_shape};
@@ -90,11 +91,6 @@ use crate::pkg::spec::SpecPkg;
 use crate::pkg::{Pkg, init as pkg_init};
 use crate::tools::{Tool, ToolSource, spawn_with_retry, test_source};
 use std::sync::OnceLock;
-
-static PATCH_RE: OnceLock<Regex> = OnceLock::new();
-fn patch_re() -> &'static Regex {
-    PATCH_RE.get_or_init(|| Regex::new(r"(?i)^Patch(\d*)\s*:\s*(\S.*?)\s*$").expect("static regex"))
-}
 
 static APPLIED_PATCH_RPM420_RE: OnceLock<Regex> = OnceLock::new();
 fn applied_patch_rpm420_re() -> &'static Regex {
@@ -121,51 +117,6 @@ static APPLIED_PATCH_I_RE: OnceLock<Regex> = OnceLock::new();
 fn applied_patch_i_re() -> &'static Regex {
     APPLIED_PATCH_I_RE.get_or_init(|| {
         Regex::new(r"(?:%\{?__)?patch\}?.*?\s+(?:<|-i)\s+%\{PATCH(\d+)\}").expect("static regex")
-    })
-}
-
-static OBSOLETE_TAGS_RE: OnceLock<Regex> = OnceLock::new();
-fn obsolete_tags_re() -> &'static Regex {
-    OBSOLETE_TAGS_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:Serial|Copyright)\s*:\s*(\S.*?)\s*$").expect("static regex")
-    })
-}
-
-static PACKAGER_RE: OnceLock<Regex> = OnceLock::new();
-fn packager_re() -> &'static Regex {
-    PACKAGER_RE
-        .get_or_init(|| Regex::new(r"(?i)^\s*Packager\s*:\s*(\S.*?)\s*$").expect("static regex"))
-}
-
-static VENDOR_RE: OnceLock<Regex> = OnceLock::new();
-fn vendor_re() -> &'static Regex {
-    VENDOR_RE.get_or_init(|| Regex::new(r"(?i)^\s*Vendor\s*:\s*(\S.*?)\s*$").expect("static regex"))
-}
-
-static DISTRIBUTION_RE: OnceLock<Regex> = OnceLock::new();
-fn distribution_re() -> &'static Regex {
-    DISTRIBUTION_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*Distribution\s*:\s*(\S.*?)\s*$").expect("static regex")
-    })
-}
-
-static BUILDARCH_RE: OnceLock<Regex> = OnceLock::new();
-fn buildarch_re() -> &'static Regex {
-    BUILDARCH_RE.get_or_init(|| {
-        Regex::new(r"(?i)^BuildArch(?:itectures)?\s*:\s*(\S.*?)\s*$").expect("static regex")
-    })
-}
-
-static BUILDPREREQ_RE: OnceLock<Regex> = OnceLock::new();
-fn buildprereq_re() -> &'static Regex {
-    BUILDPREREQ_RE
-        .get_or_init(|| Regex::new(r"(?i)^BuildPreReq\s*:\s*(\S.*?)\s*$").expect("static regex"))
-}
-
-static PREREQ_RE: OnceLock<Regex> = OnceLock::new();
-fn prereq_re() -> &'static Regex {
-    PREREQ_RE.get_or_init(|| {
-        Regex::new(r"(?i)^PreReq(\(.*\))?\s*:\s*(\S.*?)\s*$").expect("static regex")
     })
 }
 
@@ -271,32 +222,6 @@ fn description_lang_re() -> &'static Regex {
         .get_or_init(|| Regex::new(r"^%description\b.*\s-l\s+(\S+)").expect("static regex"))
 }
 
-/// `section_regexs`: `^%<name>(?:\s|$)` for the script sections plus
-/// `RPM_SCRIPTLETS`.
-fn section_res() -> Vec<(String, Regex)> {
-    let mut names = vec![
-        "build",
-        "changelog",
-        "check",
-        "clean",
-        "description",
-        "files",
-        "install",
-        "package",
-        "prep",
-    ];
-    names.extend(RPM_SCRIPTLETS);
-    names
-        .into_iter()
-        .map(|n| {
-            (
-                n.to_string(),
-                Regex::new(&format!(r"^%{n}(?:\s|$)")).expect("static regex"),
-            )
-        })
-        .collect()
-}
-
 /// `Pkg.RPM_SCRIPTLETS` (`pkg.py:59-63`).
 const RPM_SCRIPTLETS: &[&str] = &[
     "pre",
@@ -321,6 +246,55 @@ const RPM_SCRIPTLETS: &[&str] = &[
     "transfiletriggerun",
     "transfiletriggerpostun",
 ];
+
+/// The section headers `SpecCheck` walks (`section_regexs` in
+/// the reference: the script sections plus `RPM_SCRIPTLETS`).
+/// The set is the reference's, narrower than the spec model's
+/// section set (`%conf`, `%sourcelist`, ... open no section
+/// here); the directive grammar itself is the model's
+/// (`parse_directive_line`, #1797).
+const SECTION_NAMES: &[&str] = &[
+    "build",
+    "changelog",
+    "check",
+    "clean",
+    "description",
+    "files",
+    "install",
+    "package",
+    "prep",
+];
+
+/// The section a line opens, with the text after the section
+/// word: a directive at column zero whose name is a walked
+/// section or scriptlet. The reference grammar anchors the
+/// header at column zero and ends the word at whitespace or
+/// the end of the line; both are preserved.
+fn spec_section(line: &str) -> Option<(&str, &str)> {
+    let directive = parse_directive_line(line)?;
+    if directive.indent != 0 {
+        return None;
+    }
+    if SECTION_NAMES.contains(&directive.name) || RPM_SCRIPTLETS.contains(&directive.name) {
+        Some((directive.name, directive.rest))
+    } else {
+        None
+    }
+}
+
+/// A tag line carrying one of `names` (case-insensitively) and
+/// no number, through the shared spec model (#1797). The
+/// guards the reference regexes encoded per tag — column-zero
+/// anchoring, qualifier shape, whitespace before the colon, a
+/// non-empty value — stay at each call site, judged on the
+/// typed fields instead of re-derived by a pattern.
+fn tag_named<'a>(line: &'a str, names: &[&str]) -> Option<TagLine<'a>> {
+    let tag = parse_tag_line(line)?;
+    if tag.number != TagNumber::Bare {
+        return None;
+    }
+    names.iter().any(|name| tag.name_is(name)).then_some(tag)
+}
 
 static DEPRECATED_GREP_RE: OnceLock<Regex> = OnceLock::new();
 /// Matches `egrep`/`fgrep` in command position: at line start, or behind
@@ -454,30 +428,6 @@ fn patch_fuzz_override_re() -> &'static Regex {
     })
 }
 
-static REQUIRES_RE: OnceLock<Regex> = OnceLock::new();
-fn requires_re() -> &'static Regex {
-    REQUIRES_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:Build)?(?:Pre)?Req(?:uires)?(?:\([^\)]+\))?:\s*(.*)")
-            .expect("static regex")
-    })
-}
-
-static BUILDREQUIRES_RE: OnceLock<Regex> = OnceLock::new();
-/// A `BuildRequires:` line (#1658): the tag, an optional
-/// `(qualifier)`, and the dep list.
-fn buildrequires_re() -> &'static Regex {
-    BUILDREQUIRES_RE.get_or_init(|| {
-        Regex::new(r"(?i)^BuildRequires(?:\([^)]+\))?:\s*(.*)").expect("static regex")
-    })
-}
-static REQUIRES_POST_RE: OnceLock<Regex> = OnceLock::new();
-/// `Requires(post)` (and multi-qualifier forms such as
-/// `Requires(post,pre)`): the qualifier list and the dependency value.
-fn requires_post_re() -> &'static Regex {
-    REQUIRES_POST_RE
-        .get_or_init(|| Regex::new(r"(?i)^Requires\(([^)]*)\)\s*:\s*(.*)").expect("static regex"))
-}
-
 static QTSQL_ADDRATABASE_RE: OnceLock<Regex> = OnceLock::new();
 /// An `addDatabase` call with a literal driver name (#1659): the
 /// plain `"QSQLITE"` form and the `QStringLiteral` / `QLatin1String`
@@ -510,26 +460,6 @@ static QMLDIR_MODULE_RE: OnceLock<Regex> = OnceLock::new();
 /// module URI, which its own imports need no `Requires:` for.
 fn qmldir_module_re() -> &'static Regex {
     QMLDIR_MODULE_RE.get_or_init(|| Regex::new(r"(?m)^\s*module\s+(\S+)").expect("static regex"))
-}
-
-static PLAIN_REQUIRES_RE: OnceLock<Regex> = OnceLock::new();
-/// A plain `Requires:` line (#1659, #1660): no `(qualifier)` —
-/// `Requires(pre):` / `Requires(post):` are scriptlet deps, not
-/// runtime linkage.
-fn plain_requires_re() -> &'static Regex {
-    PLAIN_REQUIRES_RE.get_or_init(|| Regex::new(r"(?i)^Requires:\s*(.*)").expect("static regex"))
-}
-
-static QT_FILES_SECTION_RE: OnceLock<Regex> = OnceLock::new();
-/// A spec section header (#1660), for tracking `%files` while
-/// collecting the package's own QML module directories.
-fn qt_files_section_re() -> &'static Regex {
-    QT_FILES_SECTION_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)^%(files|prep|build|install|check|clean|changelog|pre|post|preun|postun|pretrans|posttrans|package|description)\b",
-        )
-        .expect("static regex")
-    })
 }
 
 static QT6_QMLDIR_FILES_RE: OnceLock<Regex> = OnceLock::new();
@@ -586,35 +516,6 @@ const QT_RAW_STRING_TOTAL_BUDGET: usize = 4 * QT_RAW_STRING_MAX_BYTES;
 /// Archive nesting the Qt source walk opens: a top-level archive, plus
 /// one archive inside it. Deeper nesting stays unexamined.
 const QT_SOURCE_WALK_MAX_DEPTH: u8 = 1;
-
-static PROVIDES_RE: OnceLock<Regex> = OnceLock::new();
-fn provides_re() -> &'static Regex {
-    PROVIDES_RE
-        .get_or_init(|| Regex::new(r"(?i)^Provides(?:\([^\)]+\))?:\s*(.*)").expect("static regex"))
-}
-
-static OBSOLETES_RE: OnceLock<Regex> = OnceLock::new();
-fn obsoletes_re() -> &'static Regex {
-    OBSOLETES_RE.get_or_init(|| Regex::new(r"(?i)^Obsoletes:\s*(.*)").expect("static regex"))
-}
-
-static CONFLICTS_RE: OnceLock<Regex> = OnceLock::new();
-fn conflicts_re() -> &'static Regex {
-    CONFLICTS_RE
-        .get_or_init(|| Regex::new(r"(?i)^(?:Build)?Conflicts:\s*(.*)").expect("static regex"))
-}
-
-static DECLARATIVE_RE: OnceLock<Regex> = OnceLock::new();
-fn declarative_re() -> &'static Regex {
-    DECLARATIVE_RE.get_or_init(|| Regex::new(r"(?i)^BuildSystem:\s*(.*)").expect("static regex"))
-}
-
-/// `Summary:` tag lines (optional language qualifier) — prose for the
-/// `non-break-space` relaxation (upstream rpmlint#554).
-static SUMMARY_RE: OnceLock<Regex> = OnceLock::new();
-fn summary_re() -> &'static Regex {
-    SUMMARY_RE.get_or_init(|| Regex::new(r"(?i)^\s*Summary(\([^)]*\))?\s*:").expect("static regex"))
-}
 
 static COMPOP_RE: OnceLock<Regex> = OnceLock::new();
 fn compop_re() -> &'static Regex {
@@ -703,13 +604,6 @@ static SHARED_DIR_GLOB_RE: OnceLock<Regex> = OnceLock::new();
 fn shared_dir_glob_re() -> &'static Regex {
     SHARED_DIR_GLOB_RE.get_or_init(|| {
         Regex::new(r"^[^#]*%{_(?:bin|data|doc|include|man)dir}/\*\s*$").expect("static regex")
-    })
-}
-
-static SUSE_UPDATE_DESKTOP_FILE_RE: OnceLock<Regex> = OnceLock::new();
-fn suse_update_desktop_file_re() -> &'static Regex {
-    SUSE_UPDATE_DESKTOP_FILE_RE.get_or_init(|| {
-        Regex::new(r"(?i)^BuildRequires:\s*update-desktop-files").expect("static regex")
     })
 }
 
@@ -1744,11 +1638,13 @@ fn is_info_entry(basename: &str) -> bool {
     name.ends_with(".dist-info") || name.ends_with(".egg-info") || name.ends_with("*-info")
 }
 
-/// The value of a `License:` tag line; the tag name matches
-/// case-insensitively (`rpmspec` accepts `license:` too).
+/// The value of a `License:` tag line, through the shared
+/// spec model (#1797); the tag name matches case-insensitively
+/// (`rpmspec` accepts `license:` too). A qualified or numbered
+/// spelling (`License(fr):`, `License0:`) is not the tag.
 fn license_tag_value(line: &str) -> Option<&str> {
-    let (tag, value) = line.split_once(':')?;
-    tag.trim().eq_ignore_ascii_case("license").then_some(value)
+    let tag = tag_named(line, &["License"])?;
+    tag.qualifier.is_none().then_some(tag.value)
 }
 
 /// A `License:` value naming only public-domain dedications: every
@@ -1847,15 +1743,25 @@ fn value_names_extension(value: &str, ext: &str) -> bool {
     })
 }
 
+/// The value of a `Source`/`SourceN` tag line, through the
+/// shared spec model (#1797): bare and digit-numbered only, a
+/// macro number (`Source%{n}:`) naming no judged source here.
+fn source_tag_value(line: &str) -> Option<&str> {
+    let tag = parse_tag_line(line)?;
+    if !tag.name_is("Source") || tag.qualifier.is_some() {
+        return None;
+    }
+    match tag.number {
+        TagNumber::Bare | TagNumber::Numbered(_) => Some(tag.value),
+        TagNumber::Macro => None,
+    }
+}
+
 /// The line is a `Source`/`SourceN` tag whose value names an archive.
 fn source_line_is_archive(line: &str) -> bool {
-    let Some((tag, value)) = line.split_once(':') else {
+    let Some(value) = source_tag_value(line) else {
         return false;
     };
-    let tag = tag.trim().to_lowercase();
-    if !tag.starts_with("source") || !tag[6..].chars().all(|c| c.is_ascii_digit()) {
-        return false;
-    }
     [
         ".tar", ".tgz", ".tbz", ".txz", ".zip", ".jar", ".7z", ".crate", ".gem", ".whl",
     ]
@@ -1867,13 +1773,9 @@ fn source_line_is_archive(line: &str) -> bool {
 /// format (gem, wheel) whose installer assembles the whole upstream
 /// tree, licence files included.
 fn source_line_is_packaged(line: &str) -> bool {
-    let Some((tag, value)) = line.split_once(':') else {
+    let Some(value) = source_tag_value(line) else {
         return false;
     };
-    let tag = tag.trim().to_lowercase();
-    if !tag.starts_with("source") || !tag[6..].chars().all(|c| c.is_ascii_digit()) {
-        return false;
-    }
     value_names_extension(value, ".gem") || value_names_extension(value, ".whl")
 }
 
@@ -2967,19 +2869,11 @@ pub struct SpecCheck {
     /// identity-tag errors (#1788).
     suse_flavor: bool,
     macro_re: Regex,
-    patch_re: Regex,
     applied_patch_rpm420_re: Regex,
     applied_patch_re: Regex,
     applied_patch_p_re: Regex,
     applied_patch_pipe_re: Regex,
     applied_patch_i_re: Regex,
-    obsolete_tags_re: Regex,
-    packager_re: Regex,
-    vendor_re: Regex,
-    distribution_re: Regex,
-    buildarch_re: Regex,
-    buildprereq_re: Regex,
-    prereq_re: Regex,
     suse_version_re: Regex,
     sle_version_re: Regex,
     make_check_re: Regex,
@@ -2987,7 +2881,6 @@ pub struct SpecCheck {
     rpm_buildroot_re: Regex,
     libdir_re: Regex,
     description_lang_re: Regex,
-    section_res: Vec<(String, Regex)>,
     deprecated_grep_re: Regex,
     tmpfiles_macro_re: Regex,
     obsolete_scriptlet_macro_re: Regex,
@@ -3007,14 +2900,6 @@ pub struct SpecCheck {
     depscript_override_re: Regex,
     depgen_disable_re: Regex,
     patch_fuzz_override_re: Regex,
-    requires_re: Regex,
-    buildrequires_re: Regex,
-    requires_post_re: Regex,
-    provides_re: Regex,
-    obsoletes_re: Regex,
-    conflicts_re: Regex,
-    declarative_re: Regex,
-    summary_re: Regex,
     compop_re: Regex,
     setup_re: Regex,
     autosetup_re: Regex,
@@ -3030,7 +2915,6 @@ pub struct SpecCheck {
     python_module_def_re: Regex,
     python_sitelib_glob_re: Regex,
     shared_dir_glob_re: Regex,
-    suse_update_desktop_file_re: Regex,
     license_token_re: Regex,
     file_qualifier_re: Regex,
     with_macro_empty_re: Regex,
@@ -3237,19 +3121,11 @@ impl SpecCheck {
             mini_mode: config.mini_mode,
             suse_flavor: config.is_suse_flavor(),
             macro_re: macro_regex().clone(),
-            patch_re: patch_re().clone(),
             applied_patch_rpm420_re: applied_patch_rpm420_re().clone(),
             applied_patch_re: applied_patch_re().clone(),
             applied_patch_p_re: applied_patch_p_re().clone(),
             applied_patch_pipe_re: applied_patch_pipe_re().clone(),
             applied_patch_i_re: applied_patch_i_re().clone(),
-            obsolete_tags_re: obsolete_tags_re().clone(),
-            packager_re: packager_re().clone(),
-            vendor_re: vendor_re().clone(),
-            distribution_re: distribution_re().clone(),
-            buildarch_re: buildarch_re().clone(),
-            buildprereq_re: buildprereq_re().clone(),
-            prereq_re: prereq_re().clone(),
             suse_version_re: suse_version_re().clone(),
             sle_version_re: sle_version_re().clone(),
             make_check_re: make_check_re().clone(),
@@ -3257,7 +3133,6 @@ impl SpecCheck {
             rpm_buildroot_re: rpm_buildroot_re().clone(),
             libdir_re: libdir_re().clone(),
             description_lang_re: description_lang_re().clone(),
-            section_res: section_res(),
             deprecated_grep_re: deprecated_grep_re().clone(),
             tmpfiles_macro_re: tmpfiles_macro_re().clone(),
             obsolete_scriptlet_macro_re: obsolete_scriptlet_macro_re().clone(),
@@ -3271,14 +3146,6 @@ impl SpecCheck {
             depscript_override_re: depscript_override_re().clone(),
             depgen_disable_re: depgen_disable_re().clone(),
             patch_fuzz_override_re: patch_fuzz_override_re().clone(),
-            requires_re: requires_re().clone(),
-            buildrequires_re: buildrequires_re().clone(),
-            requires_post_re: requires_post_re().clone(),
-            provides_re: provides_re().clone(),
-            obsoletes_re: obsoletes_re().clone(),
-            conflicts_re: conflicts_re().clone(),
-            declarative_re: declarative_re().clone(),
-            summary_re: summary_re().clone(),
             compop_re: compop_re().clone(),
             setup_re: setup_re().clone(),
             autosetup_re: autosetup_re().clone(),
@@ -3294,7 +3161,6 @@ impl SpecCheck {
             python_module_def_re: python_module_def_re().clone(),
             python_sitelib_glob_re: python_sitelib_glob_re().clone(),
             shared_dir_glob_re: shared_dir_glob_re().clone(),
-            suse_update_desktop_file_re: suse_update_desktop_file_re().clone(),
             license_token_re: license_token_re().clone(),
             file_qualifier_re: file_qualifier_re().clone(),
             with_macro_empty_re: with_macro_empty_re().clone(),
@@ -4096,7 +3962,9 @@ impl SpecCheck {
         if self.declarative {
             return;
         }
-        self.declarative = self.declarative_re.is_match(line).unwrap_or(false);
+        self.declarative = tag_named(line, &["BuildSystem"]).is_some_and(|tag| {
+            tag.indent == 0 && tag.qualifier.is_none() && !tag.whitespace_before_colon
+        });
         if self.declarative {
             // Implicit %prep.
             self.patches_auto_applied = true;
@@ -4110,8 +3978,7 @@ impl SpecCheck {
         // scriptlet sections keep the warning.
         if self.current_section == "description"
             || self.current_section == "changelog"
-            || (self.current_section == "package"
-                && self.summary_re.is_match(line).unwrap_or(false))
+            || (self.current_section == "package" && tag_named(line, &["Summary"]).is_some())
         {
             return;
         }
@@ -4126,16 +3993,10 @@ impl SpecCheck {
     }
 
     fn checkline_section(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) -> bool {
-        let mut found = None;
-        for (sec, re) in &self.section_res {
-            if let Ok(Some(m)) = re.find(line) {
-                found = Some((sec.clone(), m.end()));
-                break;
-            }
-        }
-        let Some((sec, end)) = found else {
+        let Some((sec, rest)) = spec_section(line) else {
             return false;
         };
+        let sec = sec.to_string();
         self.current_section = sec.clone();
         // A section header ends any comment block above a `Patch:`
         // line: the block never spans sections.
@@ -4145,16 +4006,11 @@ impl SpecCheck {
         }
         *self.section.entry(sec.clone()).or_insert(0) += 1;
         if sec == "package" || sec == "files" {
-            // Back over the separator by one *character*, not one
-            // byte: the section regex matches multibyte whitespace
-            // (e.g. NBSP) after the keyword, and `end - 1` would
-            // land mid-character and panic on the slice below.
-            let rest_start = line[..end]
-                .char_indices()
-                .last()
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            let rest = self.filelist_re.replace_all(&line[rest_start..], "");
+            // `rest` starts at the separator after the section
+            // word (multibyte whitespace included), the text the
+            // package-name pattern reads its leading whitespace
+            // from.
+            let rest = self.filelist_re.replace_all(rest, "");
             self.current_package = self
                 .pkgname_re
                 .captures(rest.as_ref())
@@ -5008,22 +4864,31 @@ impl SpecCheck {
     }
 
     fn checkline_package_patch(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        let Ok(Some(caps)) = self.patch_re.captures(line) else {
+        // The reference grammar: a `Patch`/`PatchN` tag at column
+        // zero with a non-empty value. A macro-numbered tag
+        // (`Patch%{n}:`) carries no judged number here, as before.
+        let Some(tag) = parse_tag_line(line) else {
             return;
         };
-        let pnum: i64 = caps
-            .get(1)
-            .map(|m| m.as_str())
-            .filter(|s| !s.is_empty())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let rest = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        if tag.indent != 0
+            || !tag.name_is("Patch")
+            || tag.qualifier.is_some()
+            || tag.value.is_empty()
+        {
+            return;
+        }
+        let num = match tag.number {
+            TagNumber::Bare => "",
+            TagNumber::Numbered(digits) => digits,
+            TagNumber::Macro => return,
+        };
+        let pnum: i64 = num.parse().unwrap_or(0);
+        let rest = tag.value;
         let pfile = rest.to_string();
         self.patches.insert(pnum, pfile);
         let Some(value) = rest.split_whitespace().next() else {
             return;
         };
-        let num = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let tag = if num.is_empty() {
             "Patch:".to_string()
         } else {
@@ -5083,15 +4948,22 @@ impl SpecCheck {
     }
 
     fn checkline_package_obsolete_tags(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.obsolete_tags_re.captures(line) {
-            let tag = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            self.info(out, pkg, Level::Warning, "obsolete-tag", &[tag]);
+        if let Some(tag) = tag_named(line, &["Serial", "Copyright"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.value.is_empty()
+        {
+            self.info(out, pkg, Level::Warning, "obsolete-tag", &[tag.value]);
         }
     }
 
     fn checkline_package_buildarch(&mut self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.buildarch_re.captures(line) {
-            let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        if let Some(tag) = tag_named(line, &["BuildArch", "BuildArchitectures"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.value.is_empty()
+        {
+            let raw = tag.value;
             // #1600: a trailing backslash is a line-continuation marker when
             // the tag sits inside a multi-line macro; strip one before
             // comparing so `BuildArch: noarch \` is not reported.
@@ -5120,10 +4992,16 @@ impl SpecCheck {
     /// `gcc-c++ >= 13` is not recorded either, since the version pin
     /// is stronger than what `kf6-extra-cmake-modules` provides.
     fn note_buildrequires_gcc_cxx_kf6(&mut self, pkg: &SpecPkg, line: &str) {
-        let Ok(Some(caps)) = self.buildrequires_re.captures(line) else {
+        let Some(tag) = tag_named(line, &["BuildRequires"]) else {
             return;
         };
-        let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        if tag.indent != 0
+            || tag.qualifier.is_some_and(str::is_empty)
+            || tag.whitespace_before_colon
+        {
+            return;
+        }
+        let raw = tag.value;
         let lineno = pkg.current_linenum.get().unwrap_or(0);
         for (name, version) in parse_deps(raw) {
             if name == "gcc-c++" && version.is_none() {
@@ -5146,38 +5024,56 @@ impl SpecCheck {
     /// finding, and `hardcoded-packager-tag` at Warning on an
     /// unindented line, macro-valued or not.
     fn checkline_package_identity_tags(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
+        // An identity tag with a non-empty, unqualified value;
+        // indentation is the one guard that differs per flavour.
+        let identity_value = |name: &str| {
+            tag_named(line, &[name])
+                .and_then(|tag| (tag.qualifier.is_none() && !tag.value.is_empty()).then_some(tag))
+        };
         if !self.suse_flavor {
-            if !line.starts_with(char::is_whitespace)
-                && let Ok(Some(caps)) = self.packager_re.captures(line)
+            if let Some(tag) = identity_value("Packager")
+                && tag.indent == 0
             {
-                let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                self.info(out, pkg, Level::Warning, "hardcoded-packager-tag", &[value]);
-            }
-            return;
-        }
-        if let Ok(Some(caps)) = self.vendor_re.captures(line) {
-            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !value.starts_with('%') {
-                self.info(out, pkg, Level::Error, "hardcoded-vendor-tag", &[value]);
-            }
-        }
-        if let Ok(Some(caps)) = self.packager_re.captures(line) {
-            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !value.starts_with('%') {
-                self.info(out, pkg, Level::Error, "hardcoded-packager-tag", &[value]);
-            }
-        }
-        if let Ok(Some(caps)) = self.distribution_re.captures(line) {
-            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !value.starts_with('%') {
                 self.info(
                     out,
                     pkg,
-                    Level::Error,
-                    "hardcoded-distribution-tag",
-                    &[value],
+                    Level::Warning,
+                    "hardcoded-packager-tag",
+                    &[tag.value],
                 );
             }
+            return;
+        }
+        // Literal emission sites, one per tag: the severity
+        // inventory derivation reads the tag off the `info` call,
+        // so a loop over (name, check) pairs would drop all three
+        // tags from the derived inventory.
+        if let Some(tag) = identity_value("Vendor")
+            && !tag.value.starts_with('%')
+        {
+            self.info(out, pkg, Level::Error, "hardcoded-vendor-tag", &[tag.value]);
+        }
+        if let Some(tag) = identity_value("Packager")
+            && !tag.value.starts_with('%')
+        {
+            self.info(
+                out,
+                pkg,
+                Level::Error,
+                "hardcoded-packager-tag",
+                &[tag.value],
+            );
+        }
+        if let Some(tag) = identity_value("Distribution")
+            && !tag.value.starts_with('%')
+        {
+            self.info(
+                out,
+                pkg,
+                Level::Error,
+                "hardcoded-distribution-tag",
+                &[tag.value],
+            );
         }
     }
 
@@ -5261,16 +5157,21 @@ impl SpecCheck {
     }
 
     fn checkline_package_prereq(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.prereq_re.captures(line) {
-            let value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            self.info(out, pkg, Level::Warning, "prereq-use", &[value]);
+        if let Some(tag) = tag_named(line, &["PreReq"])
+            && tag.indent == 0
+            && !tag.value.is_empty()
+        {
+            self.info(out, pkg, Level::Warning, "prereq-use", &[tag.value]);
         }
     }
 
     fn checkline_package_buildprereq(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.buildprereq_re.captures(line) {
-            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            self.info(out, pkg, Level::Error, "buildprereq-use", &[value]);
+        if let Some(tag) = tag_named(line, &["BuildPreReq"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.value.is_empty()
+        {
+            self.info(out, pkg, Level::Error, "buildprereq-use", &[tag.value]);
         }
     }
 
@@ -5327,13 +5228,27 @@ impl SpecCheck {
     }
 
     fn checkline_package_requires(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.requires_re.captures(line) {
-            self.checkline_dep_list(
-                pkg,
-                out,
+        // The reference grammar: the `Req`/`Requires` family with
+        // optional `Build`/`Pre` prefixes, an optional non-empty
+        // qualifier, anchored at column zero, no whitespace
+        // before the colon.
+        if let Some(tag) = tag_named(
+            line,
+            &[
+                "Req",
                 "Requires",
-                caps.get(1).map(|m| m.as_str()).unwrap_or(""),
-            );
+                "PreReq",
+                "PreRequires",
+                "BuildReq",
+                "BuildRequires",
+                "BuildPreReq",
+                "BuildPreRequires",
+            ],
+        ) && tag.indent == 0
+            && tag.qualifier.is_none_or(|q| !q.is_empty())
+            && !tag.whitespace_before_colon
+        {
+            self.checkline_dep_list(pkg, out, "Requires", tag.value);
         }
     }
 
@@ -5350,17 +5265,22 @@ impl SpecCheck {
             Some(pos) => &line[..pos],
             None => line,
         };
-        let Ok(Some(caps)) = self.requires_post_re.captures(line) else {
+        let Some(tag) = tag_named(line, &["Requires"]) else {
             return;
         };
-        let qualifiers = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        if tag.indent != 0 {
+            return;
+        }
+        let Some(qualifiers) = tag.qualifier else {
+            return;
+        };
         if !qualifiers
             .split(',')
             .any(|q| q.trim().eq_ignore_ascii_case("post"))
         {
             return;
         }
-        let value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let value = tag.value;
         // `parse_deps` keeps a `(...)` rich expression whole as one
         // token, so a plain name comparison misses the rich-dependency
         // spelling; match against the leaves of the expression instead,
@@ -5385,35 +5305,32 @@ impl SpecCheck {
     }
 
     fn checkline_package_provides(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.provides_re.captures(line) {
-            self.checkline_dep_list(
-                pkg,
-                out,
-                "Provides",
-                caps.get(1).map(|m| m.as_str()).unwrap_or(""),
-            );
+        if let Some(tag) = tag_named(line, &["Provides"])
+            && tag.indent == 0
+            && tag.qualifier.is_none_or(|q| !q.is_empty())
+            && !tag.whitespace_before_colon
+        {
+            self.checkline_dep_list(pkg, out, "Provides", tag.value);
         }
     }
 
     fn checkline_package_obsoletes(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.obsoletes_re.captures(line) {
-            self.checkline_dep_list(
-                pkg,
-                out,
-                "Obsoletes",
-                caps.get(1).map(|m| m.as_str()).unwrap_or(""),
-            );
+        if let Some(tag) = tag_named(line, &["Obsoletes"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.whitespace_before_colon
+        {
+            self.checkline_dep_list(pkg, out, "Obsoletes", tag.value);
         }
     }
 
     fn checkline_package_conflicts(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if let Ok(Some(caps)) = self.conflicts_re.captures(line) {
-            self.checkline_dep_list(
-                pkg,
-                out,
-                "Conflicts",
-                caps.get(1).map(|m| m.as_str()).unwrap_or(""),
-            );
+        if let Some(tag) = tag_named(line, &["Conflicts", "BuildConflicts"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.whitespace_before_colon
+        {
+            self.checkline_dep_list(pkg, out, "Conflicts", tag.value);
         }
     }
 }
@@ -5671,31 +5588,29 @@ impl SpecCheck {
     /// changelog entry or a shell line, not a tag. `flush_license_marking`
     /// emits the findings.
     fn checkline_license_marking(&mut self, pkg: &SpecPkg, line: &str) {
-        for (sec, re) in &self.section_res {
-            if let Ok(Some(_)) = re.find(line) {
-                if !self.license_install_join.is_empty() {
-                    // A continuation left open at the section end:
-                    // scan what was collected rather than drop it.
-                    let pending = std::mem::take(&mut self.license_install_join);
-                    self.license_install_dests
-                        .extend(install_copy_docdirs(&pending));
-                }
-                // Tag collection is a preamble activity: a section
-                // header ends it, a `%package` header opens the
-                // next package's preamble.
-                self.license_preamble = sec == "package";
-                if let Some(scan) = self.license_section.take() {
-                    self.license_sections.push(scan);
-                }
-                if sec == "files" {
-                    self.license_section = Some(FilesSectionScan {
-                        from_list_file: self.filelist_re.is_match(line).unwrap_or(false),
-                        ..Default::default()
-                    });
-                }
-                self.license_in_install = sec == "install";
-                return;
+        if let Some((sec, _)) = spec_section(line) {
+            if !self.license_install_join.is_empty() {
+                // A continuation left open at the section end:
+                // scan what was collected rather than drop it.
+                let pending = std::mem::take(&mut self.license_install_join);
+                self.license_install_dests
+                    .extend(install_copy_docdirs(&pending));
             }
+            // Tag collection is a preamble activity: a section
+            // header ends it, a `%package` header opens the
+            // next package's preamble.
+            self.license_preamble = sec == "package";
+            if let Some(scan) = self.license_section.take() {
+                self.license_sections.push(scan);
+            }
+            if sec == "files" {
+                self.license_section = Some(FilesSectionScan {
+                    from_list_file: self.filelist_re.is_match(line).unwrap_or(false),
+                    ..Default::default()
+                });
+            }
+            self.license_in_install = sec == "install";
+            return;
         }
         if self.license_in_install {
             // A trailing backslash joins the next physical line
@@ -5931,15 +5846,8 @@ impl SpecCheck {
         let mut shipped: Vec<&str> = Vec::new();
         let mut in_files = false;
         for line in &pkg.lines {
-            let mut boundary = false;
-            for (sec, re) in &self.section_res {
-                if re.find(line).ok().flatten().is_some() {
-                    in_files = sec == "files";
-                    boundary = true;
-                    break;
-                }
-            }
-            if boundary {
+            if let Some((sec, _)) = spec_section(line) {
+                in_files = sec == "files";
                 continue;
             }
             if !in_files {
@@ -6308,11 +6216,15 @@ impl SpecCheck {
     }
 
     fn check_suse_update_desktop_file(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        if self
-            .suse_update_desktop_file_re
-            .is_match(line)
-            .unwrap_or(false)
-        {
+        if tag_named(line, &["BuildRequires"]).is_some_and(|tag| {
+            tag.indent == 0
+                && tag.qualifier.is_none()
+                && !tag.whitespace_before_colon
+                && tag
+                    .value
+                    .get(.."update-desktop-files".len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case("update-desktop-files"))
+        }) {
             // No migration path for yast yet.
             if pkg.name.to_lowercase().contains("yast") {
                 return;
@@ -7138,13 +7050,7 @@ impl SpecCheck {
         }
         // A section header is recognised regardless of shell quote or
         // heredoc state, and it resets that state.
-        let mut header: Option<String> = None;
-        for (sec, re) in &self.section_res {
-            if let Ok(Some(_)) = re.find(line) {
-                header = Some(sec.clone());
-                break;
-            }
-        }
+        let header: Option<String> = spec_section(line).map(|(sec, _)| sec.to_string());
         if let Some(sec) = header {
             if sec == "package" {
                 self.sc_collect_package_header(line, linenum);
@@ -8007,15 +7913,16 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
     let mut anchor = None;
     let mut i = 0;
     // A literal `Requires:` line inside `%description` / `%changelog`
-    // is prose, not a dependency: skip those sections, like the
-    // `%files` tracking in `collect_own_qml_uris`.
+    // is prose, not a dependency: skip those sections. Section
+    // tracking goes through `spec_section` like every other
+    // `SpecCheck` walk (#1797), so the whole walked set (the
+    // trigger/filetrigger scriptlets included) ends a prose
+    // section and a macro line such as `%description-foo` or an
+    // upper-case `%FILES` opens none.
     let mut in_prose = false;
     while i < lines.len() {
-        if let Ok(Some(caps)) = qt_files_section_re().captures(&lines[i]) {
-            in_prose = caps.get(1).is_some_and(|m| {
-                m.as_str().eq_ignore_ascii_case("description")
-                    || m.as_str().eq_ignore_ascii_case("changelog")
-            });
+        if let Some((sec, _)) = spec_section(&lines[i]) {
+            in_prose = matches!(sec, "description" | "changelog");
         }
         if in_prose {
             i += 1;
@@ -8039,13 +7946,19 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
             i += 1;
             logical.push_str(&lines[i]);
         }
-        if let Ok(Some(caps)) = plain_requires_re().captures(&logical) {
+        // A plain `Requires:` line: no qualifier, anchored at
+        // column zero, no whitespace before the colon.
+        if let Some(tag) = tag_named(&logical, &["Requires"])
+            && tag.indent == 0
+            && tag.qualifier.is_none()
+            && !tag.whitespace_before_colon
+        {
             if anchor.is_none() {
                 anchor = Some(first);
             }
             // A `#` comment can name the required package (#1690):
             // only the dependency list before it counts.
-            let value = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let value = tag.value;
             let value = match value.split_once('#') {
                 Some((head, _)) => head,
                 None => value,
@@ -8090,11 +8003,11 @@ fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
     let mut uris = BTreeSet::new();
     let mut in_files = false;
     for line in lines {
-        if let Ok(Some(caps)) = qt_files_section_re().captures(line) {
-            in_files = caps
-                .get(1)
-                .map(|m| m.as_str().eq_ignore_ascii_case("files"))
-                .unwrap_or(false);
+        // `spec_section` tracking, as in `collect_plain_requires`:
+        // every walked section ends `%files`, and `%files-foo` /
+        // `%FILES` opens none (#1797).
+        if let Some((sec, _)) = spec_section(line) {
+            in_files = sec == "files";
             continue;
         }
         if !in_files {
@@ -9938,6 +9851,150 @@ fn soundness_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Differential fixture for the spec-model migration
+    /// (#1797): the section/tag grammar the deleted reference
+    /// regexes encoded, pinned against the typed model reads
+    /// that replaced them.
+    #[test]
+    fn spec_model_section_and_tag_grammar() {
+        // Sections: column-zero directive, word boundary, the
+        // reference set only.
+        assert_eq!(
+            spec_section("%package -n foo"),
+            Some(("package", " -n foo"))
+        );
+        assert_eq!(spec_section("%files"), Some(("files", "")));
+        assert_eq!(
+            spec_section("%triggerin -- foo"),
+            Some(("triggerin", " -- foo"))
+        );
+        assert_eq!(spec_section(" %files"), None);
+        assert_eq!(spec_section("%files-foo"), None);
+        assert_eq!(spec_section("%description-foo"), None);
+        assert_eq!(spec_section("%FILES"), None);
+        assert_eq!(spec_section("%conf"), None);
+        assert_eq!(spec_section("%sourcelist"), None);
+        assert_eq!(spec_section("%generate_buildrequires"), None);
+
+        // Tags: name set, no number, guards on the typed fields.
+        let tag = tag_named("Requires(post): foo", &["Requires"]).unwrap();
+        assert_eq!(tag.qualifier, Some("post"));
+        assert_eq!(tag.value, "foo");
+        assert!(tag_named("Requires2: foo", &["Requires"]).is_none());
+        assert!(tag_named("Patch0: fix.patch", &["Patch"]).is_none());
+        let tag = tag_named("  Vendor : ACME", &["Vendor"]).unwrap();
+        assert_eq!(tag.indent, 2);
+        assert!(tag.whitespace_before_colon);
+        assert_eq!(tag.value, "ACME");
+        assert!(tag_named("see https://example.com", &["See"]).is_none());
+
+        // Source/License reads keep their old shapes.
+        assert_eq!(source_tag_value("Source0: foo.tar.gz"), Some("foo.tar.gz"));
+        assert_eq!(source_tag_value("source: foo.tar.gz"), Some("foo.tar.gz"));
+        assert_eq!(source_tag_value("Source%{n}: foo.tar.gz"), None);
+        assert_eq!(source_tag_value("Sourcefoo: foo.tar.gz"), None);
+        assert_eq!(license_tag_value("license: MIT"), Some("MIT"));
+        assert_eq!(license_tag_value("License(fr): MIT"), None);
+    }
+
+    /// The Qt collectors (#1659, #1660) track sections through
+    /// `spec_section` like every other `SpecCheck` walk (#1797):
+    /// the whole walked set resets them, and a macro line that
+    /// merely starts with a section word (`%files-foo`,
+    /// `%description-foo`) or an upper-case spelling (`%FILES`)
+    /// opens no section. The deleted `QT_FILES_SECTION_RE`
+    /// matched all three and missed the trigger/filetrigger
+    /// scriptlets.
+    #[test]
+    fn qt_collectors_follow_spec_section_grammar_1797() {
+        fn lines(text: &[&str]) -> Vec<String> {
+            text.iter().map(|line| format!("{line}\n")).collect()
+        }
+        fn requires(text: &[&str]) -> Vec<String> {
+            collect_plain_requires(&lines(text)).0
+        }
+        fn own_uris(text: &[&str]) -> Vec<String> {
+            collect_own_qml_uris(&lines(text)).into_iter().collect()
+        }
+
+        // A macro line opens no prose section: the `Requires:`
+        // after it is a dependency, not description prose.
+        for header in [
+            "%description-foo",
+            "%changelog-foo",
+            "%DESCRIPTION",
+            "%CHANGELOG",
+        ] {
+            assert_eq!(
+                requires(&[header, "Requires: qt6-sql-sqlite"]),
+                ["qt6-sql-sqlite"],
+                "{header}"
+            );
+        }
+        // ...and no `%files` section either.
+        for header in ["%files-foo", "%FILES"] {
+            assert!(
+                own_uris(&[header, "%{_qt6_qmldir}/org/kde/foo/"]).is_empty(),
+                "{header}"
+            );
+        }
+
+        // Every walked non-prose section ends a prose section,
+        // the trigger/filetrigger scriptlets included; the two
+        // prose sections keep skipping.
+        for section in SECTION_NAMES.iter().chain(RPM_SCRIPTLETS) {
+            let header = format!("%{section}");
+            let got = requires(&["%description", "Requires: prose", &header, "Requires: real"]);
+            if matches!(*section, "description" | "changelog") {
+                assert!(got.is_empty(), "{header}: {got:?}");
+            } else {
+                assert_eq!(got, ["real"], "{header}");
+            }
+        }
+        // Every walked non-`%files` section ends `%files`.
+        for section in SECTION_NAMES.iter().chain(RPM_SCRIPTLETS) {
+            if *section == "files" {
+                continue;
+            }
+            let header = format!("%{section}");
+            assert_eq!(
+                own_uris(&[
+                    "%files",
+                    "%{_qt6_qmldir}/org/kde/foo/",
+                    &header,
+                    "%{_qt6_qmldir}/org/kde/bar/",
+                ]),
+                ["org.kde.foo"],
+                "{header}"
+            );
+        }
+
+        // A non-section line changes neither state: prose stays
+        // prose and `%files` stays open past a macro line, an
+        // upper-case spelling, and the model's wider section set
+        // `SpecCheck` does not walk (`%conf`, `%sourcelist`,
+        // `%generate_buildrequires`).
+        for header in [
+            "%files-foo",
+            "%description-foo",
+            "%FILES",
+            "%DESCRIPTION",
+            "%conf",
+            "%sourcelist",
+            "%generate_buildrequires",
+        ] {
+            assert!(
+                requires(&["%description", header, "Requires: prose"]).is_empty(),
+                "{header}"
+            );
+            assert_eq!(
+                own_uris(&["%files", header, "%{_qt6_qmldir}/org/kde/foo/"]),
+                ["org.kde.foo"],
+                "{header}"
+            );
+        }
+    }
 
     #[test]
     fn e3_copy_docdir_honours_long_target_directory() {

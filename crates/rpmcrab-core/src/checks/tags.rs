@@ -20,6 +20,7 @@
 
 use fancy_regex::Regex;
 use librpm::Tag;
+use opensuse_spec_model::spec::{TagNumber, parse_tag_line};
 
 use super::is_match;
 use super::shared::{
@@ -74,6 +75,89 @@ fn regex_escape(s: &str) -> String {
 /// 1995-01-01 UTC, the oldest sane changelog timestamp.
 const OLDEST_CHANGELOG_TIMESTAMP: i64 = 788_918_400;
 
+/// The tag head (`Name:`, `Patch0:`, `Requires(post):`) of a
+/// description line that opens with a known preamble tag and a
+/// non-empty value, through the shared spec model (#1797): the
+/// reference tag set, anchored at column zero, an optional
+/// non-empty qualifier, no whitespace before the colon, and
+/// digits only on `Patch`/`Source`. The head is spelled as
+/// written, as the reference capture was.
+fn description_tag_head(line: &str) -> Option<String> {
+    const TAGS: &[&str] = &[
+        "AutoReq",
+        "AutoProv",
+        "AutoReqProv",
+        "BuildArch",
+        "BuildArchitectures",
+        "BuildRoot",
+        "Conflicts",
+        "BuildConflicts",
+        "Requires",
+        "PreRequires",
+        "BuildRequires",
+        "BuildPreRequires",
+        "Copyright",
+        "CVSId",
+        "SVNId",
+        "Distribution",
+        "DistTag",
+        "DistURL",
+        "DocDir",
+        "Enhances",
+        "BuildEnhances",
+        "Epoch",
+        "ExcludeArch",
+        "ExcludeOS",
+        "ExclusiveArch",
+        "ExclusiveOS",
+        "Group",
+        "Icon",
+        "License",
+        "Name",
+        "NoPatch",
+        "NoSource",
+        "Obsoletes",
+        "Packager",
+        "Patch",
+        "Prefix",
+        "Prefixes",
+        "Provides",
+        "Recommends",
+        "BuildRecommends",
+        "Release",
+        "RHNPlatform",
+        "Serial",
+        "Source",
+        "Suggests",
+        "BuildSuggests",
+        "Summary",
+        "Supplements",
+        "BuildSupplements",
+        "URL",
+        "BugURL",
+        "Vendor",
+        "Version",
+    ];
+    let tag = parse_tag_line(line)?;
+    if tag.indent != 0
+        || tag.whitespace_before_colon
+        || tag.value.is_empty()
+        || tag.qualifier.is_some_and(str::is_empty)
+        || !TAGS.iter().any(|name| tag.name_is(name))
+    {
+        return None;
+    }
+    let number = match tag.number {
+        TagNumber::Bare => "",
+        TagNumber::Numbered(digits) if tag.name_is("Patch") || tag.name_is("Source") => digits,
+        TagNumber::Numbered(_) | TagNumber::Macro => return None,
+    };
+    Some(match tag.qualifier {
+        Some(qualifier) => format!("{}{}({}):", tag.name, number, qualifier),
+        None => format!("{}{}:", tag.name, number),
+    })
+}
+
 /// `TagsCheck`, ported from `rpmlint/checks/TagsCheck.py`.
 pub struct TagsCheck {
     valid_licenses: Vec<String>,
@@ -92,7 +176,6 @@ pub struct TagsCheck {
     leading_space_re: Regex,
     license_exception_re: Regex,
     pkg_config_re: Regex,
-    tag_re: Regex,
     spellchecker: Option<crate::spellcheck::Spellchecker>,
     /// Mini-mode disables spellchecking deliberately (reference
     /// parity); a missing dictionary disables it by accident. Only
@@ -298,10 +381,7 @@ impl TagsCheck {
             // before any check is constructed; `as usize` on a
             // negative here would wrap it to `usize::MAX` and
             // silently disable the summary/description length checks.
-            max_line_len: match tbl
-                .get("MaxLineLength")
-                .and_then(toml::Value::as_integer)
-            {
+            max_line_len: match tbl.get("MaxLineLength").and_then(toml::Value::as_integer) {
                 Some(v) => v as usize,
                 None => 79,
             },
@@ -310,9 +390,9 @@ impl TagsCheck {
             devel_re: devel_regex().clone(),
             lib_package_re: explicit_lib_package_regex().clone(),
             leading_space_re: Regex::new(r"^\s+").expect("static regex"),
-            license_exception_re: Regex::new(r"([^(\s]+)\s(?:WITH|with)\s([^)\s]+)").expect("static regex"),
+            license_exception_re: Regex::new(r"([^(\s]+)\s(?:WITH|with)\s([^)\s]+)")
+                .expect("static regex"),
             pkg_config_re: Regex::new(r"^/usr/(?:lib\d*|share)/pkgconfig/").expect("static regex"),
-            tag_re: Regex::new(r"(?i)^((?:Auto(?:Req|Prov|ReqProv)|Build(?:Arch(?:itectures)?|Root)|(?:Build)?Conflicts|(?:Build)?(?:Pre)?Requires|Copyright|(?:CVS|SVN)Id|Dist(?:ribution|Tag|URL)|DocDir|(?:Build)?Enhances|Epoch|Exclude(?:Arch|OS)|Exclusive(?:Arch|OS)|Group|Icon|License|Name|No(?:Patch|Source)|Obsoletes|Packager|Patch\d*|Prefix(?:es)?|Provides|(?:Build)?Recommends|Release|RHNPlatform|Serial|Source\d*|(?:Build)?Suggests|Summary|(?:Build)?Supplements|(?:Bug)?URL|Vendor|Version)(?:\([^)]+\))?:)\s*\S").expect("static regex"),
             isa_qualifier_re: Regex::new(r"^(.+)\(([A-Za-z0-9_]+-(?:32|64))\)$")
                 .expect("static regex"),
             spellchecker: if config.mini_mode {
@@ -1622,14 +1702,12 @@ impl TagsCheck {
                 d.push(line);
                 add_info(out, Level::Warning, pkg, "description-line-too-long", &d);
             }
-            if let Ok(Some(caps)) = self.tag_re.captures(line)
-                && let Some(m) = caps.get(1)
-            {
+            if let Some(head) = description_tag_head(line) {
                 let mut d: Vec<&str> = Vec::new();
                 if let Some(l) = lang_err {
                     d.push(l);
                 }
-                d.push(m.as_str());
+                d.push(&head);
                 add_info(out, Level::Warning, pkg, "tag-in-description", &d);
             }
         }
