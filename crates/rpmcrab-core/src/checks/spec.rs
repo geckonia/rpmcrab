@@ -69,7 +69,8 @@
 //! sources to grep.
 //!
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
@@ -388,12 +389,19 @@ fn qt_line_continues(line: &str) -> bool {
 /// directives, however header-shaped: the continued body of
 /// a `%define`/`%global` (only those two parser directives
 /// take a continued body; `%undefine`, `%bcond_with` and
-/// `%dnl` continuations swallow nothing in rpm), and a line a
-/// multiline macro span (`%{expand:`, `%(`, `%{define:`)
-/// opened on an earlier line still covers, by the spec
-/// model's `macro_depth` — which already excludes spans
-/// opening in a comment or in `%changelog` prose, where rpm
-/// swallows nothing either. A line whose model context is
+/// `%dnl` continuations swallow nothing in rpm), and a line
+/// a multiline macro span opened on an earlier line still
+/// covers — but only when that span opened on a
+/// `%define`/`%global` line, as a braced
+/// `%{define:`/`%{global:` span, or on a continued
+/// definition body line, judged by the spec model's
+/// `macro_spans` opener. A bare multiline span
+/// (`%{expand:` on its own line) swallows nothing in rpm:
+/// the lines it covers are live spec text, so a
+/// `Requires:` there is reported, a `%package` there opens
+/// its preamble, a qmldir path there is a `%files` entry
+/// and a conditional there is a live conditional, as
+/// `rpmspec -q` reads them. A line whose model context is
 /// inexact (the exotic span fallback) fails closed the same
 /// way. The bound: a conditional line inside a continued
 /// `%define` body is body text even when the definition
@@ -412,6 +420,16 @@ fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
     let mut frames: Vec<QtConditionalFrame> = Vec::new();
     let mut macro_body = false;
     let mut stopped = !aligned;
+    // The ends of the definition spans still covering the
+    // walk, earliest first: a span opened on a
+    // `%define`/`%global` line, a braced definition span, or
+    // a span opened on a continued definition body line
+    // swallows the lines it covers; a bare span is never
+    // entered here, so its lines stay live. Spans arrive
+    // sorted by start offset, so one pointer registers each
+    // span on its opening line.
+    let mut define_span_ends: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+    let mut span_index = 0;
     for (index, line) in lines.iter().enumerate() {
         if stopped {
             states.push(QtLineState {
@@ -429,11 +447,48 @@ fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
             });
             continue;
         }
-        if macro_body || model_line.macro_depth > 0 {
+        while define_span_ends
+            .peek()
+            .is_some_and(|Reverse(end)| *end <= model_line.span.start)
+        {
+            define_span_ends.pop();
+        }
+        let body_line = macro_body || !define_span_ends.is_empty();
+        // Register the spans opening on this line for the
+        // lines they cover. The opener decides: a span on a
+        // `%define`/`%global` line, a braced
+        // `%{define:`/`%{global:` span, and a span on a
+        // definition body line are definition text; any
+        // other span is bare and its covered lines stay
+        // live. Registration never suppresses the opening
+        // line itself.
+        let define_line = parse_directive_line(line).is_some_and(|directive| {
+            matches!(
+                ParserDirectiveKind::classify(directive.token),
+                Some(ParserDirectiveKind::Define | ParserDirectiveKind::Global)
+            ) && !directive.args.is_empty()
+        });
+        let next_line_start = document
+            .lines
+            .get(index + 1)
+            .map_or(text.len(), |next| next.span.start);
+        while span_index < document.macro_spans.len()
+            && document.macro_spans[span_index].span.start < next_line_start
+        {
+            let span = &document.macro_spans[span_index];
+            let braced_define = text[span.span.start..].starts_with("%{define:")
+                || text[span.span.start..].starts_with("%{global:");
+            if body_line || define_line || braced_define {
+                define_span_ends.push(Reverse(span.span.end));
+            }
+            span_index += 1;
+        }
+        if body_line {
             // Body text mutates nothing. A continued
             // `%define` body runs while each body line itself
-            // continues; a span body runs to its closer, and
-            // a backslash inside it opens no body of its own.
+            // continues; a definition span runs to its
+            // closer, and a backslash inside it opens no
+            // body of its own.
             if macro_body {
                 macro_body = qt_line_continues(line);
             }
@@ -10382,10 +10437,16 @@ mod tests {
     /// arm starts from the classes at the opener, and after
     /// `%endif` every arm's ending class is possible (the
     /// collectors read arms as declared). A continued
-    /// `%define`/`%global` body and a multiline macro span are
-    /// body text: a `%package`/`%files` lookalike or a
+    /// `%define`/`%global` body is body text, and so is a
+    /// multiline macro span opened on a `%define`/`%global`
+    /// line (the braced `%{define:`/`%{global:` forms
+    /// included): a `%package`/`%files` lookalike or a
     /// `Requires:`/qmldir path spelled there opens and
-    /// declares nothing.
+    /// declares nothing. A bare multiline span
+    /// (`%{expand:` on its own line) swallows nothing in
+    /// rpm: the lines it covers are live spec text, section
+    /// headers, `Requires:` lines, qmldir paths and
+    /// conditionals included.
     #[test]
     fn qt_collectors_conditional_arms_and_macro_bodies_1800() {
         fn lines(text: &[&str]) -> Vec<String> {
@@ -10785,9 +10846,10 @@ mod tests {
                 "{directive}"
             );
         }
-        // A multiline macro span is body text the same way,
-        // braced definition included; a span opening in a
-        // comment swallows nothing, as in rpm.
+        // A multiline macro span opened on a
+        // `%define`/`%global` line is body text the same
+        // way, braced definition included; a span opening
+        // in a comment swallows nothing, as in rpm.
         assert_eq!(
             requires(&[
                 "%define unused %{expand:",
@@ -10798,12 +10860,161 @@ mod tests {
             ["real"]
         );
         assert!(requires(&["%define unused %{expand:", "Requires: prose", "}"]).is_empty());
+        assert!(requires(&["%global unused %{expand:", "Requires: prose", "}"]).is_empty());
+        assert!(requires(&["  %define unused %{expand:", "Requires: prose", "}"]).is_empty());
         assert_eq!(
             requires(&["%{define:unused \\", "%description", "}", "Requires: real"]),
             ["real"]
         );
+        assert!(requires(&["%{define:unused", "Requires: prose", "}"]).is_empty());
+        assert!(requires(&["%{global:unused", "Requires: prose", "}"]).is_empty());
         assert!(own_uris(&["%files", "%define unused %{expand:", entry, "}"]).is_empty());
+        assert!(own_uris(&["%files", "%{global:unused", entry, "}"]).is_empty());
         assert!(requires(&["# %{expand:", "%description", "}", "Requires: prose"]).is_empty());
+        // A span opened on a continued `%define` body line
+        // is definition text too, past the body's end.
+        assert!(requires(&["%define unused \\", "%{expand:", "Requires: prose", "}"]).is_empty());
+
+        // A bare multiline span swallows nothing: in the
+        // preamble the covered `Requires:` is reported, as
+        // `rpmspec -q --requires` reports it, while in
+        // `%description` it stays prose.
+        assert_eq!(requires(&["%{expand:", "Requires: real", "}"]), ["real"]);
+        assert!(requires(&["%description", "%{expand:", "Requires: prose", "}"]).is_empty());
+        // A `%package` inside a bare span opens its
+        // preamble from any section; the same header inside
+        // a span opened on a `%define` line opens nothing.
+        for section in [
+            "%description",
+            "%post",
+            "%prep",
+            "%triggerin -- bar",
+            "%files",
+        ] {
+            assert_eq!(
+                requires(&[
+                    section,
+                    "%{expand:",
+                    "%package ghost",
+                    "}",
+                    "Requires: real"
+                ]),
+                ["real"],
+                "{section} bare span"
+            );
+            assert!(
+                requires(&[
+                    section,
+                    "%define unused %{expand:",
+                    "%package ghost",
+                    "}",
+                    "Requires: prose",
+                ])
+                .is_empty(),
+                "{section} define span"
+            );
+        }
+        // In `%files` a qmldir path inside a bare span is
+        // present, and a `%files` header inside one opens
+        // the list; neither holds for a define-opened span.
+        assert_eq!(
+            own_uris(&["%files", "%{expand:", entry, "}"]),
+            ["org.kde.foo"]
+        );
+        assert_eq!(
+            own_uris(&["%description", "%{expand:", "%files", "}", entry]),
+            ["org.kde.foo"]
+        );
+        assert!(
+            own_uris(&[
+                "%description",
+                "%define unused %{expand:",
+                "%files",
+                "}",
+                entry
+            ])
+            .is_empty()
+        );
+        // A conditional inside a bare span is live: its
+        // sibling arm restores the opener's classes, in the
+        // preamble and in `%files` alike. The same `%else`
+        // inside a define-opened span is body text and
+        // restores nothing.
+        assert_eq!(
+            requires(&[
+                "%{expand:",
+                "%if 0",
+                "%prep",
+                "%else",
+                "Requires: real",
+                "%endif",
+                "}",
+            ]),
+            ["real"]
+        );
+        assert_eq!(
+            own_uris(&[
+                "%files",
+                "%{expand:",
+                "%if 0",
+                "%description",
+                "%else",
+                entry,
+                "%endif",
+                "}",
+            ]),
+            ["org.kde.foo"]
+        );
+        assert_eq!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%{expand:",
+                "%else",
+                "}",
+                "Requires: real",
+                "%endif",
+            ]),
+            ["real"]
+        );
+        assert!(
+            requires(&[
+                "%if 0",
+                "%prep",
+                "%define unused %{expand:",
+                "%else",
+                "}",
+                "Requires: prose",
+                "%endif",
+            ])
+            .is_empty()
+        );
+        // Nesting discriminates by the inner opener: a
+        // define-opened span inside a bare span swallows
+        // only its own lines, and a bare span inside a
+        // define-opened span stays swallowed.
+        assert_eq!(
+            requires(&[
+                "%{expand:",
+                "%define unused %{expand:",
+                "Requires: prose",
+                "}",
+                "Requires: real",
+                "}",
+            ]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&[
+                "%define unused %{expand:",
+                "%{expand:",
+                "Requires: prose",
+                "}",
+                "}",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
         // The bound: a conditional line inside a continued
         // body is body text (the arm is read as declared, so
         // the definition reads as executed).
