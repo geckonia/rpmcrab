@@ -79,7 +79,8 @@ const OLDEST_CHANGELOG_TIMESTAMP: i64 = 788_918_400;
 /// description line that opens with a known preamble tag and a
 /// non-empty value, through the shared spec model (#1797): the
 /// reference tag set, anchored at column zero, an optional
-/// non-empty qualifier, no whitespace before the colon, and
+/// non-empty qualifier, no whitespace before the qualifier
+/// or the colon, and
 /// digits only on `Patch`/`Source`. The head is spelled as
 /// written, as the reference capture was.
 fn description_tag_head(line: &str) -> Option<String> {
@@ -140,6 +141,7 @@ fn description_tag_head(line: &str) -> Option<String> {
     ];
     let tag = parse_tag_line(line)?;
     if tag.indent != 0
+        || tag.whitespace_before_qualifier
         || tag.whitespace_before_colon
         || tag.value.is_empty()
         || tag.qualifier.is_some_and(str::is_empty)
@@ -4103,6 +4105,22 @@ mod tests {
             hits[0].1,
             "tags-emission-pins-tagdesc.noarch: W: tag-in-description Name:"
         );
+    }
+
+    #[test]
+    fn description_tag_head_qualifier_whitespace_1797() {
+        // Whitespace before the qualifier is not the
+        // reference tag-head grammar.
+        assert_eq!(
+            description_tag_head("Requires(post): foo").as_deref(),
+            Some("Requires(post):")
+        );
+        assert_eq!(description_tag_head("Requires (post): foo"), None);
+        assert_eq!(
+            description_tag_head("Summary(fr): foo").as_deref(),
+            Some("Summary(fr):")
+        );
+        assert_eq!(description_tag_head("Summary (fr): foo"), None);
     }
 
     #[test]
