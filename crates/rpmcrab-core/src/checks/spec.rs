@@ -337,13 +337,6 @@ fn obsolete_scriptlet_macro_re() -> &'static Regex {
 
 static DEPSCRIPT_OVERRIDE_RE: OnceLock<Regex> = OnceLock::new();
 
-static PARSE_TIME_TAG_RE: OnceLock<Regex> = OnceLock::new();
-/// A preamble tag line: a tag name followed by a colon (#1667).
-fn parse_time_tag_re() -> &'static Regex {
-    PARSE_TIME_TAG_RE
-        .get_or_init(|| Regex::new(r"^\s*[A-Za-z][A-Za-z0-9_-]*\s*:").expect("static regex"))
-}
-
 static PARSE_TIME_CONSTRUCT_RE: OnceLock<Regex> = OnceLock::new();
 /// A parse-time construct in a tag value (#1667): a shell expansion,
 /// a Lua expansion, an explicit expansion, or a file load. The `%`
@@ -354,13 +347,6 @@ fn parse_time_construct_re() -> &'static Regex {
     PARSE_TIME_CONSTRUCT_RE.get_or_init(|| {
         Regex::new(r"(?:^|[^%])(?:%%)*(%\(|%\{lua:|%\{expand:|%\{load:)").expect("static regex")
     })
-}
-
-static PARSE_TIME_INCLUDE_RE: OnceLock<Regex> = OnceLock::new();
-/// A `%include` directive line (#1667): the directive name followed by
-/// whitespace or end of line, so `%includefoo` does not match.
-fn parse_time_include_re() -> &'static Regex {
-    PARSE_TIME_INCLUDE_RE.get_or_init(|| Regex::new(r"^\s*%include(?:\s|$)").expect("static regex"))
 }
 
 static BUILDROOT_WRITE_RE: OnceLock<Regex> = OnceLock::new();
@@ -2884,9 +2870,7 @@ pub struct SpecCheck {
     deprecated_grep_re: Regex,
     tmpfiles_macro_re: Regex,
     obsolete_scriptlet_macro_re: Regex,
-    parse_time_tag_re: Regex,
     parse_time_construct_re: Regex,
-    parse_time_include_re: Regex,
     buildroot_write_re: Regex,
     sed_in_place_re: Regex,
     rust_tier1_empty_test_re: Regex,
@@ -3136,9 +3120,7 @@ impl SpecCheck {
             deprecated_grep_re: deprecated_grep_re().clone(),
             tmpfiles_macro_re: tmpfiles_macro_re().clone(),
             obsolete_scriptlet_macro_re: obsolete_scriptlet_macro_re().clone(),
-            parse_time_tag_re: parse_time_tag_re().clone(),
             parse_time_construct_re: parse_time_construct_re().clone(),
-            parse_time_include_re: parse_time_include_re().clone(),
             buildroot_write_re: buildroot_write_re().clone(),
             sed_in_place_re: sed_in_place_re().clone(),
             rust_tier1_empty_test_re: rust_tier1_empty_test_re().clone(),
@@ -3978,7 +3960,9 @@ impl SpecCheck {
         // scriptlet sections keep the warning.
         if self.current_section == "description"
             || self.current_section == "changelog"
-            || (self.current_section == "package" && tag_named(line, &["Summary"]).is_some())
+            || (self.current_section == "package"
+                && tag_named(line, &["Summary"])
+                    .is_some_and(|tag| !tag.whitespace_before_qualifier))
         {
             return;
         }
@@ -4997,6 +4981,7 @@ impl SpecCheck {
         };
         if tag.indent != 0
             || tag.qualifier.is_some_and(str::is_empty)
+            || tag.whitespace_before_qualifier
             || tag.whitespace_before_colon
         {
             return;
@@ -5159,6 +5144,7 @@ impl SpecCheck {
     fn checkline_package_prereq(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
         if let Some(tag) = tag_named(line, &["PreReq"])
             && tag.indent == 0
+            && !tag.whitespace_before_qualifier
             && !tag.value.is_empty()
         {
             self.info(out, pkg, Level::Warning, "prereq-use", &[tag.value]);
@@ -5231,7 +5217,7 @@ impl SpecCheck {
         // The reference grammar: the `Req`/`Requires` family with
         // optional `Build`/`Pre` prefixes, an optional non-empty
         // qualifier, anchored at column zero, no whitespace
-        // before the colon.
+        // before the qualifier or the colon.
         if let Some(tag) = tag_named(
             line,
             &[
@@ -5246,6 +5232,7 @@ impl SpecCheck {
             ],
         ) && tag.indent == 0
             && tag.qualifier.is_none_or(|q| !q.is_empty())
+            && !tag.whitespace_before_qualifier
             && !tag.whitespace_before_colon
         {
             self.checkline_dep_list(pkg, out, "Requires", tag.value);
@@ -5268,7 +5255,7 @@ impl SpecCheck {
         let Some(tag) = tag_named(line, &["Requires"]) else {
             return;
         };
-        if tag.indent != 0 {
+        if tag.indent != 0 || tag.whitespace_before_qualifier {
             return;
         }
         let Some(qualifiers) = tag.qualifier else {
@@ -5308,6 +5295,7 @@ impl SpecCheck {
         if let Some(tag) = tag_named(line, &["Provides"])
             && tag.indent == 0
             && tag.qualifier.is_none_or(|q| !q.is_empty())
+            && !tag.whitespace_before_qualifier
             && !tag.whitespace_before_colon
         {
             self.checkline_dep_list(pkg, out, "Provides", tag.value);
@@ -6024,8 +6012,9 @@ impl SpecCheck {
         }
         let trimmed = line.trim();
         // `%include` directives are parse-time surface wherever they
-        // appear.
-        if self.parse_time_include_re.is_match(line).unwrap_or(false) {
+        // appear: the exact directive name, so `%includefoo`
+        // does not match.
+        if parse_directive_line(line).is_some_and(|directive| directive.name == "include") {
             self.info(
                 out,
                 pkg,
@@ -6038,7 +6027,16 @@ impl SpecCheck {
         if self.current_section != "package" {
             return;
         }
-        if !self.parse_time_tag_re.is_match(line).unwrap_or(false) {
+        // The tag shape this check reads: a bare or numbered
+        // tag with no qualifier, as the deleted pattern
+        // encoded -- a qualified (`Requires(post):`) or
+        // macro-numbered (`Patch%{n}:`) line is not judged
+        // here, and neither is a name carrying `_`/`-`, which
+        // is no tag name.
+        let Some(tag) = parse_tag_line(line) else {
+            return;
+        };
+        if tag.qualifier.is_some() || tag.number == TagNumber::Macro {
             return;
         }
         if self.parse_time_construct_re.is_match(line).unwrap_or(false) {
@@ -6584,10 +6582,21 @@ impl SpecCheck {
     /// the line is one. A definition whose value ends in a backslash
     /// opens a multi-line body, tracked by the caller.
     fn sc_collect_define(&mut self, line: &str) -> bool {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("%undefine")
-            && (rest.is_empty() || rest.starts_with([' ', '\t']))
+        // The exact directive name through the spec model
+        // (#1797), with the boundary the prefix reads
+        // encoded: end of line, or a space/tab after the
+        // name -- `%definefoo` is no definition, and neither
+        // is a bare `%define` whose line ends there.
+        let Some(directive) = parse_directive_line(line) else {
+            return false;
+        };
+        if !matches!(directive.name, "define" | "global" | "undefine")
+            || !(directive.rest.is_empty() || directive.rest.starts_with([' ', '\t']))
         {
+            return false;
+        }
+        let rest = directive.args;
+        if directive.name == "undefine" {
             let name_tok = rest.split_whitespace().next().unwrap_or("");
             let name = name_tok.split('(').next().unwrap_or("");
             if !name.is_empty() {
@@ -6595,16 +6604,6 @@ impl SpecCheck {
             }
             return true;
         }
-        let rest = trimmed
-            .strip_prefix("%define")
-            .or_else(|| trimmed.strip_prefix("%global"));
-        let Some(rest) = rest else {
-            return false;
-        };
-        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-            return false;
-        }
-        let rest = rest.trim_start();
         let name_tok = rest.split_whitespace().next().unwrap_or("");
         if name_tok.is_empty() {
             return true;
@@ -6627,9 +6626,23 @@ impl SpecCheck {
     /// Collect the main `Name:`/`Version:`/`Release:` tags, the base
     /// the subpackage names expand from.
     fn sc_collect_name_tags(&mut self, line: &str) {
-        for (tag, slot) in [("Name:", 0usize), ("Version:", 1), ("Release:", 2)] {
-            if let Some(v) = line.strip_prefix(tag) {
-                let tok = v.split_whitespace().next().unwrap_or("");
+        // The exact-case, column-zero, unqualified tag shape
+        // the prefix reads encoded (#1797): `Name :`,
+        // `name:`, an indented or qualified spelling collect
+        // nothing.
+        let Some(tag) = parse_tag_line(line) else {
+            return;
+        };
+        if tag.indent != 0
+            || tag.number != TagNumber::Bare
+            || tag.qualifier.is_some()
+            || tag.whitespace_before_colon
+        {
+            return;
+        }
+        for (name, slot) in [("Name", 0usize), ("Version", 1), ("Release", 2)] {
+            if tag.name == name {
+                let tok = tag.value.split_whitespace().next().unwrap_or("");
                 if tok.is_empty() {
                     return;
                 }
@@ -7074,7 +7087,10 @@ impl SpecCheck {
             return;
         }
         let trimmed = line.trim();
-        if trimmed.starts_with("%include") {
+        // The exact directive name (#1797): `%includefoo`
+        // generates nothing and does not make subpackage
+        // coverage undecidable.
+        if parse_directive_line(line).is_some_and(|directive| directive.name == "include") {
             self.sc_has_include = true;
             return;
         }
@@ -7246,8 +7262,10 @@ impl SpecCheck {
                 self.build_testing_on = true;
             }
         }
-        let trimmed = text.trim_start();
-        if (trimmed.starts_with("%define") || trimmed.starts_with("%global"))
+        // The exact directive name (#1797): a lookalike
+        // `%definefoo` disables nothing.
+        if parse_directive_line(text)
+            .is_some_and(|directive| matches!(directive.name, "define" | "global"))
             && text.contains("__spec_install_post")
             && text.contains("%{nil}")
         {
@@ -9896,6 +9914,79 @@ mod tests {
         assert_eq!(source_tag_value("Sourcefoo: foo.tar.gz"), None);
         assert_eq!(license_tag_value("license: MIT"), Some("MIT"));
         assert_eq!(license_tag_value("License(fr): MIT"), None);
+
+        // Whitespace before a qualifier (`Requires (post):`)
+        // is not the reference grammar at any qualifier-bearing
+        // site: the attached spelling fires, the spaced one
+        // stays quiet.
+        let tag = tag_named("Requires (post): foo", &["Requires"]).unwrap();
+        assert!(tag.whitespace_before_qualifier);
+        for (spec, check) in [
+            ("Name: foo\nPreReq(pre): none\n", "prereq-use"),
+            (
+                "Name: foo\nRequires(post): foo>=1.0\n",
+                "comparison-operator-in-deptoken",
+            ),
+            (
+                "Name: foo\nProvides(x): foo>=1.0\n",
+                "comparison-operator-in-deptoken",
+            ),
+            (
+                "Name: foo\nRequires(post): update-desktop-files\n",
+                "update-desktop-files-in-requires-post",
+            ),
+            (
+                "Name: foo\nBuildRequires(post): gcc-c++\n\
+                 BuildRequires: kf6-extra-cmake-modules\n",
+                "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
+            ),
+        ] {
+            assert!(
+                has(&run_mini(spec), check),
+                "{check} must fire for {spec:?}"
+            );
+            let spaced = spec.replacen('(', " (", 1);
+            assert!(
+                !has(&run_mini(&spaced), check),
+                "{check} must stay quiet for {spaced:?}"
+            );
+        }
+        // The Summary NBSP exemption likewise: an attached
+        // qualifier stays exempt, a spaced one warns.
+        assert!(!has(
+            &run_mini("Name: foo\nSummary(fr): hot\u{a0} latte\n"),
+            "non-break-space"
+        ));
+        assert!(has(
+            &run_mini("Name: foo\nSummary (fr): hot\u{a0} latte\n"),
+            "non-break-space"
+        ));
+
+        // The remaining tag/directive line readers (#1797):
+        // exact-case names, a real word boundary, and the
+        // column-zero / no-whitespace-before-colon shape the
+        // prefix reads encoded.
+        let mut check = SpecCheck::new(&config_mini());
+        assert!(check.sc_collect_define("%define foo bar"));
+        assert_eq!(check.sc_defines, [("foo".to_string(), "bar".to_string())]);
+        assert!(!check.sc_collect_define("%definefoo bar"));
+        assert!(!check.sc_collect_define("%define\n"));
+        assert!(check.sc_collect_define("  %global baz qux"));
+        assert!(check.sc_collect_define("%undefine foo"));
+        assert!(!check.sc_collect_define("%undefinefoo"));
+        check.sc_collect_name_tags("Name: foo");
+        assert_eq!(check.sc_main_name.as_deref(), Some("foo"));
+        let mut check = SpecCheck::new(&config_mini());
+        for line in [
+            "Name : foo",
+            "name: foo",
+            " Name: foo",
+            "Name(fr): foo",
+            "Name1: foo",
+        ] {
+            check.sc_collect_name_tags(line);
+            assert_eq!(check.sc_main_name, None, "{line:?}");
+        }
     }
 
     /// The Qt collectors (#1659, #1660) track sections through
@@ -13198,6 +13289,13 @@ exit 1"#,
             !has(&results, "subpackage-without-files"),
             "unexpected: {results:?}"
         );
+        // A lookalike directive is no `%include`: it does not
+        // make coverage undecidable (#1797).
+        let results = run_mini("Name: foo\n%includefoo x.inc\n%package libs\nSummary: l\n");
+        assert!(
+            has(&results, "subpackage-without-files"),
+            "unexpected: {results:?}"
+        );
         // The KMP template under %kernel_module_package.
         let results = run_mini(
             "Name: foo\n%kernel_module_package -n foo\n%package -n foo-kmp-default\nSummary: k\n",
@@ -15193,6 +15291,8 @@ exit 1"#,
             "Name: foo\nSummary: %{expand:%(echo hi)}\n",
             "Name: foo\nURL: %{load:/etc/foo}\n",
             "Name: foo\n%include /etc/foo.inc\n",
+            "Name: foo\n  %include /etc/foo.inc\n",
+            "Name: foo\nPatch0: %(foo)\n",
             "Name: foo\n%if %{suse_version} > 1500\nVersion: %(foo)\n%endif\n",
             "Name: foo\nVersion: 1.0%%%(date)\n",
             "Name: foo\nVersion: %%%(date)\n",
@@ -15230,6 +15330,13 @@ exit 1"#,
             "Name: foo\n%build\nmake %(foo)\n",
             "Name: foo\n%description\n%(foo)\n",
             "Name: foo\n%includefoo bar\n",
+            // A qualified or macro-numbered tag and a name
+            // carrying `_`/`-` are not the tag shape this
+            // check reads (#1797).
+            "Name: foo\nRequires(post): %(foo)\n",
+            "Name: foo\nPatch%{n}: %(foo)\n",
+            "Name: foo\nFoo_Bar: %(foo)\n",
+            "Name: foo\nFoo-Bar: %(foo)\n",
         ] {
             let results = run_mini(spec);
             assert!(
@@ -18770,6 +18877,24 @@ Patch0: foo.patch
             !has(&results, "negated-command-not-last"),
             "unexpected: {results:?}"
         );
+        // `%global` disables it too; lookalike directives do
+        // not (#1797).
+        let results = run_mini(
+            "Name: foo\n%global __spec_install_post %{nil}\n%install\nmake install\n! test -f x\n",
+        );
+        assert!(
+            !has(&results, "negated-command-not-last"),
+            "unexpected: {results:?}"
+        );
+        for directive in ["%definefoo", "%globalfoo"] {
+            let results = run_mini(&format!(
+                "Name: foo\n{directive} __spec_install_post %{{nil}}\n%install\nmake install\n! test -f x\n"
+            ));
+            assert!(
+                has(&results, "negated-command-not-last"),
+                "{directive}: {results:?}"
+            );
+        }
         // Before an %endif that more commands follow.
         let results = run_mini("Name: foo\n%prep\n%if 1\n! grep -q a b\n%endif\necho ok\n");
         assert!(
