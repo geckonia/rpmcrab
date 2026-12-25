@@ -395,9 +395,12 @@ fn qt_line_continues(line: &str) -> bool {
 /// `%define`/`%global` line, as a braced
 /// `%{define:`/`%{global:` span, or on a continued
 /// definition body line, judged by the spec model's
-/// `macro_spans` opener. A bare multiline span
-/// (`%{expand:` on its own line) swallows nothing in rpm:
-/// the lines it covers are live spec text, so a
+/// `macro_spans` opener; a continuation on a body line
+/// carries past the span's closing brace, so the line
+/// after `foo}\` is still definition body even when the
+/// opener line did not itself continue. A bare
+/// multiline span (`%{expand:` on its own line) swallows
+/// nothing in rpm: the lines it covers are live spec text, so a
 /// `Requires:` there is reported, a `%package` there opens
 /// its preamble, a qmldir path there is a `%files` entry
 /// and a conditional there is a live conditional, as
@@ -484,14 +487,15 @@ fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
             span_index += 1;
         }
         if body_line {
-            // Body text mutates nothing. A continued
-            // `%define` body runs while each body line itself
-            // continues; a definition span runs to its
-            // closer, and a backslash inside it opens no
-            // body of its own.
-            if macro_body {
-                macro_body = qt_line_continues(line);
-            }
+            // Body text mutates no section state. The body
+            // runs while each body line itself continues: a
+            // plain continued `%define` body, and a
+            // definition span whose closing line continues
+            // past the brace, alike. A continuation inside
+            // a span that stays open carries only to lines
+            // the span already covers, so it opens no body
+            // past the closer.
+            macro_body = qt_line_continues(line);
             states.push(QtLineState {
                 kind: QtLineKind::Body,
                 possible,
@@ -10465,14 +10469,14 @@ mod tests {
         // the main preamble again, and `rpmspec -q --requires`
         // reports the dependency.
         assert_eq!(
-            requires(&[
+            collect_plain_requires(&lines(&[
                 "%if 0",
                 "%prep",
                 "%else",
                 "Requires: qt6-sql-sqlite",
                 "%endif",
-            ]),
-            ["qt6-sql-sqlite"]
+            ])),
+            (vec!["qt6-sql-sqlite".to_string()], Some(4))
         );
         // After `%endif` every arm's ending is possible,
         // whichever arm carries the section header, and a
@@ -10715,8 +10719,8 @@ mod tests {
         // scriptlet the `%package` line is macro text, the
         // heredoc `Requires:` stays shell, and `rpmspec -q`
         // reports only `/bin/sh`.
-        assert!(
-            requires(&[
+        assert_eq!(
+            collect_plain_requires(&lines(&[
                 "%description",
                 "desc",
                 "%triggerin -- bar",
@@ -10725,8 +10729,8 @@ mod tests {
                 "cat <<EOF",
                 "Requires: qt6-sql-sqlite",
                 "EOF",
-            ])
-            .is_empty()
+            ])),
+            (Vec::<String>::new(), None)
         );
         // A header, a `Requires:` line or a qmldir path inside
         // a continued `%define`/`%global` body, in any section,
@@ -10874,6 +10878,78 @@ mod tests {
         // A span opened on a continued `%define` body line
         // is definition text too, past the body's end.
         assert!(requires(&["%define unused \\", "%{expand:", "Requires: prose", "}"]).is_empty());
+        // A continuation on the line that closes a
+        // definition span carries past the closing brace,
+        // even when the opener line itself did not continue:
+        // the next line is still definition body, so
+        // `rpmspec -q --requires` reports only `real`, and
+        // the anchor is that first real line. The carried
+        // body runs while each line continues; an even
+        // trailing backslash run ends it, as in a plain
+        // continued body.
+        assert_eq!(
+            collect_plain_requires(&lines(&[
+                "%define unused %{expand:",
+                "foo}\\",
+                "Requires: qt6-sql-sqlite",
+                "Requires: real",
+            ])),
+            (vec!["real".to_string()], Some(4))
+        );
+        assert_eq!(
+            requires(&[
+                "%global unused %{expand:",
+                "foo}\\",
+                "Requires: qt6-sql-sqlite\\",
+                "Requires: alsofake",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&[
+                "%define unused %{expand:",
+                "foo}\\\\",
+                "Requires: qt6-sql-sqlite",
+                "Requires: real",
+            ]),
+            ["qt6-sql-sqlite", "real"]
+        );
+        assert_eq!(
+            own_uris(&[
+                "%files",
+                "%define unused %{expand:",
+                "foo}\\",
+                entry,
+                "%{_qt6_qmldir}/org/kde/bar/",
+            ]),
+            ["org.kde.bar"]
+        );
+        // A span opened on the carried line is definition
+        // text too, and the same closing continuation inside
+        // a bare span swallows only the carried line.
+        assert_eq!(
+            requires(&[
+                "%define unused %{expand:",
+                "foo}\\",
+                "%{expand:",
+                "Requires: qt6-sql-sqlite",
+                "}",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
+        assert_eq!(
+            requires(&[
+                "%{expand:",
+                "%define unused %{expand:",
+                "foo}\\",
+                "Requires: qt6-sql-sqlite",
+                "}",
+                "Requires: real",
+            ]),
+            ["real"]
+        );
 
         // A bare multiline span swallows nothing: in the
         // preamble the covered `Requires:` is reported, as
