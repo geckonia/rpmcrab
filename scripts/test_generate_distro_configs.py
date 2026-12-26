@@ -2134,6 +2134,76 @@ def test_apply_digest_adjudications_adds_arch_exclusion():
     assert out3 == text and log3 == [], (out3, log3)
 
 
+def _qsnapper_stanza(bug, conf_hash):
+    return (
+        '[[FileDigestGroup]]\n'
+        'package  = "qsnapper"\n'
+        'note     = "GUI tool for managing snapper snapshots. This is '
+        'for the daemon implementing privileged operations."\n'
+        f'bug      = "{bug}"\n'
+        'type     = "dbus"\n'
+        '[[FileDigestGroup.digests]]\n'
+        'path     = "/usr/share/dbus-1/system-services/'
+        'com.presire.qsnapper.Operations.service"\n'
+        'digester = "shell"\n'
+        'hash     = "df81a398c7eefc077a3fb155785e79dbce7c0da60aa7207f7'
+        'fa9de5ed4440824"\n'
+        '[[FileDigestGroup.digests]]\n'
+        'path     = "/usr/share/dbus-1/system.d/'
+        'com.presire.qsnapper.Operations.conf"\n'
+        'digester = "xml"\n'
+        f'hash     = "{conf_hash}"\n'
+    )
+
+
+def test_apply_digest_adjudications_merges_qsnapper_stanzas():
+    """The duplicate qsnapper stanzas merge into the 1.4.x record (#1803).
+
+    Factory ships qsnapper 1.4.x, whose Operations.conf digest is the
+    bsc#1288229 stanza's; the bsc#1261537 stanza records the pre-1.4
+    conf. The merge lives in the adjudication machinery, not in a
+    hand edit of the vendored file, so the daily sync keeps it.
+    """
+    old = _qsnapper_stanza(
+        "bsc#1261537",
+        "4ebd3fcf900e113e6d7a9a1e95ff7b32c4ab177723b8660030917313113a58ea",
+    )
+    new = _qsnapper_stanza(
+        "bsc#1288229",
+        "9f285cc77c7b39ab5b826268a8d60a54286458f31e06dbaac52863027ab0ee00",
+    )
+    text = (
+        old
+        + "\n# TODO: merge with entry above once qsnapper 1.4.x is "
+          "in Factory\n"
+        + new
+    )
+    out, log = gen.apply_digest_adjudications(text, "dbus-services.toml")
+    assert out.count('package  = "qsnapper"') == 1, out
+    assert 'bugs     = ["bsc#1261537", "bsc#1288229"]' in out, out
+    assert "9f285cc77c7b39ab5b826268a8d60a54286458f31e06dbaac52863027ab0ee00" in out, out
+    assert "4ebd3fcf900e113e6d7a9a1e95ff7b32c4ab177723b8660030917313113a58ea" not in out, out
+    assert "TODO" not in out, out
+    assert len(log) == 1 and "qsnapper" in log[0] and "1803" in log[0], log
+    # Idempotent, and a no-op for files without a merge entry.
+    out2, log2 = gen.apply_digest_adjudications(out, "dbus-services.toml")
+    assert out2 == out and log2 == [], (out2, log2)
+    out3, log3 = gen.apply_digest_adjudications(text, "sysctl-whitelist.toml")
+    assert out3 == text and log3 == [], (out3, log3)
+    # A lone stanza is never dropped: without the surviving record
+    # the superseded one stays, and mismatched path sets do not merge.
+    out4, log4 = gen.apply_digest_adjudications(old, "dbus-services.toml")
+    assert out4 == old and log4 == [], (out4, log4)
+    mismatched = text.replace(
+        "com.presire.qsnapper.Operations.conf",
+        "com.presire.qsnapper.Other.conf",
+        1,
+    )
+    out5, log5 = gen.apply_digest_adjudications(
+        mismatched, "dbus-services.toml")
+    assert out5 == mismatched and log5 == [], (out5, log5)
+
+
 # ---------------------------------------------------------------------------
 # fetch exhaustion: a dedicated exit code, never confused with drift
 # ---------------------------------------------------------------------------

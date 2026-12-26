@@ -289,8 +289,9 @@
 #   UseVersionInChangelog: dropped 'UseVersionInChangelog = false' from opensuse/opensuse.toml
 #
 # Adjudicated digest records (Factory content decides;
-# see DIGEST_ADJUDICATIONS):
+# see DIGEST_ADJUDICATIONS / DIGEST_STANZA_MERGES):
 #   digest: adjudicated dbus-services.toml record for cups path /usr/share/dbus-1/system.d/cups.conf to the Factory-shipped hash set (issue #760)
+#   digest: merged duplicate dbus-services.toml stanzas for qsnapper into the bsc#1288229 record, superseding bsc#1261537 (issue #1803)
 #   digest: excluded sysctl-whitelist.toml record for aaa_base path /usr/lib/sysctl.d/50-pid-max.conf on arches ix86, arm (issue #1524)
 #
 # Kept Filters entries (whole-finding suppressions kept

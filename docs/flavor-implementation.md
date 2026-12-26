@@ -41,9 +41,10 @@ packages' rpmlintrc files) and the 59 `BlockedFilters`. Its security
 data covers the varlink locations and `/usr/etc/sudoers.d`, and its
 digest records carry the hash sets Factory ships:
 `DIGEST_ADJUDICATIONS` in the generator holds the records adjudicated
-from Factory corpus content, applied at generation time and by the
-daily whitelist sync, so the vendored records carry the Factory
-hashes by construction.
+from Factory corpus content, and `DIGEST_STANZA_MERGES` the duplicate
+stanzas merged once their version transition lands in Factory; both
+apply at generation time and in the daily whitelist sync, so the
+vendored records carry the Factory hashes by construction.
 
 Three jobs keep the set current: `distro-config-sync` refreshes the
 vendored files from upstream monthly, with the `python-drift` job comparing

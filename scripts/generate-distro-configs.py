@@ -17,7 +17,9 @@ the flavor deliberately does not run, strips the
 ``BadnessThreshold`` line from the flavor config (see
 strip_badness_threshold; upstream's ``scoring.toml`` is not vendored
 at all — issue #699), applies the Factory-adjudicated digest records
-(see DIGEST_ADJUDICATIONS), and stamps provenance.
+(see DIGEST_ADJUDICATIONS), merges duplicate digest stanzas whose
+version transition has landed in Factory (see DIGEST_STANZA_MERGES),
+and stamps provenance.
 
 The checked-in files are the build's source of truth; this script runs by hand
 and in CI (drift check + monthly refresh), never at build time.
@@ -203,6 +205,29 @@ DIGEST_ARCH_EXCLUSIONS = {
     ): ["ix86", "arm"],
 }
 
+# Duplicate digest stanzas upstream carries for one package while a
+# version transition is in flight (issue #1803): two stanzas name the
+# same package set and digest paths, differing only in the hashes of
+# the files that changed. Once Factory ships the newer version, the
+# older stanza is superseded and the pair merges into the newer
+# stanza, carrying both bug references. qsnapper: Factory ships
+# 1.4.x, whose Operations.conf digest is the bsc#1288229 stanza's;
+# the bsc#1261537 stanza records the pre-1.4 conf. Keys are
+# (filename, frozenset(packages)); values are (superseded bug,
+# surviving bug). Applied by generate() when vendoring and by the
+# daily sync's plan_merge to both sides of a merge, like
+# DIGEST_ADJUDICATIONS, so neither path can silently restore the
+# duplicate. The merge fires only when both stanzas are present with
+# identical digest path sets; a lone stanza passes through unchanged,
+# so an upstream that merges or drops a stanza itself needs no edit
+# here beyond retiring the entry.
+DIGEST_STANZA_MERGES = {
+    ("dbus-services.toml", frozenset({"qsnapper"})): (
+        "bsc#1261537",
+        "bsc#1288229",
+    ),
+}
+
 
 def _segment_digest_entries(lines):
     """Segment digest-entry text for adjudication.
@@ -349,10 +374,133 @@ def _apply_digest_arch_exclusions(text, filename):
     return "".join(out), log
 
 
+def _apply_digest_stanza_merges(text, filename):
+    """Merge duplicate digest stanzas named in DIGEST_STANZA_MERGES.
+
+    Returns (text, log lines). The superseded stanza is dropped and
+    the surviving stanza's `bug =` line becomes a `bugs = [...]` list
+    carrying both references; a leading TODO comment on the surviving
+    stanza (the merge TODO the entry resolves) is dropped with it.
+    Both stanzas must be present, in the same table, with identical
+    digest path sets; anything else passes through unchanged, so the
+    pass is idempotent and a lone stanza is never dropped.
+    """
+    targets = {
+        pkgs: bugs
+        for (fn, pkgs), bugs in DIGEST_STANZA_MERGES.items()
+        if fn == filename
+    }
+    if not targets:
+        return text, []
+
+    lines = text.splitlines(keepends=True)
+    # Stanza blocks: a [[Table]] header (not a .digests sub-table)
+    # plus everything up to the next stanza; comment/blank lines
+    # preceding a stanza attach to it, the file header stays raw.
+    blocks = []  # (table or None, lines)
+    starts = [
+        i for i, ln in enumerate(lines)
+        if re.match(r"\s*\[\[([A-Za-z0-9_]+)\]\]\s*$", ln)
+    ]
+    if not starts:
+        return text, []
+    bounds = [starts[0]]
+    for start in starts[1:]:
+        i = start
+        while i > 0 and (
+            not lines[i - 1].strip()
+            or lines[i - 1].strip().startswith("#")
+        ):
+            i -= 1
+        bounds.append(max(i, bounds[-1] + 1))
+    if bounds[0]:
+        blocks.append((None, lines[:bounds[0]]))
+    for n, start in enumerate(starts):
+        end = bounds[n + 1] if n + 1 < len(bounds) else len(lines)
+        table = re.match(
+            r"\s*\[\[([A-Za-z0-9_]+)\]\]\s*$", lines[start]
+        ).group(1)
+        blocks.append((table, lines[bounds[n]:end]))
+
+    def stanza_facts(block):
+        packages = set()
+        bugs = []
+        paths = []
+        for ln in block:
+            if ln.strip().startswith("#"):
+                continue
+            pm = re.match(r'\s*package\s*=\s*"([^"]+)"', ln)
+            if pm:
+                packages.add(pm.group(1))
+            pm = re.match(r"\s*packages\s*=\s*\[([^\]]*)\]", ln)
+            if pm:
+                packages.update(re.findall(r'"([^"]+)"', pm.group(1)))
+            bm = re.match(r'\s*bug\s*=\s*"([^"]+)"', ln)
+            if bm:
+                bugs.append(bm.group(1))
+            bm = re.match(r"\s*bugs\s*=\s*\[([^\]]*)\]", ln)
+            if bm:
+                bugs.extend(re.findall(r'"([^"]+)"', bm.group(1)))
+            pm = re.match(r'\s*path\s*=\s*"([^"]+)"', ln)
+            if pm:
+                paths.append(pm.group(1))
+        return frozenset(packages), bugs, sorted(paths)
+
+    log = []
+    drop = set()
+    replace = {}
+    for pkgs, (superseded, surviving) in targets.items():
+        facts = [stanza_facts(block) if table else None
+                 for table, block in blocks]
+        old = [i for i, f in enumerate(facts)
+               if f and f[0] == pkgs and f[1] == [superseded]]
+        new = [i for i, f in enumerate(facts)
+               if f and f[0] == pkgs and f[1] == [surviving]]
+        if len(old) != 1 or len(new) != 1:
+            continue
+        if blocks[old[0]][0] != blocks[new[0]][0]:
+            continue
+        if not facts[old[0]][2] or facts[old[0]][2] != facts[new[0]][2]:
+            continue
+        block = [
+            ln for ln in blocks[new[0]][1]
+            if not (ln.strip().startswith("#") and "TODO" in ln)
+        ]
+        for j, ln in enumerate(block):
+            bm = re.match(r'(\s*)bug(\s*)=(\s*)"[^"]+"(\s*)$',
+                          ln.rstrip("\n"))
+            if bm:
+                indent, pad, _sp, _tail = bm.groups()
+                eq_col = len(indent) + len("bug") + len(pad)
+                bugs_pad = " " * max(eq_col - len(indent) - len("bugs"), 1)
+                newline = "\n" if ln.endswith("\n") else ""
+                block[j] = (
+                    f'{indent}bugs{bugs_pad}= '
+                    f'["{superseded}", "{surviving}"]{newline}'
+                )
+                break
+        drop.add(old[0])
+        replace[new[0]] = block
+        log.append(
+            f"digest: merged duplicate {filename} stanzas for "
+            f"{', '.join(sorted(pkgs))} into the {surviving} record, "
+            f"superseding {superseded} (issue #1803)"
+        )
+    if not drop:
+        return text, log
+    out = []
+    for idx, (_table, block) in enumerate(blocks):
+        if idx in drop:
+            continue
+        out.extend(replace.get(idx, block))
+    return "".join(out), log
+
+
 def apply_digest_adjudications(text, filename):
     """Rewrite digest records named in DIGEST_ADJUDICATIONS to the
-    adjudicated hash sets, and add `exclude_arches` lines for records
-    named in DIGEST_ARCH_EXCLUSIONS. Returns (text, log lines).
+    adjudicated hash sets, add `exclude_arches` lines for records
+    named in DIGEST_ARCH_EXCLUSIONS, and merge duplicate stanzas
+    named in DIGEST_STANZA_MERGES. Returns (text, log lines).
 
     A record is identified by its file, the owning stanza's package
     set and the digest entry's path. Digest entries are
@@ -361,7 +509,7 @@ def apply_digest_adjudications(text, filename):
     to carry exactly the adjudicated hashes. Text with no adjudicated
     record in it passes through byte-identical.
     """
-    log = []
+    text, log = _apply_digest_stanza_merges(text, filename)
     targets = {}
     for (fn, pkgs, path), hashes in DIGEST_ADJUDICATIONS.items():
         if fn == filename:
@@ -3338,7 +3486,7 @@ def generate(ref_dir=None, pins=None):
     if adjudicated_log:
         provenance.append("#")
         provenance.append("# Adjudicated digest records (Factory content decides;")
-        provenance.append("# see DIGEST_ADJUDICATIONS):")
+        provenance.append("# see DIGEST_ADJUDICATIONS / DIGEST_STANZA_MERGES):")
         seen_adjudicated = set()
         for entry in adjudicated_log:
             if entry not in seen_adjudicated:

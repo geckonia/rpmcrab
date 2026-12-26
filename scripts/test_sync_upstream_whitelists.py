@@ -611,6 +611,67 @@ def test_digest_adjudication_no_phantom_update():
     assert new is None
 
 
+def _qsnapper_stanza(bug, conf_hash):
+    return (
+        '[[FileDigestGroup]]\n'
+        'package  = "qsnapper"\n'
+        f'bug      = "{bug}"\n'
+        'type     = "dbus"\n'
+        '[[FileDigestGroup.digests]]\n'
+        'path     = "/usr/share/dbus-1/system.d/'
+        'com.presire.qsnapper.Operations.conf"\n'
+        'digester = "xml"\n'
+        f'hash     = "{conf_hash}"\n'
+    )
+
+
+QSNAPPER_DUPLICATE = (
+    _qsnapper_stanza(
+        "bsc#1261537",
+        "4ebd3fcf900e113e6d7a9a1e95ff7b32c4ab177723b8660030917313113a58ea",
+    )
+    + "\n# TODO: merge with entry above once qsnapper 1.4.x is "
+      "in Factory\n"
+    + _qsnapper_stanza(
+        "bsc#1288229",
+        "9f285cc77c7b39ab5b826268a8d60a54286458f31e06dbaac52863027ab0ee00",
+    )
+)
+QSNAPPER_MERGED = (
+    '[[FileDigestGroup]]\n'
+    'package  = "qsnapper"\n'
+    'bugs     = ["bsc#1261537", "bsc#1288229"]\n'
+    'type     = "dbus"\n'
+    '[[FileDigestGroup.digests]]\n'
+    'path     = "/usr/share/dbus-1/system.d/'
+    'com.presire.qsnapper.Operations.conf"\n'
+    'digester = "xml"\n'
+    'hash     = "9f285cc77c7b39ab5b826268a8d60a54286458f31e06dbaac528630'
+    '27ab0ee00"\n'
+)
+
+
+def test_digest_stanza_merge_no_phantom_readd():
+    """Merged local vs duplicate upstream: no re-add, no change (#1803)."""
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        DBUS_HEADER + QSNAPPER_MERGED, DBUS_HEADER + QSNAPPER_DUPLICATE,
+        set(), filename="dbus-services.toml", gen_mod=gen)
+    assert not changed, (added, updated, removed)
+    assert new is None
+
+
+def test_digest_stanza_merge_repairs_duplicate_local():
+    """A duplicate local pair is merged by the sync (#1803)."""
+    changed, new, added, updated, removed, skipped = sync.plan_merge(
+        DBUS_HEADER + QSNAPPER_DUPLICATE, DBUS_HEADER + QSNAPPER_DUPLICATE,
+        set(), filename="dbus-services.toml", gen_mod=gen)
+    assert changed
+    assert new.count('package  = "qsnapper"') == 1, new
+    assert 'bugs     = ["bsc#1261537", "bsc#1288229"]' in new, new
+    assert "TODO" not in new, new
+    assert added == 0 and updated == [] and removed == []
+
+
 def _rpm_grant(findings):
     paths = ('["/usr/lib64/librpm.so.10.2.1", '
              '"/usr/lib64/librpmio.so.10.2.1", '

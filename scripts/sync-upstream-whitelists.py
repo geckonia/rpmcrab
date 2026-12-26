@@ -12,9 +12,10 @@ This is a SMART merge, not a blind copy:
   upstream, and a local record with an upstream twin is never
   removed as gone upstream.
 - Digest records adjudicated from Factory content (the generator's
-  DIGEST_ADJUDICATIONS) are applied to both sides before merging, so a
-  stale upstream record never re-enters and a corrected local record
-  never reads as an update.
+  DIGEST_ADJUDICATIONS) and duplicate-stanza merges whose version
+  transition has landed in Factory (DIGEST_STANZA_MERGES) are applied
+  to both sides before merging, so a stale upstream record never
+  re-enters and a corrected local record never reads as an update.
 - Existing stanzas are updated in place when upstream changes them
   (matched by full normalized stanza text).
 - Stanzas upstream deleted are removed and reported (never silently).
@@ -262,9 +263,10 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
     never read as "delete everything".
 
     When filename and gen_mod are given, the generator's
-    DIGEST_ADJUDICATIONS are applied to both texts first: upstream's
-    stale record and the local adjudicated record then compare equal,
-    and the merged output carries the adjudicated hashes.
+    DIGEST_ADJUDICATIONS and DIGEST_STANZA_MERGES are applied to both
+    texts first: upstream's stale record and the local adjudicated
+    record then compare equal, and the merged output carries the
+    adjudicated hashes.
     """
     if not upstream_text.strip():
         raise RuntimeError(
