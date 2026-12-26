@@ -27,6 +27,7 @@ permissions:
 concurrency:
   group: upstream-config-watch
   cancel-in-progress: false
+  queue: max
 
 jobs:
   watch:

@@ -27,6 +27,7 @@ permissions:
 concurrency:
   group: stem-table-staleness
   cancel-in-progress: false
+  queue: max
 
 jobs:
   staleness:
