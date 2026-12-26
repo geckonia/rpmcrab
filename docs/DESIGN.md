@@ -995,6 +995,8 @@ from package contents; both go through helpers with golden tests. `cargo-deny`
 2. **Spellcheck backend** — decided at Wave 1: degrades gracefully by
    default (`spelling-error` is not emitted; ledgered in
    `tests/parity/divergences.toml`).
-3. **rpmdb read fidelity** — confirm `rpm -q` output gives every tag the
-   installed-mode checks need, or whether a small ndb reader is warranted later
-   (spike at M2).
+3. **rpmdb read fidelity** — installed mode reads the full rpmdb header
+   through librpm (`db::Db::find`/`find_glob` in `pkg/installed.rs`) and
+   feeds it through the same `Pkg::build` construction as a package file.
+   No `rpm -q` subprocess and no ndb reader. An unreadable rpmdb looks
+   like an empty one (ledgered in `tests/parity/divergences.toml`).
