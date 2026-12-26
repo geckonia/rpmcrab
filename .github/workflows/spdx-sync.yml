@@ -26,6 +26,7 @@ permissions:
 concurrency:
   group: spdx-sync
   cancel-in-progress: false
+  queue: max
 
 jobs:
   refresh:

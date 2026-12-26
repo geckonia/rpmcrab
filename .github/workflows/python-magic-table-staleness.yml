@@ -21,6 +21,7 @@ permissions:
 concurrency:
   group: python-magic-table-staleness
   cancel-in-progress: false
+  queue: max
 
 jobs:
   staleness:

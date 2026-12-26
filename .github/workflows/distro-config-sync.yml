@@ -18,6 +18,7 @@ permissions:
 concurrency:
   group: distro-config-sync
   cancel-in-progress: false
+  queue: max
 
 jobs:
   refresh:

@@ -32,13 +32,16 @@ on:
 permissions:
   contents: read
 
-# One refresh at a time; a superseded run is cancelled. The guarded
-# resource is the one shared lockfile-refresh branch, so the group is
-# the workflow name only — a per-ref group would let a manual dispatch
-# on another branch run concurrently and race the branch push / PR.
+# One refresh at a time; a scheduled run is never cancelled and a
+# dispatch queues behind it (queue: max keeps the pending run
+# instead of replacing it). The guarded resource is the one shared
+# lockfile-refresh branch, so the group is the workflow name only —
+# a per-ref group would let a manual dispatch on another branch run
+# concurrently and race the branch push / PR.
 concurrency:
   group: ${{ github.workflow }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   refresh:
