@@ -1,4 +1,4 @@
-//! `AlternativesCheck` — update-alternatives / libalternatives usage.
+//! `AlternativesCheck` — libalternatives usage.
 //!
 //! Ported from `rpmlint/checks/AlternativesCheck.py`. Findings:
 //! `package-supports-libalternatives`, `alts-requirement-missed`,
@@ -6,13 +6,10 @@
 //! `libalternatives-conf-not-found`, `wrong-entry-format`,
 //! `multiple-entries`, `binary-entry-value-not-found`, `double-entries`,
 //! `man-entry-value-not-found`, `wrong-tag-found`,
-//! `wrong-or-missed-binary-entry`, `package-supports-update-alternatives`,
-//! `update-alternatives-requirement-missing`,
-//! `update-alternatives-post-call-missing`,
-//! `update-alternatives-postun-call-missing`, `alternative-link-missing`,
-//! `alternative-link-not-ghost`, `alternative-generic-name-missing`,
-//! `alternative-generic-name-not-symlink`.
-
+//! `wrong-or-missed-binary-entry`.
+//!
+//! The check keys on libalternatives presence only: a package using
+//! update-alternatives draws no finding from it.
 use std::path::Path;
 
 use fancy_regex::Regex;
@@ -24,7 +21,6 @@ use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::Pkg;
 use crate::pkg::pkgfile::{is_reg, is_symlink};
-use librpm::Tag;
 use std::sync::OnceLock;
 
 pub struct AlternativesCheck;
@@ -36,193 +32,9 @@ fn libalternatives_conf_re() -> &'static Regex {
     })
 }
 
-/// One extracted alternative registration: `(link, name)`, where `name`
-/// is the alternative name update-alternatives keys the
-/// `/etc/alternatives` link by.
-type LinkName = (String, String);
-
 impl AlternativesCheck {
     pub fn new(_config: &Config) -> Self {
         Self
-    }
-
-    fn requirement_regex() -> &'static Regex {
-        static REQUIREMENT_REGEX: OnceLock<Regex> = OnceLock::new();
-        REQUIREMENT_REGEX.get_or_init(|| {
-            Regex::new(r"^(/usr/s?bin/|%\{?_s?bindir\}?/)?update-alternatives$")
-                .expect("static regex")
-        })
-    }
-
-    fn install_regex() -> &'static Regex {
-        static INSTALL_REGEX: OnceLock<Regex> = OnceLock::new();
-        INSTALL_REGEX.get_or_init(|| {
-            Regex::new(r"--install\s+(?P<link>\S+)\s+(?P<name>\S+)\s+(\S+)\s+(\S+)")
-                .expect("static regex")
-        })
-    }
-
-    fn slave_regex() -> &'static Regex {
-        static SLAVE_REGEX: OnceLock<Regex> = OnceLock::new();
-        SLAVE_REGEX.get_or_init(|| {
-            Regex::new(r"--slave\s+(?P<link>\S+)\s+(\S+)\s+(\S+)").expect("static regex")
-        })
-    }
-
-    /// Normalize a scriptlet: join backslash-newlines, strip quotes, keep
-    /// only lines mentioning `update-alternatives`.
-    fn normalize_script(script: &str) -> Vec<String> {
-        let script = script.replace("\\\n", "");
-        let script = script.replace(['"', '\''], "");
-        script
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.contains("update-alternatives"))
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// `(install_binaries: link -> name, slave_binaries: link -> name)`.
-    fn find_binaries(lines: &[String]) -> (Vec<LinkName>, Vec<LinkName>) {
-        let install_re = Self::install_regex();
-        let slave_re = Self::slave_regex();
-        let mut install = Vec::new();
-        let mut slaves = Vec::new();
-        for line in lines {
-            if let Some(caps) = install_re.captures(line).ok().flatten() {
-                let link = caps
-                    .get(1)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default();
-                let name = caps
-                    .get(2)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default();
-                // The reference keys install_binaries by link: a repeated
-                // --install for the same link overwrites, it never duplicates.
-                if let Some(entry) = install.iter_mut().find(|(l, _)| *l == link) {
-                    entry.1 = name;
-                } else {
-                    install.push((link, name));
-                }
-            }
-            for caps in slave_re.captures_iter(line).flatten() {
-                if let Some(m) = caps.get(1) {
-                    let name = caps
-                        .get(2)
-                        .map(|n| n.as_str().to_string())
-                        .unwrap_or_default();
-                    slaves.push((m.as_str().to_string(), name));
-                }
-            }
-        }
-        (install, slaves)
-    }
-
-    /// Whether an extracted alternative link still carries a shell
-    /// variable reference (`$i`, `${lib}`, `$bin`): the `--install` /
-    /// `--slave` line sits inside a shell loop, so the link is a
-    /// template, not a literal path -- no shipped file can carry that
-    /// name. The file-list validation below looks links up in the
-    /// package's file list literally, so it cannot judge a template;
-    /// the phase checks keep using the install set unchanged.
-    fn link_is_template(link: &str) -> bool {
-        link.contains('$')
-    }
-
-    /// Whether the package actually registers an alternative with
-    /// update-alternatives: it ships an `/etc/alternatives` entry, or
-    /// its `%post` installs (or slaves) at least one link — the install
-    /// set computed by this check itself. A package whose scriptlets
-    /// only mention the tool to remove or inspect legacy registrations
-    /// (the post-libalternatives cleanup shape: `--remove`,
-    /// `--remove-all`, `--display`) registers nothing, so the
-    /// informational `package-supports-update-alternatives` marker
-    /// does not apply to it. The presence gate and every error finding
-    /// are unaffected: they still run for such packages.
-    fn registers_update_alternatives(
-        has_etc_alternatives: bool,
-        install: &[(String, String)],
-        slaves: &[(String, String)],
-    ) -> bool {
-        has_etc_alternatives || !install.is_empty() || !slaves.is_empty()
-    }
-
-    /// Validate the `%post` phase. Returns the install binaries found.
-    fn check_post_phase(lines: &[String]) -> Result<Vec<(String, String)>, &'static str> {
-        if lines.is_empty() {
-            return Err("update-alternatives-post-call-missing");
-        }
-        let (install, _) = Self::find_binaries(lines);
-        if install.is_empty() {
-            return Err("update-alternatives-post-call-missing");
-        }
-        Ok(install)
-    }
-
-    /// Binaries from `install` missing a `--remove` line in postun.
-    fn check_postun_phase(lines: &[String], install: &[(String, String)]) -> Vec<String> {
-        if lines.is_empty() {
-            return install.iter().map(|(_, n)| n.clone()).collect();
-        }
-        let mut missing: Vec<String> = install.iter().map(|(_, n)| n.clone()).collect();
-        for binary in missing.clone() {
-            // The terminator cannot be `\b`: a name ending in a non-word
-            // character (tolua++) has no word boundary before the
-            // whitespace that follows it, so the reference's pattern
-            // never credits its --remove line. Require the name to end
-            // the token instead — whitespace, a command separator, a
-            // closing paren (a --remove inside a command substitution
-            // can end the line), or end of line — which also refuses
-            // the reference's false credit for a name that is a proper
-            // prefix of the removed one (tolua+ is not removed by a
-            // tolua++ line).
-            let name = fancy_regex::escape(&binary);
-            // The name comes from the package's own %post lines, so
-            // an uncompilable pattern must not panic the run: skip
-            // the credit, the shape `check_binary` uses for the
-            // libalternatives conf pattern.
-            if let Ok(re) = Regex::new(&format!(r"--remove\s+{}(?=\s|$|[;|&)])", name))
-                && lines.iter().any(|l| is_match(&re, l))
-            {
-                missing.retain(|b| b != &binary);
-            }
-        }
-        missing
-    }
-
-    /// The `%postun` phase: report what `%post` installed that `%postun`
-    /// never removes (the bare package-level finding when `%postun` has
-    /// no update-alternatives line at all). An empty install set stays
-    /// silent: there is no removal for `%postun` to owe, where the
-    /// reference reports the bare finding unconditionally — vacuous for
-    /// packages whose `%post` only cleans up legacy registrations and
-    /// for packages present only through shipped `/etc/alternatives`
-    /// files.
-    fn check_postun(pkg: &Pkg, postun: &str, install: &[(String, String)], out: &mut Filter) {
-        if install.is_empty() {
-            return;
-        }
-        let postun_lines = Self::normalize_script(postun);
-        if postun_lines.is_empty() {
-            add_info(
-                out,
-                Level::Error,
-                pkg,
-                "update-alternatives-postun-call-missing",
-                &[],
-            );
-            return;
-        }
-        for binary in Self::check_postun_phase(&postun_lines, install) {
-            add_info(
-                out,
-                Level::Error,
-                pkg,
-                "update-alternatives-postun-call-missing",
-                &[&binary],
-            );
-        }
     }
 
     /// The libalternatives file-list checks (directory presence, conf content).
@@ -505,7 +317,6 @@ impl Check for AlternativesCheck {
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
-        // libalternatives
         let has_libalts = pkg
             .files
             .iter()
@@ -515,149 +326,25 @@ impl Check for AlternativesCheck {
                 .iter()
                 .chain(pkg.prereq.iter())
                 .any(|r| r.name == "alts");
-        if has_libalts {
-            add_info(
-                out,
-                Level::Info,
-                pkg,
-                "package-supports-libalternatives",
-                &[],
-            );
-            if !pkg
-                .requires
-                .iter()
-                .chain(pkg.prereq.iter())
-                .any(|r| r.name == "alts")
-            {
-                add_info(out, Level::Error, pkg, "alts-requirement-missed", &[]);
-            }
-            Self::check_libalternatives_filelist(pkg, out);
-        }
-
-        let post = pkg.tag_str(Tag::POSTIN).unwrap_or_default();
-        let postun = pkg.tag_str(Tag::POSTUN).unwrap_or_default();
-
-        let has_etc_alternatives = pkg
-            .files
-            .iter()
-            .any(|f| f.name.starts_with("/etc/alternatives"));
-        let has_ua = has_etc_alternatives
-            || post.contains("update-alternatives")
-            || postun.contains("update-alternatives");
-        if !has_ua {
+        if !has_libalts {
             return;
         }
-        let post_lines = Self::normalize_script(&post);
-        let (install_binaries, slaves) = Self::find_binaries(&post_lines);
-        if Self::registers_update_alternatives(has_etc_alternatives, &install_binaries, &slaves) {
-            add_info(
-                out,
-                Level::Info,
-                pkg,
-                "package-supports-update-alternatives",
-                &[],
-            );
-            // C3: use itself is an error -- the skill's HARD RULE is to
-            // convert update-alternatives to libalternatives on sight.
-            // The shared-command-pair exception (convert both sides
-            // together) cannot be judged from one package, so the
-            // description carries it instead of the predicate.
-            add_info(out, Level::Error, pkg, "update-alternatives-use", &[]);
-        }
-
+        add_info(
+            out,
+            Level::Info,
+            pkg,
+            "package-supports-libalternatives",
+            &[],
+        );
         if !pkg
-            .prereq
+            .requires
             .iter()
-            .any(|r| is_match(Self::requirement_regex(), &r.name))
+            .chain(pkg.prereq.iter())
+            .any(|r| r.name == "alts")
         {
-            add_info(
-                out,
-                Level::Error,
-                pkg,
-                "update-alternatives-requirement-missing",
-                &[],
-            );
+            add_info(out, Level::Error, pkg, "alts-requirement-missed", &[]);
         }
-
-        let install = match Self::check_post_phase(&post_lines) {
-            Ok(install) => install,
-            Err(finding) => {
-                add_info(out, Level::Error, pkg, finding, &[]);
-                Vec::new()
-            }
-        };
-
-        Self::check_postun(pkg, &postun, &install, out);
-
-        // File list validation: the reference walks slaves before installs.
-        // Template links (shell loops) name no literal path, so the
-        // literal file-list lookups skip them; their concrete expansions
-        // are the package's own shipped files, judged when a literal
-        // --install line names them.
-        let (_, slaves) = Self::find_binaries(&post_lines);
-        let file_names: Vec<&str> = pkg.files.iter().map(|f| f.name.as_str()).collect();
-        for (binary, name) in slaves
-            .iter()
-            .chain(install.iter())
-            .filter(|entry| !Self::link_is_template(&entry.0))
-        {
-            let binary = binary.as_str();
-            let name = name.as_str();
-            let link_base = Path::new(binary)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let etc_alt = format!("/etc/alternatives/{link_base}");
-            if !file_names.contains(&etc_alt.as_str()) {
-                // update-alternatives keys the link it creates by the
-                // registration's name, not by the generic link's basename;
-                // when the two differ the package ships the link under
-                // its registered name (arch-suffixed provider names,
-                // renamed session links, slave names). A %ghost at
-                // /etc/alternatives/<name> for the same registration is
-                // the link this finding looks for, so it is credited.
-                // The reference derives the path from the basename and
-                // fires anyway (ledgered divergence).
-                let named_alt = format!("/etc/alternatives/{name}");
-                let shipped_under_name = name != link_base
-                    && file_names.contains(&named_alt.as_str())
-                    && pkg.ghost_files.contains(&named_alt);
-                if !shipped_under_name {
-                    add_info(
-                        out,
-                        Level::Error,
-                        pkg,
-                        "alternative-link-missing",
-                        &[&etc_alt],
-                    );
-                }
-            } else if !pkg.ghost_files.contains(&etc_alt) {
-                add_info(
-                    out,
-                    Level::Error,
-                    pkg,
-                    "alternative-link-not-ghost",
-                    &[&etc_alt],
-                );
-            }
-            match pkg.files.iter().find(|f| f.name == binary) {
-                None => add_info(
-                    out,
-                    Level::Error,
-                    pkg,
-                    "alternative-generic-name-missing",
-                    &[binary],
-                ),
-                Some(pf) if !is_symlink(pf.mode) => add_info(
-                    out,
-                    Level::Error,
-                    pkg,
-                    "alternative-generic-name-not-symlink",
-                    &[binary],
-                ),
-                _ => {}
-            }
-        }
+        Self::check_libalternatives_filelist(pkg, out);
     }
 }
 
@@ -666,217 +353,6 @@ mod tests {
     use super::*;
     use crate::color::Color;
     use crate::pkg::pkgfile::PkgFile;
-
-    #[test]
-    fn install_line_is_parsed() {
-        let lines =
-            vec!["update-alternatives --install /usr/bin/foo foo /usr/bin/foo-1.0 10".to_string()];
-        let (install, slaves) = AlternativesCheck::find_binaries(&lines);
-        assert_eq!(
-            install,
-            vec![("/usr/bin/foo".to_string(), "foo".to_string())]
-        );
-        assert!(slaves.is_empty());
-    }
-
-    #[test]
-    fn slave_lines_are_parsed() {
-        let lines = vec!["update-alternatives --install /usr/bin/foo foo /usr/bin/foo-1.0 10 --slave /usr/bin/bar bar /usr/bin/bar-1.0".to_string()];
-        let (install, slaves) = AlternativesCheck::find_binaries(&lines);
-        assert_eq!(install.len(), 1);
-        assert_eq!(
-            slaves,
-            vec![("/usr/bin/bar".to_string(), "bar".to_string())]
-        );
-    }
-
-    #[test]
-    fn template_link_is_detected() {
-        // Loop-carried spellings seen in the corpus: db48-utils ($i),
-        // compatlibopenblas (${lib}), python-ctranslate2 ($bin).
-        assert!(AlternativesCheck::link_is_template("/usr/bin/db_$i"));
-        assert!(AlternativesCheck::link_is_template("/usr/lib64/${lib}"));
-        assert!(AlternativesCheck::link_is_template("/usr/bin/$bin"));
-        assert!(!AlternativesCheck::link_is_template("/usr/bin/foo"));
-        assert!(!AlternativesCheck::link_is_template(
-            "/usr/share/man/man1/foo.1.gz"
-        ));
-    }
-
-    #[test]
-    fn template_install_line_extracts_template_link() {
-        // The extraction itself is unchanged (the phase checks judge the
-        // install set as before); only the file-list lookups skip it.
-        let lines = vec![
-            "update-alternatives --install /usr/bin/$bin $bin /usr/bin/$bin-3.13 1313".to_string(),
-        ];
-        let (install, slaves) = AlternativesCheck::find_binaries(&lines);
-        assert_eq!(
-            install,
-            vec![("/usr/bin/$bin".to_string(), "$bin".to_string())]
-        );
-        assert!(slaves.is_empty());
-    }
-
-    #[test]
-    fn supports_marker_needs_a_registration() {
-        let install = vec![("/usr/bin/foo".to_string(), "foo".to_string())];
-        let slaves = vec![("/usr/bin/bar".to_string(), "bar".to_string())];
-        // A shipped /etc/alternatives entry is a registration even
-        // when %post installs nothing (the sibling-split shape).
-        assert!(AlternativesCheck::registers_update_alternatives(
-            true,
-            &[],
-            &[]
-        ));
-        // An --install in %post registers; so does a lone --slave.
-        assert!(AlternativesCheck::registers_update_alternatives(
-            false,
-            &install,
-            &[]
-        ));
-        assert!(AlternativesCheck::registers_update_alternatives(
-            false,
-            &[],
-            &slaves
-        ));
-        // Scriptlet mentions that only remove or inspect legacy
-        // registrations register nothing: no marker.
-        assert!(!AlternativesCheck::registers_update_alternatives(
-            false,
-            &[],
-            &[]
-        ));
-    }
-
-    #[test]
-    fn cleanup_only_post_install_set_is_empty() {
-        // The decidable core of the supports marker: the check's own
-        // parser finds no install or slave in a cleanup-only %post.
-        let lines = vec![
-            "if [ -x /usr/sbin/update-alternatives ]; then".to_string(),
-            "update-alternatives --display foo >/dev/null 2>&1 && update-alternatives --remove-all foo"
-                .to_string(),
-            "update-alternatives --remove foo /usr/bin/foo-1.0".to_string(),
-        ];
-        let (install, slaves) = AlternativesCheck::find_binaries(&lines);
-        assert!(install.is_empty());
-        assert!(slaves.is_empty());
-    }
-
-    #[test]
-    fn normalize_joins_continuations_and_strips_quotes() {
-        let script = "update-alternatives \\\n  --install \"/usr/bin/foo\" foo /usr/bin/foo-1.0 10\necho done\n";
-        let lines = AlternativesCheck::normalize_script(script);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("--install /usr/bin/foo"));
-        assert!(!lines[0].contains('"'));
-    }
-
-    #[test]
-    fn empty_post_reports_missing() {
-        assert!(AlternativesCheck::check_post_phase(&[]).is_err());
-    }
-
-    #[test]
-    fn post_without_install_reports_missing() {
-        let lines = vec!["update-alternatives --remove foo /usr/bin/foo-1.0".to_string()];
-        assert!(AlternativesCheck::check_post_phase(&lines).is_err());
-    }
-
-    #[test]
-    fn postun_missing_remove_is_found() {
-        let install = vec![("/usr/bin/foo".to_string(), "foo".to_string())];
-        let missing = AlternativesCheck::check_postun_phase(&[], &install);
-        assert_eq!(missing, vec!["foo".to_string()]);
-    }
-
-    #[test]
-    fn postun_with_remove_is_quiet() {
-        let install = vec![("/usr/bin/foo".to_string(), "foo".to_string())];
-        let lines = vec!["update-alternatives --remove foo /usr/bin/foo-1.0".to_string()];
-        let missing = AlternativesCheck::check_postun_phase(&lines, &install);
-        assert!(missing.is_empty());
-    }
-
-    #[test]
-    fn postun_remove_of_plus_suffixed_name_is_credited() {
-        let install = vec![("/usr/bin/tolua++".to_string(), "tolua++".to_string())];
-        let lines = vec!["update-alternatives --remove tolua++ /usr/bin/toluapp-5.1".to_string()];
-        let missing = AlternativesCheck::check_postun_phase(&lines, &install);
-        assert!(missing.is_empty());
-    }
-
-    #[test]
-    fn postun_remove_paren_terminated_is_credited() {
-        let install = vec![("/usr/bin/foo".to_string(), "foo".to_string())];
-        let lines = vec!["x=$(update-alternatives --remove foo)".to_string()];
-        let missing = AlternativesCheck::check_postun_phase(&lines, &install);
-        assert!(missing.is_empty());
-    }
-
-    #[test]
-    fn postun_remove_of_longer_name_does_not_credit_prefix() {
-        // A word-ending installed name: the reference's `\b` credits
-        // the longer removed name (`a`->`+` is a boundary), the
-        // token-end form does not.
-        let install = vec![("/usr/bin/tolua".to_string(), "tolua".to_string())];
-        let lines = vec!["update-alternatives --remove tolua++ /usr/bin/toluapp-5.1".to_string()];
-        let missing = AlternativesCheck::check_postun_phase(&lines, &install);
-        assert_eq!(missing, vec!["tolua".to_string()]);
-    }
-
-    #[test]
-    fn postun_remove_of_suffixed_word_name_does_not_credit() {
-        // `foo` -> `-` is a word boundary (the reference credits it)
-        // but not a token end, so the removal of `foo-bar` does not
-        // credit the installed `foo`.
-        let install = vec![("/usr/bin/foo".to_string(), "foo".to_string())];
-        let lines = vec!["update-alternatives --remove foo-bar /usr/bin/foo-bar-1.0".to_string()];
-        let missing = AlternativesCheck::check_postun_phase(&lines, &install);
-        assert_eq!(missing, vec!["foo".to_string()]);
-    }
-
-    fn postun_results(postun: &str, install: &[(&str, &str)]) -> Vec<(String, String)> {
-        let dir = tempfile::tempdir().expect("tmpdir");
-        let pkg = libalternatives_pkg(dir.path(), &[]);
-        let config = Config::default();
-        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
-        let install: Vec<(String, String)> = install
-            .iter()
-            .map(|(l, n)| (l.to_string(), n.to_string()))
-            .collect();
-        AlternativesCheck::check_postun(&pkg, postun, &install, &mut out);
-        out.results().to_vec()
-    }
-
-    #[test]
-    fn postun_phase_silent_when_post_installed_nothing() {
-        // Presence without an install (a cleanup-only %post, or only
-        // shipped /etc/alternatives files): no removal is owed however
-        // %postun looks.
-        let results = postun_results("", &[]);
-        assert!(!has(&results, "update-alternatives-postun-call-missing"));
-        let results = postun_results("update-alternatives --remove foo /usr/bin/foo-1.0", &[]);
-        assert!(!has(&results, "update-alternatives-postun-call-missing"));
-    }
-
-    #[test]
-    fn postun_phase_reports_when_install_is_never_removed() {
-        let results = postun_results("", &[("/usr/bin/foo", "foo")]);
-        assert_eq!(
-            results
-                .iter()
-                .filter(|(n, _)| n == "update-alternatives-postun-call-missing")
-                .count(),
-            1
-        );
-        let results = postun_results(
-            "update-alternatives --remove bar /usr/bin/bar-1.0",
-            &[("/usr/bin/foo", "foo")],
-        );
-        assert!(has(&results, "update-alternatives-postun-call-missing"));
-    }
 
     fn libalternatives_pkg(dir: &std::path::Path, confs: &[(&str, &str)]) -> Pkg {
         // `confs`: (conf file name, conf content). Writes each conf under
@@ -929,6 +405,30 @@ mod tests {
 
     fn has(results: &[(String, String)], name: &str) -> bool {
         results.iter().any(|(n, _)| n == name)
+    }
+
+    /// A package present only through update-alternatives shapes — an
+    /// `/etc/alternatives` entry and a generic-name symlink, with no
+    /// libalternatives content and no `alts` requirement — draws no
+    /// finding: the presence gate keys on libalternatives.
+    #[test]
+    fn update_alternatives_only_package_draws_no_findings() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let mut pkg = libalternatives_pkg(dir.path(), &[]);
+        pkg.files.push(PkgFile {
+            name: "/etc/alternatives/foo".to_string(),
+            mode: 0o120777,
+            linkto: "/usr/bin/foo-1.0".to_string(),
+            ..Default::default()
+        });
+        pkg.files.push(PkgFile {
+            name: "/usr/bin/foo".to_string(),
+            mode: 0o120777,
+            linkto: "/etc/alternatives/foo".to_string(),
+            ..Default::default()
+        });
+        let results = findings_for(&pkg);
+        assert!(results.is_empty(), "expected no findings: {results:?}");
     }
 
     #[test]
@@ -1090,14 +590,6 @@ mod tests {
             !has(&results, "empty-libalternatives-directory"),
             "uncompilable pattern should skip the finding: {results:?}"
         );
-    }
-
-    #[test]
-    fn requirement_regex_matches_paths() {
-        let re = AlternativesCheck::requirement_regex();
-        assert!(is_match(re, "update-alternatives"));
-        assert!(is_match(re, "/usr/bin/update-alternatives"));
-        assert!(!is_match(re, "update-alternatives-foo"));
     }
 
     /// `alts-requirement-missed`: a package shipping libalternatives content

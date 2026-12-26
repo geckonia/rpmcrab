@@ -21,13 +21,6 @@ since = "0.1.0"
 case = "global"
 check = "AlternativesCheck"
 kind = "detail"
-reason = "Staged `--explain` text for `update-alternatives-postun-call-missing` said the `--install` being undone was done in postun; the check undoes installs collected from the `%post` phase (verified in `checks/alternatives.rs`), so the text claimed the wrong phase. Fixed to `post`."
-since = "0.1.0"
-
-[[divergence]]
-case = "global"
-check = "AlternativesCheck"
-kind = "detail"
 reason = "Staged `--explain` text for `libalternatives-conf-not-found` was ungrammatical. Reworded: the libalternatives configuration file defined in the package file section was not found."
 since = "0.1.0"
 
@@ -35,7 +28,7 @@ since = "0.1.0"
 case = "global"
 check = "AlternativesCheck"
 kind = "detail"
-reason = "Port-only `--explain` descriptions for `double-entries`, `package-supports-libalternatives`, `package-supports-update-alternatives`: the reference emits these findings but ships no descriptions."
+reason = "Port-only `--explain` descriptions for `double-entries` and `package-supports-libalternatives`: the reference emits these findings but ships no descriptions."
 since = "0.1.0"
 
 [[divergence]]
@@ -64,52 +57,67 @@ upstream = "https://github.com/plusky/rpmcrab/issues/932"
 
 [[divergence]]
 case = "global"
-check = "AlternativesCheck"
-kind = "detail"
-reason = "Staged `--explain` texts for `update-alternatives-post-call-missing` and `update-alternatives-postun-call-missing` were garbled (`install all the configuration`, `remove all the configuration for each individual --install binary`). Reworded: the package does not call update-alternatives --install in the %post phase to register its alternatives / --remove in the %postun phase for each --install that was done in %post."
-since = "0.4.1"
+check = "package-supports-update-alternatives"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `package-supports-update-alternatives`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
+
+[[divergence]]
+case = "global"
+check = "update-alternatives-requirement-missing"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `update-alternatives-requirement-missing`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
+
+[[divergence]]
+case = "global"
+check = "update-alternatives-post-call-missing"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `update-alternatives-post-call-missing`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
 
 [[divergence]]
 case = "global"
 check = "update-alternatives-postun-call-missing"
-kind = "behaviour"
-reason = "Fix-and-diverge: the %postun phase runs only when the %post phase collected at least one --install. The reference calls its postun check unconditionally for every package passing the presence gate and reports the bare package-level finding whenever %postun carries no update-alternatives line, even when %post installed nothing — there is then no --remove the package could owe. The vacuous arm covers packages whose %post only cleans up legacy registrations (the JDK and Node.js families' existence-guarded cleanup lines, kept after their move to libalternatives) and packages present only through shipped /etc/alternatives files. Measured over a 1,961-package Tumbleweed candidate universe (every /etc/alternatives or libalternatives shipper plus the name families): this gate alone takes the tag from 57 findings to 9 (the token-end --remove credit in the companion entry takes it from 9 to 5, the five remaining being genuine un-removed installs: fakeroot, makewhat, python3-openqa_review, python313-mutagen, python314-mutagen), and every other AlternativesCheck tag is unchanged on the same scan (update-alternatives-requirement-missing 81, update-alternatives-post-call-missing 50). Pinned by postun_phase_silent_when_post_installed_nothing and postun_phase_reports_when_install_is_never_removed in alternatives.rs."
-since = "0.4.1"
-
-[[divergence]]
-case = "global"
-check = "update-alternatives-postun-call-missing"
-kind = "behaviour"
-reason = "Fix-and-diverge: a %postun --remove line is credited when the installed name ends the token (followed by whitespace, a command separator, or end of line), not on the reference's trailing word-boundary. A name ending in a non-word character has no word boundary before the whitespace that follows it, so the reference never credits the toluapp packages' --remove tolua++ line and reports all four (5.1, 5.3, 5.4, 5.5) for a removal they perform. The token-end form also refuses the reference's false credit for an installed name that is a proper prefix of the removed one. On the same 1,961-package scan this credit takes the tag from 9 findings (the count after the empty-install gate in the companion entry) to 5. Pinned by postun_remove_of_plus_suffixed_name_is_credited, postun_remove_of_longer_name_does_not_credit_prefix and postun_remove_of_suffixed_word_name_does_not_credit in alternatives.rs."
-since = "0.4.1"
-
-[[divergence]]
-case = "global"
-check = "AlternativesCheck"
-kind = "behaviour"
-reason = "Fix-and-diverge: the file-list validation skips an extracted alternative link that still contains a shell variable reference ($i, ${lib}, $bin). Such a link comes from an --install/--slave line inside a shell loop and is a template, not a literal path: no shipped file can carry that name, so the reference's literal lookup always reports alternative-generic-name-missing (and alternative-link-missing for the derived /etc/alternatives/<basename>) for a path that is never registered. Factory corpus (2026-10-26): exactly 6 such links among 1,945 extracted install/slave links -- db48-utils (/usr/bin/db_$i), compatlibopenblas_openmp0/pthreads0/serial0 (/usr/lib64/${lib}) and python313/314-ctranslate2 (/usr/bin/$bin) -- and every concrete expansion of those loops ships its /etc/alternatives ghost and its generic symlink. The install set is unchanged, so the %post/%postun phase findings judge the template entries exactly as the reference does; only the file-list lookups, which need a literal path, skip them. A literal link whose generic name is not shipped keeps firing both findings. Pinned by template_link_is_detected and template_install_line_extracts_template_link in alternatives.rs and alternatives_template_link_draws_no_filelist_findings in wave6_entry.rs."
-since = "0.4.1"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `update-alternatives-postun-call-missing`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
 
 [[divergence]]
 case = "global"
 check = "alternative-link-missing"
-kind = "behaviour"
-reason = "The reference derives the /etc/alternatives path this finding demands from the generic link's basename, but update-alternatives keys the link it creates by the registration's name (the --install/--slave second argument). When the two differ -- arch-suffixed provider names (libblas.so.3 registered as libblas.so.3_x86_64), renamed session links (/usr/share/xsessions/default.desktop registered as default-xsession.desktop), slave names (/usr/share/sip/PyQt5 registered as pyqt5-sip) -- the package ships the link as %ghost under its registered name and both implementations report it missing. rpmcrab credits a %ghost at /etc/alternatives/<name> for the same registration, decidable from the package's own scriptlets and file list; the finding survives whenever the name-keyed link is absent or shipped as a non-ghost. Measured on the live Factory set: 12 of 22 findings are this shape (BLAS/LAPACK providers 7, session providers 3, PyQt5 2), and the reference fires all 12. Pinned by alternatives_named_link_shipped_as_ghost_is_credited in wave6_entry.rs."
-since = "0.4.1"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `alternative-link-missing`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
 
 [[divergence]]
 case = "global"
-check = "AlternativesCheck"
-kind = "behaviour"
-reason = "The `package-supports-update-alternatives` marker fires only when the package registers an alternative: it ships an /etc/alternatives entry, or its %post installs or slaves at least one link (the install set this check itself computes). The reference emits the marker on any presence signal, including packages whose scriptlets only remove or inspect legacy registrations left over from a libalternatives migration -- the java and nodejs families and the remove-only deregistration packages, 45 packages in the Tumbleweed corpus, register nothing with update-alternatives. The presence gate and all error findings for such packages are unchanged. Pinned by supports_marker_needs_a_registration and cleanup_only_post_install_set_is_empty in alternatives.rs and by the wave6 entry test alternatives_cleanup_only_has_no_supports_marker."
-since = "0.4.1"
+check = "alternative-link-not-ghost"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `alternative-link-not-ghost`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
 
 [[divergence]]
 case = "global"
-check = "update-alternatives-use"
-kind = "behaviour"
-reason = "A new `update-alternatives-use` error fires exactly where the `package-supports-update-alternatives` Info marker fires -- the package registers an alternative with update-alternatives (it ships an /etc/alternatives entry, or its %post installs or slaves at least one link): the skill's HARD RULE is to convert update-alternatives to libalternatives on sight. The shared-command-pair exception cannot be judged from one package, so it is carried in the description instead of the predicate. The frozen 2.10.0 reference has no such check."
-since = "0.4.5"
+check = "alternative-generic-name-missing"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `alternative-generic-name-missing`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
+
+[[divergence]]
+case = "global"
+check = "alternative-generic-name-not-symlink"
+kind = "missing"
+reason = "Deliberate removal (issue #1691): update-alternatives is deprecated and packages convert to libalternatives, so rpmcrab does not emit `alternative-generic-name-not-symlink`. AlternativesCheck validates libalternatives presence and content only; a package using update-alternatives draws no finding from it. The reference still emits it."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1691"
 
 [[divergence]]
 case = "global"

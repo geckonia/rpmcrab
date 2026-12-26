@@ -1,35 +1,3 @@
-alternative-generic-name-not-symlink="""
-The update-alternative generic-name is not a symlink pointing to
-%{_sysconfdir}/alternatives/$(basename generic-name).
-"""
-alternative-link-not-ghost="""
-The %{_sysconfdir}/alternatives/$(basename generic-name) link exists but is
-not marked as ghost. Mark it as %ghost.
-"""
-alternative-link-missing="""
-The file %{_sysconfdir}/alternatives/$(basename generic-name) is missing
-in the file list. Mark it as %ghost and add it to the file list.
-"""
-alternative-generic-name-missing="""
-The update-alternatives generic name is not in the filelist. Create it as
-a symlink to %{_sysconfdir}/alternatives/$(basename generic-name) and add it
-to the file list.
-"""
-update-alternatives-requirement-missing="""
-The package does not have update-alternatives in Requires(post) or
-Requires(postun). This is needed for the proper scriptlet execution.
-"""
-update-alternatives-post-call-missing="""
-The package does not call update-alternatives --install in the %post
-phase to register its alternatives.
-"""
-update-alternatives-postun-call-missing="""
-The package does not call update-alternatives --remove in the %postun
-phase for each --install that was done in %post.
-"""
-update-alternatives-use="""
-The package still uses update-alternatives. Convert it to libalternatives on sight: ship the config and drop the %post/%postun scriptlets. If this is one side of a shared-command pair, convert both sides together instead -- converting one side alone creates an installcheck conflict. Packages that still build targets without alts keep the dual path until those targets drop.
-"""
 alts-requirement-missed="""
 The package does not require package alts, needed for libalternatives.
 """
@@ -60,14 +28,9 @@ Binary entry in libalternatives configuration file has no corresponding package 
 wrong-tag-found="""
 Unknown tag in libalternatives configuration file.
 """
-
-
 double-entries="""
 The alternatives entry is defined more than once. Keep a single definition.
 """
 package-supports-libalternatives="""
 The package supports libalternatives for managing alternative implementations.
-"""
-package-supports-update-alternatives="""
-The package supports update-alternatives for managing alternative implementations.
 """
