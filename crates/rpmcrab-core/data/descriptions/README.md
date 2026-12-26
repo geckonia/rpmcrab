@@ -115,7 +115,8 @@ Provenance, verified against the pinned reference (`84848c0`):
   `superfluous-%clean-section` entry, which adds that a `%clean`
   body removing files beside the buildroot is not reported.
   Ledgered in `tests/parity/divergences.toml`.
-- `AlternativesCheck.toml` (besides its one port-only entry above),
+- `AlternativesCheck.toml` (minus the dropped update-alternatives
+  entries, issue #1691),
   `FileDigestCheck.toml`, `FilelistCheck.toml`
   (minus the dropped `filelist-forbidden-xinetd-configuration` entry),
   `FilesCheck.toml`, `KMPPolicyCheck.toml`,
@@ -132,9 +133,15 @@ Provenance, verified against the pinned reference (`84848c0`):
   scriptlet phase, self-contradictory sentences, ungrammatical wording);
   each fix is a deliberate `kind="detail"` divergence, ledgered in
   `tests/parity/divergences.toml`.
-- `AlternativesCheck.toml` — the reference file, plus the port-only
-  `update-alternatives-use` entry. The reference has no such finding, so
-  `--explain` would print `Unknown message` for it; ledgered in
+- `AlternativesCheck.toml` — the reference file, minus the
+  update-alternatives entries dropped with their findings (issue #1691):
+  `alternative-generic-name-missing`,
+  `alternative-generic-name-not-symlink`, `alternative-link-missing`,
+  `alternative-link-not-ghost`,
+  `package-supports-update-alternatives`,
+  `update-alternatives-post-call-missing`,
+  `update-alternatives-postun-call-missing` and
+  `update-alternatives-requirement-missing`. Ledgered in
   `tests/parity/divergences.toml`.
 - `SharedLibraryPolicyCheck.toml` — the reference file, plus the
   port-only `shlib-policy-obsoletes-sibling` and

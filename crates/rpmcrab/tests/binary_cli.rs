@@ -2799,15 +2799,15 @@ fn rpmlintrc_discovery_without_any_rc_is_a_no_op_830() {
     assert_eq!(out.status.code(), Some(64), "stdout: {stdout}");
 }
 
-/// `--explain`: staged `AlternativesCheck.toml` resolves `alternative-generic-name-not-symlink` instead of "Unknown message".
+/// `--explain`: staged `AlternativesCheck.toml` resolves `alts-requirement-missed` instead of "Unknown message".
 #[test]
 fn explain_staged_alternatives_check() {
-    let out = rpmcrab(&["-e", "alternative-generic-name-not-symlink"]);
+    let out = rpmcrab(&["-e", "alts-requirement-missed"]);
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         stdout,
-        "alternative-generic-name-not-symlink:\nThe update-alternative generic-name is not a symlink pointing to\n%{_sysconfdir}/alternatives/$(basename generic-name).\n\n\n",
+        "alts-requirement-missed:\nThe package does not require package alts, needed for libalternatives.\n\n\n",
         "exact --explain stdout",
     );
     assert!(out.stderr.is_empty());
@@ -3316,15 +3316,16 @@ fn explain_staged_tmpfiles_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `AlternativesCheck.toml` entry `update-alternatives-postun-call-missing` pins the fixed wording.
+/// `--explain`: a dropped update-alternatives finding has no staged
+/// description and resolves as unknown.
 #[test]
-fn explain_reworded_update_alternatives_postun_call_missing() {
-    let out = rpmcrab(&["-e", "update-alternatives-postun-call-missing"]);
+fn explain_dropped_update_alternatives_use_is_unknown() {
+    let out = rpmcrab(&["-e", "update-alternatives-use"]);
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         stdout,
-        "update-alternatives-postun-call-missing:\nThe package does not call update-alternatives --remove in the %postun phase\nfor each --install that was done in %post.\n\n\n",
+        "update-alternatives-use:\nUnknown message, please report a bug if the description should be present.\n\n\n",
         "exact --explain stdout",
     );
     assert!(out.stderr.is_empty());

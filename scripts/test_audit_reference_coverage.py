@@ -562,30 +562,6 @@ def test_classify_bashisms_is_scoped_to_the_named_function():
     assert len(got) == 2, got
 
 
-ALTERNATIVES_RS = """\
-impl AlternativesCheck {
-    fn check_post_phase(lines: &[String]) -> Result<Vec<(String, String)>, &'static str> {
-        if lines.is_empty() {
-            return Err("update-alternatives-post-call-missing");
-        }
-        let unrelated = "not-a-finding";
-        Ok(vec![])
-    }
-}
-"""
-
-
-def test_check_post_phase_resolves_its_err_literal():
-    # alternatives.rs emits `finding` from an Err(..) returned by
-    # check_post_phase; the site is only resolvable through the Err literal.
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "alternatives.rs")
-        _write(path, ALTERNATIVES_RS)
-        src = open(path, encoding="utf-8").read()
-    assert audit.fn_err_literals(src, "check_post_phase") == [
-        "update-alternatives-post-call-missing"]
-
-
 SYSTEMD_INSTALL_RS = """\
 impl SystemdInstallCheck {
     fn check_unit(
@@ -818,20 +794,6 @@ def test_rust_filelist_messages_absent_toml_is_empty_not_fatal():
 # The dynamic_sites table has no silent fallback
 # ---------------------------------------------------------------------------
 
-ALT_CHECK_BINARY = """
-    fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
-        let post_lines = Vec::new();
-        let install = match Self::PRODUCER(&post_lines) {
-            Ok(install) => install,
-            Err(finding) => {
-                add_info(out, Level::Error, pkg, finding, &[]);
-                return;
-            }
-        };
-    }
-"""
-
-
 def _port(files):
     """audit_port over a synthetic checks dir."""
     with tempfile.TemporaryDirectory() as d:
@@ -841,15 +803,16 @@ def _port(files):
         return audit.audit_port(checks)
 
 
-def _alt_port(producer):
-    return _port({"alternatives.rs":
-                  ALTERNATIVES_RS.replace("check_post_phase", producer)
-                  + ALT_CHECK_BINARY.replace("PRODUCER", producer)})
+def _menu_xdg_port(producer):
+    return _port({"menu_xdg.rs":
+                  (MENU_XDG_RS + MENU_XDG_CHECK_BINARY).replace(
+                      "parse_desktop", producer)})
 
 
 def test_dynamic_site_resolves_through_the_named_producer():
-    by_module, unresolved = _alt_port("check_post_phase")
-    assert by_module["alternatives"] == {"update-alternatives-post-call-missing"}
+    by_module, unresolved = _menu_xdg_port("parse_desktop")
+    assert by_module["menu_xdg"] == {"desktopfile-missing-header",
+                                      "invalid-desktopfile"}
     assert unresolved == [], unresolved
 
 
@@ -857,10 +820,10 @@ def test_renamed_producer_makes_the_site_unresolved():
     # The property the table must have: no defaulting. Rename the producing
     # function and the name is NOT silently covered by anything -- it turns
     # into an UNRESOLVED entry, which exits 1 and says "review by hand".
-    by_module, unresolved = _alt_port("check_post_phase_v2")
-    assert by_module["alternatives"] == set(), by_module["alternatives"]
+    by_module, unresolved = _menu_xdg_port("parse_desktop_v2")
+    assert by_module["menu_xdg"] == set(), by_module["menu_xdg"]
     assert len(unresolved) == 1, unresolved
-    assert unresolved[0][0] == "alternatives.rs", unresolved
+    assert unresolved[0][0] == "menu_xdg.rs", unresolved
     assert unresolved[0][2] == "finding", unresolved
 
 
@@ -1001,6 +964,10 @@ def test_stale_check_catches_name_keyed_entry():
         "%ifarch-applied-patch",
         "InitScriptCheck",
         "LSBCheck",
+        "alternative-generic-name-missing",
+        "alternative-generic-name-not-symlink",
+        "alternative-link-missing",
+        "alternative-link-not-ghost",
         "configure-without-libdir-spec",
         "cross-directory-hard-link",
         "description-use-invalid-word",
@@ -1060,6 +1027,7 @@ def test_stale_check_catches_name_keyed_entry():
         "one-line-command-in-%verifyscript",
         "only-non-binary-in-usr-lib",
         "outside-libdir-files",
+        "package-supports-update-alternatives",
         "perl-temp-file",
         "post-without-tmpfile-creation",
         "postin-without-ghost-file-creation",
@@ -1085,6 +1053,9 @@ def test_stale_check_catches_name_keyed_entry():
         "symlink-crontab-file",
         "symlink-should-be-absolute",
         "uncompressed-zip",
+        "update-alternatives-post-call-missing",
+        "update-alternatives-postun-call-missing",
+        "update-alternatives-requirement-missing",
         "unversioned-explicit-obsoletes",
         "unversioned-explicit-provides",
         "use-of-RPM_SOURCE_DIR",
