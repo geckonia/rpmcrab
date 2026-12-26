@@ -8,10 +8,6 @@
 /// Every (check, tag) pair the inventory derives, sorted by check then tag.
 #[rustfmt::skip]
 pub static CHECK_TAGS: &[(&str, &str)] = &[
-    ("AlternativesCheck", "alternative-generic-name-missing"),
-    ("AlternativesCheck", "alternative-generic-name-not-symlink"),
-    ("AlternativesCheck", "alternative-link-missing"),
-    ("AlternativesCheck", "alternative-link-not-ghost"),
     ("AlternativesCheck", "alts-requirement-missed"),
     ("AlternativesCheck", "binary-entry-value-not-found"),
     ("AlternativesCheck", "double-entries"),
@@ -20,11 +16,6 @@ pub static CHECK_TAGS: &[(&str, &str)] = &[
     ("AlternativesCheck", "man-entry-value-not-found"),
     ("AlternativesCheck", "multiple-entries"),
     ("AlternativesCheck", "package-supports-libalternatives"),
-    ("AlternativesCheck", "package-supports-update-alternatives"),
-    ("AlternativesCheck", "update-alternatives-post-call-missing"),
-    ("AlternativesCheck", "update-alternatives-postun-call-missing"),
-    ("AlternativesCheck", "update-alternatives-requirement-missing"),
-    ("AlternativesCheck", "update-alternatives-use"),
     ("AlternativesCheck", "wrong-entry-format"),
     ("AlternativesCheck", "wrong-or-missed-binary-entry"),
     ("AlternativesCheck", "wrong-tag-found"),

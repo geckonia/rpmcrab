@@ -304,7 +304,7 @@ mod tests {
         let pinned: &[(&str, &str)] = &[
             (
                 "AlternativesCheck.toml",
-                "bda9033310f59a0a62ea98938a5f8c0f866d2c4657ddccff0b617afca74d1cae",
+                "972350c7e66d8c007e9274c6a76c36fd0dc92ca4d895887f8fe72eb78c9548d3",
             ),
             (
                 "AppDataCheck.toml",
@@ -583,7 +583,6 @@ mod tests {
             "buildroot-write-in-check",
             "rust-tier1-arches-empty-fallback",
             "redundant-gcc-cxx-with-kf6-extra-cmake-modules",
-            "update-alternatives-use",
             "no-%check-section-with-tests",
             "hardcoded-vendor-tag",
             "hardcoded-distribution-tag",
@@ -717,8 +716,6 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
         "python-doc-in-site-packages",
         "python-src-in-site-packages",
         "python-tests-in-site-packages",
-        // alternatives.rs: variable ID from helper.
-        "update-alternatives-post-call-missing",
         // filelist.rs: `Message` from bundled `[[Check]]` config (not the default `filelist-forbidden*` family).
         "wrong-suse-capitalisation",
         // bashisms.rs: `out.push("...")` into a findings vec.

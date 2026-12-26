@@ -38,7 +38,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ("menu.rs", "Regex::new(icon_ext)", "config"),
     ("tags.rs", "Regex::new(p).ok()", "config"),
     // Package-data-driven: patterns incorporate package names/paths.
-    ("alternatives.rs", "--remove\\s+", "package"),
     ("alternatives.rs", ".*.conf$", "package"),
     ("erlang.rs", "source_re: Regex::new", "package"),
     ("filelist.rs", "Regex::new(&regex)", "package"),

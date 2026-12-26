@@ -208,104 +208,26 @@ fn systemd_tmpfiles_flags_unauthorized_entry() {
     );
 }
 
+/// The update-alternatives fixtures draw no finding: the check keys on
+/// libalternatives presence, and none of these packages ships
+/// libalternatives content or requires `alts`. The fixtures cover a
+/// registration with missing links, cleanup-only scriptlets, a
+/// loop-template registration, and name-keyed ghost links.
 #[test]
-fn alternatives_flags_missing_prereqs_and_links() {
-    let mut check = AlternativesCheck::new(&Config::default());
-    let results = run_check(&mut check, "w6-alternatives-1.0-1.noarch.rpm");
-    assert_findings(
-        &results,
-        &[
-            ("update-alternatives-requirement-missing", ""),
-            ("update-alternatives-postun-call-missing", ""),
-            ("update-alternatives-use", ""),
-            ("alternative-link-missing", "/etc/alternatives/w6cmd"),
-            ("alternative-generic-name-missing", "/usr/bin/w6cmd"),
-        ],
-    );
-}
-
-/// The cleanup fixture's scriptlets only remove legacy
-/// update-alternatives registrations: it registers nothing and ships
-/// no /etc/alternatives entry, so the
-/// `package-supports-update-alternatives` marker must not fire —
-/// while the error findings for the missing registration still do
-/// (the reference fires the marker here; this is the ledgered
-/// divergence for the cleanup-only shape).
-#[test]
-fn alternatives_cleanup_only_has_no_supports_marker() {
-    let mut check = AlternativesCheck::new(&Config::default());
-    let results = run_check(&mut check, "w6-alternatives-cleanup-1.0-1.noarch.rpm");
-    assert_findings(
-        &results,
-        &[
-            ("update-alternatives-requirement-missing", ""),
-            ("update-alternatives-post-call-missing", ""),
-        ],
-    );
-    assert!(
-        !results
-            .iter()
-            .any(|(name, _)| name == "package-supports-update-alternatives"),
-        "cleanup-only package must not carry the supports marker: {results:?}"
-    );
-    assert!(
-        !results
-            .iter()
-            .any(|(name, _)| name == "update-alternatives-use"),
-        "cleanup-only package registers nothing, so the use error must not fire: {results:?}"
-    );
-}
-
-#[test]
-fn alternatives_template_link_draws_no_filelist_findings() {
-    let mut check = AlternativesCheck::new(&Config::default());
-    let results = run_check(&mut check, "w6-alternatives-template-1.0-1.noarch.rpm");
-    // The literal registration whose generic name is not shipped keeps
-    // firing both file-list findings.
-    assert_findings(
-        &results,
-        &[
-            ("alternative-link-missing", "/etc/alternatives/w6literal"),
-            ("alternative-generic-name-missing", "/usr/bin/w6literal"),
-        ],
-    );
-    // The loop registration's extracted link is a template
-    // (/usr/bin/w6tpl_$i): it names no literal path, so neither the
-    // generic-name lookup nor the derived /etc/alternatives lookup may
-    // fire for it. Its concrete expansions ship their files.
-    assert!(
-        !results.iter().any(|(_, line)| line.contains("w6tpl_$")),
-        "template link drew a file-list finding: {results:?}"
-    );
-}
-
-#[test]
-fn alternatives_named_link_shipped_as_ghost_is_credited() {
-    let mut check = AlternativesCheck::new(&Config::default());
-    let results = run_check(&mut check, "w6-alternatives-named-link-1.0-1.noarch.rpm");
-    // The renamed registrations that ship no name-keyed %ghost keep
-    // firing, charged at the basename-derived path as before: one ships
-    // nothing under /etc/alternatives, the other ships the name-keyed
-    // file as a regular file rather than a %ghost.
-    assert_findings(
-        &results,
-        &[
-            ("alternative-link-missing", "/etc/alternatives/w6gone"),
-            ("alternative-link-missing", "/etc/alternatives/w6plain"),
-        ],
-    );
-    // The renamed master link (libw6named.so.3 registered as
-    // libw6named.so.3_x86_64) and the renamed slave link (W6Slave
-    // registered as w6slave) ship their links as %ghost under the
-    // registered name -- the path update-alternatives actually creates
-    // -- so neither may draw a finding. The name == basename control
-    // (w6std, w6tool) stays silent as before.
-    assert!(
-        !results
-            .iter()
-            .any(|(_, line)| line.contains("w6named") || line.contains("W6Slave")),
-        "name-keyed ghost drew a finding: {results:?}"
-    );
+fn alternatives_update_alternatives_fixtures_draw_no_findings() {
+    for rpm in [
+        "w6-alternatives-1.0-1.noarch.rpm",
+        "w6-alternatives-cleanup-1.0-1.noarch.rpm",
+        "w6-alternatives-template-1.0-1.noarch.rpm",
+        "w6-alternatives-named-link-1.0-1.noarch.rpm",
+    ] {
+        let mut check = AlternativesCheck::new(&Config::default());
+        let results = run_check(&mut check, rpm);
+        assert!(
+            results.is_empty(),
+            "{rpm}: expected no findings: {results:?}"
+        );
+    }
 }
 
 #[test]
