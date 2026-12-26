@@ -9281,7 +9281,10 @@ impl FilesCheck {
         let perm = mode & 0o7777;
         let mode_is_exec = mode & 0o111 != 0;
         let is_doc = pkg.doc_files.iter().any(|d| d == fname);
-        // ignore perl module shebang -- TODO: disputed...
+        // Reference parity: rpmlint discards a `.pm` interpreter
+        // line wherever the file sits. A Perl module is loaded,
+        // not executed, so the line is dead text. Bounds pinned
+        // by `perl_module_shebang_discarded_reference_parity`.
         if fname.ends_with(".pm") {
             fd.interpreter = None;
         }
@@ -25580,6 +25583,218 @@ x /etc/sysconfig/f - - - -
         let names: Vec<String> = lines.iter().map(|(n, _)| n.clone()).collect();
         assert_has(&names, "env-script-interpreter");
         assert_lacks(&names, "non-executable-script");
+    }
+
+    /// Pins the `.pm` interpreter discard and its bounds; the
+    /// `.pl` and `.sh` controls prove each silence is the
+    /// `.pm` step, not the shape.
+    #[test]
+    fn perl_module_shebang_discarded_reference_parity() {
+        let config = test_config();
+        let dir = tempfile::TempDir::new().expect("tmpdir");
+        let mut pkg = script_mode_pkg(
+            &dir,
+            &[
+                (
+                    "/usr/share/app/Foo.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\npackage Foo;\n1;\n",
+                ),
+                (
+                    "/usr/share/app/Foo.pl",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\n",
+                ),
+                (
+                    "/usr/share/app/Upper.PM",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\n",
+                ),
+                (
+                    "/usr/lib/perl5/vendor_perl/Env.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/env perl\npackage Env;\n1;\n",
+                ),
+                (
+                    "/usr/lib/perl5/vendor_perl/env.pl",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/env perl\n",
+                ),
+                (
+                    "/etc/profile.d/mod.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\npackage Mod;\n1;\n",
+                ),
+                (
+                    "/etc/profile.d/mod.sh",
+                    0o100644,
+                    "Bourne-Again shell script, ASCII text executable",
+                    b"#!/bin/bash\n",
+                ),
+                (
+                    "/usr/share/app/Crlf.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\r\npackage Crlf;\r\n1;\r\n",
+                ),
+                (
+                    "/usr/share/app/crlf.pl",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\r\n",
+                ),
+                (
+                    "/usr/bin/tool.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\npackage Tool;\n1;\n",
+                ),
+                (
+                    "/usr/lib/perl5/vendor_perl/Wrong.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!perl\npackage Wrong;\n1;\n",
+                ),
+                (
+                    "/usr/lib/perl5/vendor_perl/wrong.pl",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!perl\n",
+                ),
+                (
+                    "/usr/bin/idle.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\npackage Idle;\n1;\n",
+                ),
+                (
+                    "/usr/bin/crlf-tool.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\r\npackage CrlfTool;\r\n1;\r\n",
+                ),
+                (
+                    "/etc/profile.d/exec.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\npackage Exec;\n1;\n",
+                ),
+                (
+                    "/usr/share/doc/app/Doc.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\r\npackage Doc;\r\n1;\r\n",
+                ),
+                (
+                    "/usr/bin/envidle.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/env perl\npackage EnvIdle;\n1;\n",
+                ),
+                (
+                    "/usr/bin/wrongidle.pm",
+                    0o100644,
+                    "Perl script, ASCII text executable",
+                    b"#!perl\npackage WrongIdle;\n1;\n",
+                ),
+                (
+                    "/usr/share/doc/app/ExecDoc.pm",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/perl\r\npackage ExecDoc;\r\n1;\r\n",
+                ),
+            ],
+        );
+        pkg.doc_files = vec![
+            "/usr/share/doc/app/Doc.pm".to_string(),
+            "/usr/share/doc/app/ExecDoc.pm".to_string(),
+        ];
+        let lines = script_finding_lines(&pkg, &config);
+        for (tag, path) in [
+            ("non-executable-script", "/usr/share/app/Foo.pm"),
+            (
+                "env-script-interpreter",
+                "/usr/lib/perl5/vendor_perl/Env.pm",
+            ),
+            ("sourced-script-with-shebang", "/etc/profile.d/mod.pm"),
+            (
+                "wrong-script-end-of-line-encoding",
+                "/usr/share/app/Crlf.pm",
+            ),
+            ("non-executable-script", "/usr/share/app/Crlf.pm"),
+            (
+                "wrong-script-interpreter",
+                "/usr/lib/perl5/vendor_perl/Wrong.pm",
+            ),
+            ("sourced-script-with-shebang", "/etc/profile.d/exec.pm"),
+            (
+                "wrong-script-end-of-line-encoding",
+                "/usr/share/doc/app/Doc.pm",
+            ),
+            ("env-script-interpreter", "/usr/bin/envidle.pm"),
+            ("wrong-script-interpreter", "/usr/bin/wrongidle.pm"),
+            ("script-without-shebang", "/etc/profile.d/exec.pm"),
+            (
+                "wrong-script-end-of-line-encoding",
+                "/usr/share/doc/app/ExecDoc.pm",
+            ),
+            (
+                "wrong-file-end-of-line-encoding",
+                "/usr/share/doc/app/ExecDoc.pm",
+            ),
+        ] {
+            assert!(
+                !flagged(&lines, tag, path),
+                "no {tag} for .pm shape {path}: {lines:?}"
+            );
+        }
+        for (tag, path) in [
+            ("non-executable-script", "/usr/share/app/Foo.pl"),
+            ("non-executable-script", "/usr/share/app/Upper.PM"),
+            (
+                "env-script-interpreter",
+                "/usr/lib/perl5/vendor_perl/env.pl",
+            ),
+            ("sourced-script-with-shebang", "/etc/profile.d/mod.sh"),
+            (
+                "wrong-script-end-of-line-encoding",
+                "/usr/share/app/crlf.pl",
+            ),
+            ("script-without-shebang", "/usr/bin/tool.pm"),
+            (
+                "script-without-shebang",
+                "/usr/lib/perl5/vendor_perl/Env.pm",
+            ),
+            (
+                "script-without-shebang",
+                "/usr/lib/perl5/vendor_perl/Wrong.pm",
+            ),
+            ("script-without-shebang", "/usr/bin/idle.pm"),
+            (
+                "wrong-script-interpreter",
+                "/usr/lib/perl5/vendor_perl/wrong.pl",
+            ),
+            ("wrong-script-end-of-line-encoding", "/usr/bin/crlf-tool.pm"),
+            ("executable-sourced-script", "/etc/profile.d/exec.pm"),
+            (
+                "wrong-file-end-of-line-encoding",
+                "/usr/share/doc/app/Doc.pm",
+            ),
+            ("script-without-shebang", "/usr/bin/envidle.pm"),
+            ("script-without-shebang", "/usr/bin/wrongidle.pm"),
+            ("script-without-shebang", "/usr/share/doc/app/ExecDoc.pm"),
+        ] {
+            assert!(
+                flagged(&lines, tag, path),
+                "{tag} fires for control {path}: {lines:?}"
+            );
+        }
     }
 
     fn flagged(lines: &[(String, String)], tag: &str, path: &str) -> bool {
