@@ -3,7 +3,7 @@
 # record the sanitized expected output plus provenance.
 #
 # Expected output is NORMALIZED at capture time so it is stable across hosts
-# and runs; the parity runner (M1+) applies the same normalization to actual
+# and runs; the parity runner applies the same normalization to actual
 # output before diffing. The rules (see tests/parity/README.md):
 #   - `has taken X s` and any time-report durations are masked (wall-clock).
 #   - The reference venv / XDG config paths in the header become <VENV>/<XDG>.

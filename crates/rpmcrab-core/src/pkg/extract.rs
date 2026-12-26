@@ -1306,7 +1306,7 @@ mod tests {
         assert!(mtime("etc") > ts);
     }
 
-    /// Regression for #563: a payload whose symlink and regular-file
+    /// #563: a payload whose symlink and regular-file
     /// paths differ only by case (thunar's `usr/bin/Thunar -> thunar`
     /// alongside `usr/bin/thunar`) extracts without error. On a
     /// case-insensitive filesystem the file entry collides with the
@@ -1363,7 +1363,7 @@ mod tests {
         pkg.write(&mut File::create(&rpm_path).unwrap()).unwrap();
 
         let out = tempfile::tempdir().unwrap();
-        // Used to fail here: Io(PermissionDenied) from the mtime fixup.
+        // The mtime fixup must not fail with Io(PermissionDenied).
         extract(&rpm_path, out.path(), true).unwrap();
 
         let ts = UNIX_EPOCH + Duration::from_secs(1_577_922_245);
@@ -1610,7 +1610,7 @@ mod tests {
         );
     }
 
-    /// Regression for #363: a symlink entry must not delete an existing
+    /// #363: a symlink entry must not delete an existing
     /// file. On a case-insensitive filesystem the 4pane payload's file
     /// `4Pane` and symlink `4pane -> 4Pane` collide; replacing the file
     /// with the link creates a self-loop, and every later read fails with
@@ -2529,10 +2529,9 @@ mod tests {
         assert!(!f.is_dir);
     }
 
-    /// Regression for the rocksndiamonds-data hang: `record` used to scan
-    /// all previously recorded fixups per entry, O(n^2) path comparisons
-    /// (108k files took 277s to extract, and timed out the
-    /// 1800s container scan). Long shared prefixes, like the real
+    /// The rocksndiamonds-data shape: scanning all recorded fixups per
+    /// entry is O(n^2) path comparisons (108k files). Long shared
+    /// prefixes, like the real
     /// /usr/share/rocksndiamonds/levels/... paths, make each failed
     /// comparison walk many components before differing.
     #[test]

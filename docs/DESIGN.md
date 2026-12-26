@@ -1,29 +1,26 @@
 # rpmcrab design — the compatibility contract
 
-Status: draft (M0). This document **records deliberate decisions**. It is the
-specification for rpmcrab; the roadmap lives in the milestones and issues,
-never here. When a decision changes, edit this file in the same change and say
-why.
+This document is the specification for rpmcrab; the roadmap lives in the
+milestones and issues, never here. When a decision changes, edit this file
+in the same change and say why.
 
 The reference implementation is `rpmlint` **2.10.0** (openSUSE flavour,
 `checks: 43`), CPython, GPL-2.0-or-later, at
 `rpm-software-management/rpmlint`. rpmcrab is a drop-in replacement rewritten
-in Rust, with **0.2.0 as the parity milestone**. This file defines,
-precisely, what "drop-in" means — and where post-0.2.0 divergence is
-intentional.
+in Rust. This file defines, precisely, what "drop-in" means — and where
+divergence is intentional.
 
 ---
 
 ## 1. Purpose and scope
 
-At 0.2.0, rpmcrab runs identically to rpmlint: same command line, same TOML
-configuration, same `rpmlintrc` filters, and the same frozen output and
-exit-code contract that external tooling already consumes. It is **not** a
-bug-for-bug port. Upstream false positives and never-firing checks are fixed,
-and every fix is recorded in a machine-enforced ledger
-(`tests/parity/divergences.toml`). Behavioural divergence is permitted whenever
-it makes sense — from the first check port — with every departure recorded in
-the ledger; the output wire format is permanent.
+rpmcrab matches rpmlint's command line, TOML configuration, `rpmlintrc`
+filters, and the frozen output and exit-code contract that external tooling
+consumes. It is **not** a bug-for-bug port: upstream false positives and
+never-firing checks are fixed, and every fix is recorded in a
+machine-enforced ledger (`tests/parity/divergences.toml`). Behavioural
+divergence is permitted whenever it makes sense, with every departure
+recorded in the ledger; the output wire format is permanent.
 
 The governing principle: **freeze the output, diverge the findings.** The
 bytes that leave the process are a contract; the set of findings a check
@@ -38,7 +35,7 @@ produces is not.
 - **Not a dynamic check plugin host.** rpmlint can `importlib` an arbitrary
   Python module named in `Checks`. rpmcrab cannot load third-party check code
   at runtime; see §7.3. This is a deliberate, recorded departure.
-- **Not a library for embedding** (yet). `rpmcrab-core` is a crate so the
+- **Not a library for embedding**. `rpmcrab-core` is a crate so the
   binary and the tests can share it, not a public API commitment.
 - **Not bit-identical to upstream bugs.** Where rpmlint is wrong, rpmcrab is
   right, with a ledger entry.
@@ -56,14 +53,14 @@ produces is not.
 | # | Decision | Choice | Reason |
 |---|----------|--------|--------|
 | 1 | Crate name | `rpmcrab` | Free on crates.io; no Rust rpmlint exists. |
-| 2 | Repository | `geckonia/rpmcrab` | Org repo (transferred from the personal `plusky/rpmcrab` workspace). |
+| 2 | Repository | `geckonia/rpmcrab` | Org repo. |
 | 3 | RPM backend | `librpm` FFI | See §3.1. |
 | 4 | Parity rule | Freeze output, diverge findings | External consumers grep the output. |
 | 5 | Licence | GPL-2.0-or-later | Matches rpmlint; config/description data carries over unambiguously. |
 | 6 | Package source | Sum type (`PkgSource`), not flag fields | §7.5 — illegal source states unrepresentable. |
 | 7 | Named durations | One insertion-ordered type | §7.5 — `Pkg.timers` and the lint accumulator share it. |
 | 8 | Check execution | Parallel by package (`-j`), deterministic reassembly | §8 — the unit of parallelism is the package; findings reassemble into the frozen order. |
-| 9 | Precision measurement | Distro-scale set; procedure defined before Wave 1's first promotion | §5.1 — hand cases pin the surface, they cannot measure FP rates. |
+| 9 | Precision measurement | Distro-scale set; procedure recorded with the measurement | §5.1 — hand cases pin the surface, they cannot measure FP rates. |
 
 ### 3.1 RPM backend
 
@@ -89,9 +86,7 @@ crates.
 **Rejected: pure Rust (`rpm` + `rpm-version`).** The `rpm` crate parses the
 format layer but declares the rpmdb a non-goal and implements no RPM
 dependency/rich-dependency semantics, so it would have forced a second, weaker
-RPM model plus `rpm -q`/`rpm2archive` subprocesses for the rest. The earlier
-draft chose it to stay static and `unsafe`-free; that trade is no longer worth
-it now that the binding is known to cover the whole surface.
+RPM model plus `rpm -q`/`rpm2archive` subprocesses for the rest.
 
 **Extraction.** `librpm`'s safe `archive::PackageReader` returns zero entries
 for the compressed payloads that are all real-world RPMs — it omits the
@@ -99,8 +94,7 @@ for the compressed payloads that are all real-world RPMs — it omits the
 is therefore native (`pkg/extract.rs`): the container is parsed with the
 pure-Rust `rpm` crate, the payload decompressed in-stream (gzip/xz/zstd), and
 the newc cpio entries materialized directly — reproducing `rpm2archive | tar
--xz` plus the reference's `chmod -R +rX .`, including setuid preservation
-(which the old BSD-tar path dropped on macOS).
+-xz` plus the reference's `chmod -R +rX .`, including setuid preservation.
 
 **Escape hatch.** If the binding proves too incomplete, the header/file layers
 can move to the `rpm` crate behind a feature; not in the default build.
@@ -121,15 +115,15 @@ existing checks:
 **Process / plumbing patches** (`cli.py`, `config.py`, `lint.py`, `pkg.py`,
 `filter.py`):
 
-- **Forced `--permissive`** unless `-s/--strict` (`cli.py`) — rpmcrab
-  originally carried this as the `PermissiveByDefault` config key; #699
-  removed the key and the forced-permissive default entirely — see §4.6.
-- **rpmlintrc auto-loading rewrite** (`lint.py`) — the OBS `SOURCES` dirs now
+- **Forced `--permissive`** unless `-s/--strict` (`cli.py`) — rpmcrab has
+  no `PermissiveByDefault` config key and no forced-permissive default;
+  see §4.6.
+- **rpmlintrc auto-loading rewrite** (`lint.py`) — the OBS `SOURCES` dirs
   come from the `RpmlintrcSearchPaths` config key; multiple files, different
   messages — see §4.8.
 - **`--mini-mode` / `-m` flag + `mini_mode` config** (`cli.py`, `config.py`) —
   the `rpmlint-mini` wrapper contract. See §4.10.
-- **Skip-rpmlint-on-rpmlint guard** (`lint.py`) — now the
+- **Skip-rpmlint-on-rpmlint guard** (`lint.py`) — the
   `SkipPackagePatterns` config key (default
   `/home/abuild/rpmbuild/RPMS/noarch/rpmlint-\d`): any positional matching
   prints `Skipping rpmlint for rpmlint package!` and exits 0.
@@ -138,7 +132,7 @@ existing checks:
   recursively expanded. A `#VAR#` with no matching description key raises
   `KeyError`, and a circular reference raises `ValueError` — both **crash the
   linter**, and rpmcrab reproduces the crash (no divergence entry).
-- **Extraction stderr always suppressed** (`pkg.py`) — now the
+- **Extraction stderr always suppressed** (`pkg.py`) — the
   `SuppressExtractionStderr` config key (default `true`), kept for config
   compatibility but a no-op: native extraction spawns no child whose stderr
   could leak, even in verbose mode.
@@ -153,7 +147,7 @@ case or an explicit ledger entry):
 - `BinariesCheck`: `binary-in-etc` also fires under `/usr/etc/`.
 - `DBusPolicyCheck`: new `E: dbus-policy-allow-wildcard` (bsc#1220215) and
   `W: dbus-policy-allow-receive`.
-- `PAMModulesCheck`: ghost files now emit `E: pam-ghost-module` instead of
+- `PAMModulesCheck`: ghost files emit `E: pam-ghost-module` instead of
   being skipped.
 - `SpecCheck`: new `E: obsolete-suse-version-check` / `E:
   invalid-suse-version-check` from `%suse_version` comparisons, and new
@@ -180,7 +174,7 @@ case or an explicit ledger entry):
   `hardcoded-packager-tag` recalibrated from `W:` to `E:` under the SUSE
   flavors (the generic flavor preserves the pre-existing behaviour): the
   build system sets that identity for the target product.
-- `TagsCheck`: the `obs` scheme is now accepted by `invalid-url`, and
+- `TagsCheck`: the `obs` scheme is accepted by `invalid-url`, and
   new `W: exact-version-pin` from exact-version Requires:/BuildRequires:
   pins, and new `W: obsoletes-conflicts-same-name` from a name in both
   Obsoletes: and Conflicts:, and new `W: isa-qualified-dependency`
@@ -189,7 +183,7 @@ case or an explicit ledger entry):
   `FetchContent` calls in CMake files inside source archives, and new
   `W: source-meson-wrap-network-fetch` from `[wrap-git]` / `[wrap-file]`
   URL fetches in meson wrap files, and `# Source-Binary-Exception:`
-  lines in the spec now silence the prebuilt-binary findings they name.
+  lines in the spec silence the prebuilt-binary findings they name.
 - `FilesCheck`: `/var/spool/mail` dropped from `STANDARD_DIRS`, and new
   `W: static-library-in-main-or-devel-package` from `.a` files in main or
   `-devel` packages (replacing the reference's `W:
@@ -197,13 +191,13 @@ case or an explicit ledger entry):
   documentation, which stays quiet), and new `W:
   private-js-in-nodejs-sitelib` from JavaScript files under
   `%{nodejs_sitelib}` that are not the package's own module.
-- `LogrotateCheck`: `/usr/etc/logrotate.d/` is now also accepted.
+- `LogrotateCheck`: `/usr/etc/logrotate.d/` is also accepted.
 
 **The extra checks** (see §7.3, §8): the flavour enables **11 openSUSE-only
 check modules** (`BrandingPolicyCheck`, `DeviceFilesCheck`, `FileDigestCheck`,
 `FilelistCheck`, `KMPPolicyCheck`, `PolkitCheck`, `SUIDPermissionsCheck`,
 `SystemdInstallCheck`, `SystemdTmpfilesCheck`, `WorldWritableCheck`,
-`AtomicUpdateCheck`) **plus 4 pre-existing checks it merely switches on**
+`AtomicUpdateCheck`) **plus 4 checks it switches on**
 (`BashismsCheck`, `TmpFilesCheck`, `SysVInitOnSystemdCheck`,
 `SharedLibraryPolicyCheck`). Note `FileMetadataCheck.py` exists in the tree but
 is **not** in `opensuse.toml`'s `Checks` — it is dormant and runs nothing; do
@@ -234,11 +228,9 @@ corpus (§6).
 - `check` is space-free (rpmlint raises otherwise).
 - `details` = each non-empty detail prefixed with a single space, concatenated.
 
-There is no badness column. The reference renders ` (Badness: {n})` after
-the check name (only when n > 1); rpmcrab printed it whenever n > 0 until
-#699 removed the column entirely, together with the badness value itself —
-a deliberate revision of this section (#699; ledgered in
-`tests/parity/divergences.toml`).
+There is no badness column and no badness value. The reference renders
+` (Badness: {n})` after the check name (only when n > 1); the difference
+is ledgered in `tests/parity/divergences.toml`.
 
 Examples that must reproduce exactly:
 
@@ -251,7 +243,7 @@ llvm21-gold.aarch64: E: suse-zypp-packageand packageand(clang21:binutils)
 ### 4.2 The filter-match string
 
 `Filters` regexes run against the **de-coloured** line, in the same layout as
-the printed line (which likewise carries no badness column since #699) and
+the printed line (which likewise carries no badness column) and
 without any description:
 
 ```
@@ -306,34 +298,30 @@ keys the package insertion order is preserved.
   (rule width honours `$COLUMNS`, else the tty, else 80), then the version
   line `rpmcrab: X.Y.Z`, a `configuration:` block listing each loaded config indented four
   spaces, an optional `rpmlintrc:` block, then `checks: N, packages: M`.
-  The banner identifies rpmcrab itself with its own crate version; reference
-  emulation no longer applies to it (nobody greps for that part), and the
-  difference is recorded in `tests/parity/divergences.toml`.
+  The banner identifies rpmcrab itself with its own crate version, not the
+  reference (nobody greps for that part); the difference is recorded in
+  `tests/parity/divergences.toml`.
   `checks: N` is the configured `Checks` list length, not the number of checks
   that ran: the reference computes it as `len(self.config.configuration['Checks'])`
   (`lint.py:272`), so `--checks` narrowing and `--errors-only` do not change it.
 - Footer: `{p} packages and {s} specfiles checked; {E} errors, {W} warnings, {f} filtered; has taken {t:.1f} s`,
   space-padded inside an `=`-rule. `I:` findings are counted nowhere in the
-  footer. The reference footer also totals badness, and build tooling
-  matched its `Badness {b} exceeds threshold {t}, aborting.` banner
-  verbatim; #699 removed both together with the threshold itself
-  (ledgered in `tests/parity/divergences.toml`).
+  footer. The reference footer also totals badness and prints a
+  `Badness {b} exceeds threshold {t}, aborting.` banner; rpmcrab prints
+  neither, and no threshold exists (ledgered in
+  `tests/parity/divergences.toml`).
 
 ### 4.6 Exit codes
 
-**Revised by #699 (2026-10), a deliberate break with the reference
-contract this section originally froze.** Severity means what it says:
-**any printed error fails the run by default.** The reference's
-forced-permissive default (the openSUSE build's SUSE-only `cli.py` patch,
-carried in rpmcrab as the `PermissiveByDefault` config key) is removed, as
-are `BadnessThreshold`, exit 66 (the over-threshold abort) and exit 65
-(the "every error was a strict promotion" split — it only distinguished
-promotion-sourced errors, which mattered only while genuine errors could
-pass). `-P/--permissive` remains as an explicit opt-in only: errors print
-but the run exits 0. `-s/--strict` remains as pure level promotion: W/I
+Severity means what it says: **any printed error fails the run by
+default.** There is no forced-permissive default, no
+`PermissiveByDefault` or `BadnessThreshold` key, no exit 66
+(over-threshold abort) and no exit 65 ("every error was a strict
+promotion" split). `-P/--permissive` is an explicit opt-in only: errors
+print but the run exits 0. `-s/--strict` is pure level promotion: W/I
 findings print as E and therefore fail with 64 like any other error.
-A config that still carries `BadnessThreshold` or `PermissiveByDefault`
-draws a warning on stderr and the key is ignored.
+A config carrying `BadnessThreshold` or `PermissiveByDefault` draws a
+warning on stderr and the key is ignored.
 
 | Situation | Code |
 |-----------|-----:|
@@ -354,7 +342,7 @@ completion, so the unreadable input is the load-bearing fact.
 
 ### 4.7 Configuration semantics
 
-- **TOML only.** No ini parser (removed upstream in 2.0.0).
+- **TOML only.** No ini parser.
 - Search order: packaged `configdefaults.toml`; then `<xdg_config_dir>/rpmlint/*toml`
   (glob is `*toml`, **not** `*.toml`), `sorted()`; then `-c/--config` (file, or
   directory → `*.toml`). Then a **stable** 3-way sort: `configdefaults` → 0,
@@ -369,8 +357,8 @@ completion, so the unreadable input is the load-bearing fact.
 ### 4.8 `rpmlintrc`
 
 Two directives only, recognised by regex: `addFilter(r"…")` and
-`setBadness('name', N)`. Since #699 `setBadness` is parsed and ignored —
-each occurrence draws a stderr warning — because badness no longer adjusts
+`setBadness('name', N)`. `setBadness` is parsed and ignored — each
+occurrence draws a stderr warning — because badness does not adjust
 finding levels; it never reaches `Scoring`. Each occurrence is also
 recorded at load and reported after the run as a
 `rpmlintrc-uses-setbadness` warning (one per line matching
@@ -402,17 +390,15 @@ indented four spaces (upstream prints a single `rpmlintrc: <file>`).
 
 ### 4.9 Scoring overrides
 
-**Revised by #699 (2026-10).** Badness as a number is gone: it is not
-stored on findings, not rendered, not totalled, and no threshold exists.
-What survives of the `[Scoring]` machinery in the reference is a
-level-promotion override only: a check whose `[Scoring]` value is a
-**positive** number is promoted to `E`. A value of 0 or negative is
+Badness as a number does not exist: it is not stored on findings, not
+rendered, not totalled, and no threshold exists. The `[Scoring]`
+machinery is a level-promotion override only: a check whose
+`[Scoring]` value is a **positive** number is promoted to `E`. A value of 0 or negative is
 inert — **configured badness only ever promotes** (the reference
-downgrades an `E` to `W` at `Scoring` 0; that direction is removed
-outright). Findings not in `[Scoring]` keep their emitted level.
-`--strict` likewise only promotes (W/I print as `E`). Shipped
-configurations carry no `[Scoring]` entries: the openSUSE flavours'
-vendored scoring tables were dropped by #699.
+downgrades an `E` to `W` at `Scoring` 0; rpmcrab does not). Findings
+not in `[Scoring]` keep their emitted level. `--strict` likewise only
+promotes (W/I print as `E`). Shipped configurations carry no
+`[Scoring]` entries.
 
 **`[SeverityOverrides]`** (finding name → `E`/`W`/`I` or long form, case-insensitive; upstream rpmlint#1335, no 2.10.0 counterpart) is the final word on a finding's level, applied **after** scoring and strict promotion:
 - The override rewrites the level only, in either direction.
@@ -434,12 +420,10 @@ sorted, only `.rpm`/`.spm`/`.spec`), `-V/--version`, `-c/--config`,
 `--ignore-unused-rpmlintrc`, `--checks`, `-s/--strict`, `--errors-only`,
 `-P/--permissive` (mutually exclusive with `-s`), `--format` (`text` default,
 `json`; overrides the `OutputFormat` config key; unknown values exit 2; §5).
-Deliberately **not** accepted: `-T/--profile`
-(removed upstream by #1595 as misleading) and the illogical `--file`
-alias (straightened to `-r`). `--info` is accepted as a visible alias
-for `-v/--verbose`: the reference's long name survives in build
-infrastructure (OBS invokes `rpmlint --info`), so drop-in replacement
-requires it.
+Deliberately **not** accepted: `-T/--profile` (misleading) and the
+illogical `--file` alias (`-r` is the spelling). `--info` is accepted
+as a visible alias for `-v/--verbose`: OBS invokes `rpmlint --info`, so
+drop-in replacement requires it.
 **`--errors-only`** (upstream rpmlint#134) skips warning-only checks entirely,
 for post-build runs that only care about errors. CLI-only
 (the filter lives in check loading, `check::load_with`). The filter is a
@@ -461,8 +445,8 @@ skipped check's finding reports as unused. Selecting only warning-only checks
 with `--errors-only` warns (`--errors-only skipped every selected check,
 nothing to run`) instead of silently exiting 0.
 
-The SUSE-only **`-m/--mini-mode`** is a real flag (absent upstream; added in
-`46f9d302`, PR #678) that sets `config.mini_mode`. It makes `TagsCheck` skip
+The SUSE-only **`-m/--mini-mode`** flag (absent upstream) sets
+`config.mini_mode`. It makes `TagsCheck` skip
 the enchant spellchecker and `SpecCheck` skip `_check_specfile_error` and
 `_check_invalid_url` (`SpecCheck.py:226-228`). The `rpmlint-mini` wrapper
 always passes it (`rpmlint.real --mini-mode --time-report "$@"`), so it is live
@@ -499,30 +483,29 @@ flavor-gated by its tracking issue: the identity tags
 `hardcoded-distribution-tag`, #1788) error under the SUSE flavors and
 preserve the pre-existing behaviour under `generic`.
 
-**The SLFO audit.** The reference maintains separate git branches for
+**SLFO divergences.** The reference maintains separate git branches for
 distribution flavors (`opensuse`, `opensuse-slfo-1.2`,
-`opensuse-slfo-main`). Each candidate divergence from the SLFO branches
-was verified against upstream history and Factory content (issue #714):
+`opensuse-slfo-main`). Candidate divergences from the SLFO branches
+(issue #714):
 
 | # | Candidate | Verdict | Reason |
 |---|-----------|---------|--------|
-| 1 | `post-without-tmpfile-creation` (new W finding) | **REJECTED** | Removed upstream in 2025-12-09 (issue #1374): the `%tmpfiles` macro is now a noop via systemd triggers; the check fires false positives on correct packages. SLFO branches are stale. Do not implement. |
-| 2 | `binary-in-etc` flags `/usr/etc/` | **REJECTED** | The `/usr/etc/` coverage was added to opensuse on 2025-06-06 (mgerstner PR #1357), after the SLFO branches forked (2025-02-04). SLFO is stale; the opensuse behavior is correct. Do not gate. |
-| 3 | `file-contains-date-and-time` / `file-contains-current-date` W→E | **REVERSED** (issue #1180) | The promotion's Factory measurement (issue #759) did not use the check's read path: it counted ELF `__DATE__`/`__TIME__` stamps the check can never see (its read path yields no content for non-UTF-8 files) and stamps honouring SOURCE_DATE_EPOCH. Issue #1180 restores W under every flavour and exempts a package's own SOURCE_DATE_EPOCH stamps. |
-| 4 | LogrotateCheck drops `/usr/etc/logrotate.d/` | **REJECTED** | Same staleness as #2: `/usr/etc/` support added to opensuse after the SLFO fork. Do not gate. |
+| 1 | `post-without-tmpfile-creation` (W finding) | **REJECTED** | The `%tmpfiles` macro is a noop via systemd triggers (issue #1374); the check fires false positives on correct packages. Do not implement. |
+| 2 | `binary-in-etc` flags `/usr/etc/` | **REJECTED** | The opensuse branch covers `/usr/etc/`; the SLFO branches do not. The opensuse behavior is correct. Do not gate. |
+| 3 | `file-contains-date-and-time` / `file-contains-current-date` W→E | **REJECTED** (issue #1180) | W under every flavour, with a package's own SOURCE_DATE_EPOCH stamps exempt: the check's read path yields no content for non-UTF-8 files, so ELF `__DATE__`/`__TIME__` stamps are invisible to it and cannot justify Error. |
+| 4 | LogrotateCheck drops `/usr/etc/logrotate.d/` | **REJECTED** | Same as #2: `/usr/etc/` is accepted. Do not gate. |
 
 `missing-call-to-setgroups-before-setuid` carries a uniform `W` in
 rpmcrab (fix-and-diverge #743 with a ledger entry); upstream's own
 level split (`E if is_uid else W`) is not carried, and it is not a
 flavor gate.
 
-**The unified data set (issue #760).** The one vendored set is the
-openSUSE branch's data with the generator's extras applied
+**The unified data set.** The one vendored set is the openSUSE
+branch's data with the generator's extras applied
 (`XinetdDepCheck` and `PAMModulesCheck` in `Checks`, the MinGW
 `Filters`, the 59 `BlockedFilters`): the security data covers the
 varlink locations and `/usr/etc/sudoers.d`, and the digest records
-carry the hash sets Factory ships, adjudicated from corpus content
-wherever the branches disagreed (decision D7 of issue #714).
+carry the hash sets Factory ships.
 
 ### 4.12 Supported flavors
 
@@ -532,7 +515,7 @@ consumers a finding must serve to survive:
 1. **SUSE (P1).** The primary family: openSUSE, SLFO and SLE consume the
    one vendored data set. Distro configs are vendored in-tree and
    flavor-specific behavior is `Flavor`-gated (§4.11).
-2. **Fedora (P2).** Supported, nice to have. No vendored config yet; findings
+2. **Fedora (P2).** Supported, nice to have. No vendored config; findings
    are kept when Fedora's own rpmlint config lets them fire.
 3. **Everything else — not considered.** No other flavor is currently
    supported. A new flavor enters support only when a maintainer steps up to
@@ -565,16 +548,16 @@ plus, where one exists, a linked upstream issue.
   stdout is forwarded to stderr and which hands the rendered document back
   through an exclusively created, unpredictably named temporary file whose
   path the parent passes by a hidden flag (#703).
-- **A real man page.** rpmlint has none (upstream #1077, open since 2023);
-  rpmcrab ships one, generated from the CLI definition by `rpmcrab-gen`
-  and drift-checked in CI.
+- **A real man page.** rpmlint has none (upstream #1077); rpmcrab ships
+  one, generated from the CLI definition by `rpmcrab-gen` and
+  drift-checked in CI.
 - **Spellcheck backend.** `pyenchant` has no direct Rust equivalent; the
   `spelling-error` check's backend is free to differ or to degrade gracefully.
 - **`--time-report` cosmetics** (not consumed by tooling).
 - **The program-identity banner.** The session-starts banner and version line
-  identify rpmcrab itself (`rpmcrab: X.Y.Z`, the crate's own version) rather
-  than the emulated reference — nobody greps for that part, so the emulation
-  was dropped. Recorded in `tests/parity/divergences.toml`.
+  identify rpmcrab itself (`rpmcrab: X.Y.Z`, the crate's own version), not
+  the reference — nobody greps for that part. Recorded in
+  `tests/parity/divergences.toml`.
 - **`class:` filter patterns** (issue #959). A `Filters` string of the form
   `class:<name>` is class syntax, not a regex: it suppresses exactly the
   findings whose tag belongs to the named defect-pattern class, matched on
@@ -614,15 +597,14 @@ plus, where one exists, a linked upstream issue.
 
 ### 5.1 The divergence philosophy
 
-Direction agreed in the RFC (#2), refined 2026-09-28: **divergence is not
-version-gated.** rpmcrab may diverge from rpmlint's findings whenever it makes
-sense — from the first check port — provided every departure is recorded in the
-ledger (§6) with justification. The frozen output
+**Divergence is not version-gated** (RFC #2). rpmcrab may diverge from
+rpmlint's findings whenever it makes sense, provided every departure is
+recorded in the ledger (§6) with justification. The frozen output
 contract (§4) stays fixed: the wire format, exit codes, sort order and config
 semantics that consumers depend on. A change to *that* is a deliberate
 major-version decision.
 
-**Why the corpus still matters.** Relaxing the parity requirement does not make
+**Why the corpus matters.** Relaxing the parity requirement does not make
 the corpus optional — it is what lets us *measure* per-check false-positive
 rates across the distro, so "when it makes sense" is evidence, not vibes. A
 check lands with its parity case; where rpmcrab deliberately differs, the
@@ -652,8 +634,8 @@ back in.
 **The precision bar needs a distro-scale set.** Hand-written parity cases pin
 the frozen surface; they cannot measure a false-positive rate. Promoting a
 check to error (or demoting/deleting it) requires its FP rate measured on a
-defined distro-scale package set, with the procedure recorded before Wave 1's
-first promotion. Until then, no promotion happens.
+defined distro-scale package set, under a procedure recorded with the
+measurement; with no procedure recorded, no promotion happens.
 
 ---
 
@@ -675,8 +657,7 @@ discriminator:
   hand-edited** — hand-editing turns a parity test into a snapshot test that
   catches nothing.
 - `kind = "synthetic"` — a fabricated package identity plus a hand-written
-  expectation. Used at M1 to prove the renderer byte-for-byte before any real
-  check exists.
+  expectation.
 
 ### 6.2 The ledger
 
@@ -723,10 +704,8 @@ selection. Exact workflow toolchain pins must not sit below it;
   generator, which emits the man page and shell completions checked in under
   `crates/rpmcrab/{man,completions}` (drift enforced by the
   `assets-drift` step in the `rust` CI job). The assets are generated,
-  committed and drift-checked but not yet
-  installed by any packaging step — `release.yml` ships the binary only;
-  wiring them into the tarball/spec is a pending packaging decision, recorded
-  here so it is not implicit.
+  committed and drift-checked; no packaging step installs them —
+  `release.yml` ships the binary only.
 
 Dependency direction is one-way (`rpmcrab → rpmcrab-core`), enforced by
 `scripts/check-rust-layering.sh`.
@@ -737,7 +716,7 @@ Checks are keyed by the **exact Python module name** (`FilesCheck`,
 `TagsCheck`, …) so a `Checks = ["FilesCheck", …]` list in TOML resolves by
 name, unchanged. The default `Checks` list mirrors `configdefaults.toml`.
 
-*Convention, decided; applies from the first check port.* Shared check
+*Convention.* Shared check
 helpers — path/mode predicates, tag readers, anything two checks would
 otherwise each write — live in one shared module. A new check reuses them;
 new shared logic goes there, not in the check. The 43 ports must not invent
@@ -774,9 +753,6 @@ invocations go through shared quoting/path helpers with golden tests.
 
 ### 7.5 The package model
 
-*Status: decided and implemented. `PkgSource` landed with PR #20; the
-`dir_name`/`extracted`/`tempdir` fields are gone.*
-
 `Pkg` is the binary-RPM model (file-backed or installed). *Where its bytes
 come from* is a closed set for the situations the reference actually
 distinguishes, so it is represented as one: a `PkgSource` sum type, not
@@ -810,15 +786,14 @@ keeps them as separate classes (`Pkg` vs `FakePkg`) with a separate dispatch
 hook: `check_spec` is dispatched on holding a `FakePkg`, *not* on `is_source`
 (which is about src.rpms). The lint loop dispatches on
 `enum Package { Rpm(Pkg), Spec(SpecPkg) }`, and the `Check` trait carries
-`check_spec` for it. Decided when `SpecCheck` was ported so `Pkg` never
-grows a second personality.
+`check_spec` for it, so `Pkg` has no second personality.
 
 There is one named-durations type (insertion-ordered, like the reference's
 dict): `Pkg.timers` and the lint loop's accumulator share it.
 
 ---
 
-## 8. The 43-check inventory and port status
+## 8. The 43-check inventory
 
 openSUSE runs **43** checks: 28 from the reference's `configdefaults.toml`
 plus the 15 that `opensuse.toml` appends (`BashismsCheck`,
@@ -827,8 +802,7 @@ the 11 openSUSE-only modules `BrandingPolicyCheck`, `DeviceFilesCheck`,
 `FileDigestCheck`, `FilelistCheck`, `KMPPolicyCheck`, `PolkitCheck`,
 `SystemdInstallCheck`, `SystemdTmpfilesCheck`, `SUIDPermissionsCheck`,
 `WorldWritableCheck`, `AtomicUpdateCheck`). The distro config ships in the
-openSUSE package, not in the reference repo — the appended list was verified
-against the openSUSE:Factory 2.10.0 tarball. The run header prints
+openSUSE package, not in the reference repo. The run header prints
 `checks: 43`.
 
 | Check | rpmcrab status |
@@ -886,19 +860,16 @@ divergences (ledgered in `tests/parity/divergences.toml`): the Xinetd
 deprecation message is the point of that check, and the PAM authorized
 set is derived from the `FileDigestGroup` data `FileDigestCheck`
 already consumes. A default rpmcrab run reports `checks: 48`: the 43, those two, `CMakeConfigCheck`, `FileConflictsCheck`, and `ShellSyntaxCheck`, port-only checks with no reference module (run-scoped reconciliation of CMake imported locations, and of co-installable subpackage file lists, against the whole build), enabled in the bundled configs as deliberate divergences (ledgered in `tests/parity/divergences.toml`).
-(`InitScriptCheck` was deleted: systemd-only world, issue #214;
-`deprecated-init-script` from `SysVInitOnSystemdCheck` remains the deprecation
-signal. `LSBCheck` was deleted too: the LSB effort is defunct and no shipped
+(`InitScriptCheck` is not ported: systemd-only world, issue #214;
+`deprecated-init-script` from `SysVInitOnSystemdCheck` is the deprecation
+signal. `LSBCheck` is not ported: the LSB effort is defunct and no shipped
 config enables the check, issue #483.)
 **Intentionally out:** `FileMetadataCheck` — dormant in the reference
 (present in the tree, in no `Checks` list); §3.2 says do not port it.
 (`AbstractCheck` is a base class and `TmpfilesParser` a parser, not
 checks.)
 
-*Snapshot, not contract.* This table was true at the commit that wrote it
-and is hand-maintained — nothing enforces it, so it can drift (and has).
-A mechanical inventory guard (tooling workstream) deriving the same rows
-from the tree on every run is the planned source of truth going forward.
+The table is hand-maintained; nothing enforces its rows against the tree.
 
 `add_info` appears 527 times in the pinned `rpmlint/checks/*.py`
 (naive `.add_info(` count); the port tracks tag-name parity per check.
@@ -911,7 +882,7 @@ visible; aborting the whole batch on one package's bug would forfeit the
 rest. The status differs from the reference's (3 rather than 1 with a
 traceback) and is ledgered.
 
-*Decided and implemented.* Throughput matters: checks run in parallel, one
+Throughput matters: checks run in parallel, one
 package per worker thread (`-j`, defaulting to machine parallelism); the
 `&mut self` + `reset()` trait shape is preserved because each worker owns its
 check set and resets it between packages. Findings reassemble deterministically
@@ -924,57 +895,27 @@ a scheduling detail, not a behaviour change.
 
 `[workspace.package] version` is the single source of truth. Findings may
 diverge at any version (§5.1), and the version promises stability for
-neither the set of findings nor the *output contract*. **0.2.0** was
-the parity milestone — the frozen surface (§4) matched rpmlint
-2.10.0 (openSUSE flavour) — and since then the project deliberately
-diverges wherever rpmlint is wrong, with every departure recorded in
-the ledger (§6). A minor bump may
+neither the set of findings nor the *output contract*. A minor bump may
 change behaviour substantially, including a deliberate change to the
 frozen output contract. A major bump is reserved for an utter breaking
 change, such as dropping rpmlint compatibility entirely. **1.0** is an
 ordinary version under this scheme: it marks no substitutability proof
-and gates nothing. Tags are
-`vX.Y.Z`. Distribution is primarily the OBS package (`rpmcrab`, plus an
-`rpmcrab-mini` build-root flavour mirroring `rpmlint-mini`); crates.io is
-the secondary channel — `rpmcrab-core` was published at 0.1.0 early on to
-reserve the name and is not kept current. The release workflow ships two
-target assets, `x86_64-unknown-linux-gnu` and
+and gates nothing. Tags are `vX.Y.Z`. Distribution is primarily the OBS
+package (`rpmcrab`, plus an `rpmcrab-mini` build-root flavour mirroring
+`rpmlint-mini`); crates.io is the secondary channel, and the
+`rpmcrab-core` crate there is not kept current. The release workflow
+ships two target assets, `x86_64-unknown-linux-gnu` and
 `aarch64-unknown-linux-gnu`; macOS builds work (§3.1) but no macOS
-release asset is planned.
+release asset ships.
 
-**0.3.0** carries the severity recalibration (#289), a deliberate
-break in the levels findings print at. The calibration rule is that a
-finding is an error only when it always implies the damage, so style
-and judgement findings moved down: `description-line-too-long` and
-`files-duplicated-waste` print as warnings, `no-%check-section` as
-info, the `systemd-service-without-service_*` family as warnings.
+Severity calibration: a finding is an error only when it always implies
+the damage. Style and judgement findings print as warnings or info;
 `missing-call-to-setgroups-before-setuid` prints as a warning wherever
-it fires (since #1513 only on files installed setuid/setgid, archives
-excepted): its symbol pattern cannot tell an identity switch from an
-effective-id drop, so it does not always imply the damage. The vendored distro configs no longer bundle the
-strict scoring layer by default; `invalid-license` keeps its badness
-of 100000 in the base scoring, and six `[Scoring]` promotions that
-printed warnings as errors are gone. Text output renders
-`(Badness: N)` whenever the badness is above 0 (§4.1). The exit-code
-model (§4.6) is unchanged and was re-pinned against the recalibrated
-levels, and a generated inventory of every finding tag's level and
-scoring guards the calibration against silent drift.
-
-That account is superseded in part by #699: badness was removed
-entirely, so no finding keeps or renders a badness value —
-`invalid-license` carries no badness of 100000 and text output renders
-no `(Badness: N)` (§4.1); `[Scoring]` survives only as a
-promotion-only override (§4.9). The exit-code model was revised with
-it (§4.6): exits 65 and 66 are gone, the set is `0/1/2/3/4/64/130`, and
-any printed error fails the run by default.
-
-**0.4.0** carries the post-calibration divergence wave: several findings
-that were errors print as warnings — `spelling-error`,
-`undefined-non-weak-symbol` (now aggregated to one finding per file),
-`incorrect-fsf-address` — while `prereq-use` and the
-`dangerous-command-in-%*` family newly surface, and `invalid-soname`
-plus 23 findings that only ever reached users through suppression are
-removed. The output format and the exit-code set are unchanged.
+it fires, and only on files installed setuid/setgid (archives excepted):
+its symbol pattern cannot tell an identity switch from an effective-id
+drop, so it does not always imply the damage. No finding carries or
+renders a badness value (§4.1); `[Scoring]` is a promotion-only override
+(§4.9).
 
 ---
 

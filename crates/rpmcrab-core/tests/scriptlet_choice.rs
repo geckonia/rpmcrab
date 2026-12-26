@@ -3,10 +3,10 @@
 //!
 //! The reference's rule is `pkg[tag] or pkg.scriptprog(prog)`: the body wins
 //! whenever it is non-empty. `checks::shared::script_body_or_prog` is the one
-//! implementation of that rule; a second hand-written choice already shipped
-//! inverted once (the Wave 4 `init_script.rs`: prog won, the body was
-//! discarded, and every `%post -p /bin/sh` package with an init script got a
-//! false-positive `postin-without-chkconfig`). Same source-scanning shape as
+//! implementation of that rule; a second hand-written choice can invert
+//! it (prog winning over the body gives every `%post -p /bin/sh` package
+//! with an init script a false-positive `postin-without-chkconfig`).
+//! Same source-scanning shape as
 //! `check_registry.rs`: any `*PROG` tag read or `scriptprog` call in a check
 //! file other than `shared.rs` must either go through the shared helper or be
 //! on the explicit allow-list of legitimate direct reads below. A new direct

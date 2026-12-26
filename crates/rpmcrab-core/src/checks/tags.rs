@@ -1252,7 +1252,7 @@ fn compare_evr(
 }
 
 /// `rangeCompare`: does `prov` satisfy the `req` requirement? Implements
-/// Tom's #1599 exemption: a merge-pattern Obsoletes (`<=`/`=` at or below the
+/// The #1599 exemption: a merge-pattern Obsoletes (`<=`/`=` at or below the
 /// provided EVR) never matches the package itself.
 fn range_compare(req: &DepInfo, prov: &DepInfo) -> bool {
     use std::cmp::Ordering;
@@ -3300,7 +3300,7 @@ mod tests {
             .collect()
     }
 
-    /// Emission-path port of Tom's upstream `test_self_obsoletion` (#1599):
+    /// Emission-path port of upstream `test_self_obsoletion` (#1599):
     /// the documented merge pattern stays silent, unversioned self-Obsoletes
     /// and overreaching ranges still warn with name, level and detail pinned.
     #[test]
@@ -6051,7 +6051,7 @@ mod rich_dep_emission_tests {
         results.iter().filter(|(n, _)| n == name).collect()
     }
 
-    /// Emission-level pin for the two-locale fixture (plusky's #258 review).
+    /// Emission-level pin for the two-locale fixture (#258).
     ///
     /// TagsCheck must run clean over the fixture in every locale: the
     /// fixture's localized fields are all well-formed, so the emission set
@@ -7045,7 +7045,7 @@ mod rich_dep_emission_tests {
 
     #[test]
     fn explicit_lib_dependency_dotted_soversion_fires() {
-        // #885 review: a dotted soversion maps by the full version,
+        // #885: a dotted soversion maps by the full version,
         // dots to underscores — libfoo.so.10.0.0 is provided by
         // libfoo10_0_0 (the SLPP construction BinariesCheck uses), so
         // an explicit requirement on that name duplicates the
@@ -7077,7 +7077,7 @@ mod rich_dep_emission_tests {
 
     #[test]
     fn explicit_lib_dependency_major_only_name_for_dotted_soversion_is_silent() {
-        // #885 review: libfoo10 is the name the major-only extraction
+        // #885: libfoo10 is the name the major-only extraction
         // derives from libfoo.so.10.0.0, but no SLPP package carries
         // it — the full-version mapping derives libfoo10_0_0 — so the
         // requirement proves no redundancy and stays silent.
@@ -7095,7 +7095,7 @@ mod rich_dep_emission_tests {
 
     #[test]
     fn explicit_lib_dependency_stem_version_package_fires() {
-        // #885 review, the libdb shape: the version sits in the stem
+        // #885, the libdb shape: the version sits in the stem
         // and the soname carries no soversion of its own — libdb-4.8.so
         // is provided by libdb-4_8, dots folded to underscores.
         let mut pkg = rich_fixture_pkg("fcprobe-1-1.noarch.rpm");

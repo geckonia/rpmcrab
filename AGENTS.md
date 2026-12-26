@@ -92,9 +92,7 @@ must be. Do not treat it as an authority on what is *correct*.
   issue when the divergence is tracked there. Retiring a rationale is prose; changing the behaviour is
   not, and the two must not ride in the same commit.
 - First check whether an odd upstream shape is a **contract in disguise** — a
-  byte sequence an external consumer already greps. The `exceeds threshold,
-  aborting.` banner was the canonical example: it was grepped verbatim by build
-  tooling, so it was frozen no matter how it read, until #699 removed it.
+  byte sequence an external consumer already greps, however it reads.
 - A note recording a deliberate departure is a guard-rail and stays. State it
   positively ("rpmcrab does X"), not comparatively ("unlike rpmlint…").
 
@@ -105,11 +103,11 @@ change, whatever a nearby comment says about where it came from. The normative,
 machine-enforceable list is `docs/DESIGN.md`; the headline items are:
 
 - The finding line `{file}{arch}:{line} {L}: {check}{details}` (no badness
-  column since #699).
+  column).
 - The de-coloured filter-match string (no badness, no colour) that `Filters`
   regexes run against.
-- The footer template (no badness total since #699; the `exceeds threshold,
-  aborting.` banner is gone).
+- The footer template (no badness total, no `exceeds threshold,
+  aborting.` banner).
 - The exit-code set `0/1/2/3/4/64/130`.
 - The sort order (check name reverse-alphabetical, then severity reverse).
 - The TOML config merge order and the `rpmlintrc` two-directive scraper.

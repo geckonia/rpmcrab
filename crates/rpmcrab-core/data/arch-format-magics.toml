@@ -13,7 +13,7 @@
 # format is portable and does not qualify -- Berkeley DB, for example,
 # is fixed-width with an explicit byte-order field and is excluded).
 #
-# Evidence base: the 2026-10-26 Factory census of arch-dependent
+# Evidence base: the Factory census of arch-dependent
 # payload (51,589 RPMs). XimC specimen: the x86_64
 # xorg-x11-libX11-ccache compose caches (boo#1110020), whose bodies
 # carry native `unsigned long` fields written by the 64-bit build.
@@ -21,7 +21,7 @@
 # or 0x13579ace (pre-1.15), stored in host byte order ahead of native
 # int/off_t members, so both byte orders are listed.
 #
-# glibc locale evidence: the 2026-10-28 Factory census -- the
+# glibc locale evidence: the Factory census -- the
 # glibc-locale packages' /usr/lib/locale/<lang>/LC_* files (506
 # locales, 12 categories). Each file opens with its category magic
 # constant in host byte order, ahead of native-word fields, and the

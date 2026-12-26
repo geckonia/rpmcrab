@@ -723,19 +723,18 @@ pub(crate) fn class_header_detail(head: &[u8]) -> Option<String> {
 ///   rule is netloc presence only, and the reference's text netloc is
 ///   non-empty there), the source check counts it as a URL.
 ///
-/// Deliberate divergences from the old hand-rolled splits, proven
-/// against the old splits over a 46-case matrix and pinned by the
-/// tests below — all on malformed inputs, all in the direction of
+/// Deliberate divergences from the reference's text splits, pinned by
+/// the tests below — all on malformed inputs, all in the direction of
 /// warning on a URL no parser accepts:
 /// * `http://example.com:99999/`, `http://example.com:abc/` (bad port)
-///   and `http://exa mple.com/` (space in the host) no longer pass
-///   the tags check silent: the old text netloc carried a dot.
-/// * `http://?x.y/`, `http://#a.b/` no longer pass silent either: the
-///   old text netloc was the query/fragment text itself.
+///   and `http://exa mple.com/` (space in the host) do not pass the
+///   tags check silent: the reference's text netloc carries a dot.
+/// * `http://?x.y/`, `http://#a.b/` do not pass silent either: the
+///   reference's text netloc is the query/fragment text itself.
 /// * `http://:80/`, `http://@/`, `http://user@:80/` (authority with
-///   no host) now warn in the spec check: the old text netloc (`:80`,
-///   `@`) was non-empty.
-/// * `http://example%2Ecom/` no longer warns in the tags check: the
+///   no host) warn in the spec check: the reference's text netloc
+///   (`:80`, `@`) is non-empty.
+/// * `http://example%2Ecom/` does not warn in the tags check: the
 ///   percent-decoded host is `example.com`, genuinely dotted.
 /// * `https:example.com/?next=https://other.org/` is not a URL at all:
 ///   the `://` must follow the scheme directly, so a nested URL in the

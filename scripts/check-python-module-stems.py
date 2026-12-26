@@ -65,8 +65,8 @@ def stem_patterns(stem):
 
 def load_table(config_path):
     """Load [[PythonModuleStems]] entries, failing loudly on malformed
-    ones: a dropped entry used to pass silently, so a typo'd table (or a
-    table whose entries all fail validation) read as a clean check."""
+    ones: a dropped entry must not pass silently, or a typo'd table (or a
+    table whose entries all fail validation) reads as a clean check."""
     with open(config_path, "rb") as fh:
         parsed = tomllib.load(fh)
     raw = parsed.get("PythonModuleStems", [])
@@ -227,7 +227,7 @@ def main():
     except OSError as exc:
         # A missing or unreadable config is a clean exit-2 usage error,
         # not a traceback (exit 1): `open()` raising `FileNotFoundError`
-        # or `PermissionError` used to propagate out of `load_table`
+        # or `PermissionError` must not propagate out of `load_table`
         # past the `ValueError` handler below.
         print(f"error: cannot read PythonModuleStems table {args.config}: {exc}", file=sys.stderr)
         return 2

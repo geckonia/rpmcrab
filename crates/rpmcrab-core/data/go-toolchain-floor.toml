@@ -20,7 +20,7 @@
 # Recorded defect set:
 #   CVE-2025-22871 — net/http chunked request parsing accepts a
 #   bare LF in chunk extensions, enabling request smuggling;
-#   fixed in go1.23.8 and go1.24.2 (2025-04-03).
+#   fixed in go1.23.8 and go1.24.2.
 as_of = "2026-10-26"
 
 [[line]]

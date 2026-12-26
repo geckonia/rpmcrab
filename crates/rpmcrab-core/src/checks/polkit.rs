@@ -867,13 +867,11 @@ mod tests {
 
     #[test]
     fn nested_defaults_do_not_inherit() {
-        // plusky's #207 review: the strengthened order test above ships
-        // beside the nested-defaults divergence entry, but its fixture had
-        // no `<defaults>` anywhere, so its `no:no:no` assertions were fed by
-        // the absent-defaults default rather than by per-action scoping —
-        // the ledgered divergence could be silently fixed or introduced with
-        // nothing failing. Here the inner action carries its own `<defaults>`
-        // with `allow_any=yes` while the outer has none: the port scopes
+        // #207: per-action scoping needs a fixture with `<defaults>`
+        // present, or `no:no:no` assertions only exercise the
+        // absent-defaults default. Here the inner action carries its
+        // own `<defaults>` with `allow_any=yes` while the outer has
+        // none: the port scopes
         // each action to its own `<defaults>`, so the outer stays
         // `polkit-untracked-privilege (no:no:no)` even though the document
         // contains a `<defaults>` the reference's descendant search

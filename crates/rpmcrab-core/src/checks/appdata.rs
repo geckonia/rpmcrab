@@ -27,8 +27,8 @@
 //! for any component kind — both are merge-sourced or recommended in the
 //! AppStream model (legacy components take them from the referenced
 //! .desktop file) — so requiring them natively emitted findings the
-//! reference never produces. On the 2026-10-26 Factory snapshot, 23 of
-//! the native path's 33 findings were files the validator accepts, or
+//! reference never produces. On the Factory snapshot, 23 of the
+//! native path's 33 findings were files the validator accepts, or
 //! whose only native complaint was a missing `name`/`summary` next to a
 //! defect only the tool itself catches.
 

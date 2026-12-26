@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn member_description_wraps_the_class_block_separately() {
-        // The exact `-e` shape (PR #961 review): the staged description
+        // The exact `-e` shape (#961): the staged description
         // and the class block are wrapped as separate blocks. Filling
         // them together reflowed the class block onto the description's
         // last line ("avoided.   Defect-pattern class:").

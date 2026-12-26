@@ -3740,7 +3740,7 @@ mod tests {
         // The `<` rows on invalid specifiers are false there,
         // not a string comparison: `packaging`'s `_operators`
         // table maps `<` / `>` to always-false (probed at env
-        // 3.12 and 3.13), so plusky's "both evaluate false" is
+        // 3.12 and 3.13), so "both evaluate false" is
         // exactly what the reference does - there is no
         // string-fallback tension here.
         for (marker, holds) in [
@@ -3815,9 +3815,8 @@ mod tests {
             // `===` on a string var is undefined in `packaging`
             // (UndefinedComparison), so it stays invalid.
             ("sys_platform === 'linux'", false),
-            // Forward `===` strips surrounding whitespace (OCR LOW
-            // on 01a6ed77); the reversed form compares the quoted
-            // candidate as-is.
+            // Forward `===` strips surrounding whitespace; the
+            // reversed form compares the quoted candidate as-is.
             ("python_version === '3.12 '", true),
             ("python_version === ' 3.12'", true),
             ("'3.12 ' === python_version", false),
@@ -5111,7 +5110,7 @@ mod tests {
                 "marker: {marker}"
             );
         }
-        // OCR pass 5, finding 3: a prefix match requires the same
+        // A prefix match requires the same
         // epoch — `== '1!3.*'` holds at env `1!3.12` and fails at
         // env `3.12`. All rows probed against packaging 26.3.
         for (marker, env, holds) in [
@@ -5172,7 +5171,7 @@ mod tests {
             "python_version ~= '3.10'",
             "3.15"
         ));
-        // OCR pass 5, finding 2: the compatible release is
+        // The compatible release is
         // `>= operand, == <prefix>.*`, and the prefix match requires
         // the same epoch — `~= '3.10'` does not contain `1!3.12`.
         // All rows probed against packaging 26.3.
@@ -5338,7 +5337,7 @@ mod tests {
 
     #[test]
     fn marker_zero_variable_atoms_are_invalid() {
-        // OCR pass 1 low (python.rs:783): a comparison with no
+        // A comparison with no
         // bare-variable operand (`"a" == "b"`,
         // `"python_version" == "3.12"`) names no environment key:
         // `packaging` rejects it (UndefinedEnvironmentName, probed on
@@ -5364,7 +5363,7 @@ mod tests {
 
     #[test]
     fn marker_quoted_semicolon_is_a_value() {
-        // OCR pass 1 nit: the `;` guard is about a `;` outside
+        // The `;` guard is about a `;` outside
         // quotes — `packaging` accepts `;` inside a quoted value.
         assert!(PythonCheck::marker_holds("sys_platform != 'a;b'", "3.12"));
         assert!(!PythonCheck::marker_holds("sys_platform == 'a;b'", "3.12"));
@@ -5386,7 +5385,7 @@ mod tests {
 
     #[test]
     fn marker_local_version_specifiers_are_invalid() {
-        // OCR pass 2, finding 3 (and finding 1): a local segment in
+        // A local segment in
         // the operand. Forward, the specifier is built from the
         // operand: an ordering specifier with a local version is not
         // valid in `packaging` (Specifier('<=3.12+foo') raises
@@ -5434,7 +5433,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_local_env_specifier_from_env() {
-        // OCR pass 5, finding 1: in reversed form `packaging` builds
+        // In reversed form `packaging` builds
         // the specifier FROM the environment value, so a local segment
         // in the env makes ordering specifiers invalid (the
         // `_operators` fall-through: string equality for `<=` / `>=`,
@@ -5468,7 +5467,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_unparsable_candidate_is_definite_false() {
-        // OCR pass 6, finding 1: in reversed form the quoted value is
+        // In reversed form the quoted value is
         // the candidate, and `Specifier.contains` is a definite false
         // for a candidate that is not a version — never an error.
         // The port returned `None` (via `compare_versions`), which
@@ -5533,7 +5532,7 @@ mod tests {
 
     #[test]
     fn marker_forward_unparsable_env_is_definite_false() {
-        // OCR pass 6, finding 2: the environment value is the
+        // The environment value is the
         // candidate in forward form, and `Specifier.contains` is a
         // definite false for a candidate that is not a version. The
         // port fell through to the string operators, which said
@@ -5577,7 +5576,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_unparsable_env_falls_back_to_string_operators() {
-        // OCR pass 6, finding 3: in reversed form the specifier is
+        // In reversed form the specifier is
         // built FROM the environment value, so an environment value
         // that is not a version makes the specifier invalid and
         // `packaging` falls back to its `_operators` table — string
@@ -5611,7 +5610,7 @@ mod tests {
 
     #[test]
     fn marker_forward_invalid_prefix_at_unparsable_env_falls_back() {
-        // OCR pass 7, finding 1: the forward prefix guard returned a
+        // The forward prefix guard returned a
         // definite false for an unparsable env before checking whether
         // the `.*` operand is a valid prefix specifier at all. For an
         // invalid prefix the specifier is invalid, so `packaging`
@@ -5655,7 +5654,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_local_env_specifier_validity_first() {
-        // OCR pass 7, finding 2: the reversed candidate guard ran
+        // The reversed candidate guard ran
         // before the local-env specifier-validity check, but
         // `packaging` builds the specifier FROM the env first: when
         // the env's local segment makes that specifier invalid,
@@ -5716,7 +5715,7 @@ mod tests {
 
     #[test]
     fn marker_exclusion_requires_plain_bound() {
-        // OCR pass 7, finding 3: both pre/post exclusion guards were
+        // Both pre/post exclusion guards were
         // over-broad under packaging 26.3 — they fired whenever env
         // and bound shared a public release, but 26.3 carves out V's
         // family only when the bound itself is a plain release (no
@@ -5758,7 +5757,7 @@ mod tests {
 
     #[test]
     fn marker_forward_two_plus_env_is_unparsable() {
-        // OCR pass 7, finding 4: the forward branch treated a
+        // The forward branch treated a
         // two-`+` environment value as parseable — `pep440_parse`
         // strips at the first `+`, so `3.12+foo+bar` passed every
         // forward "env parses" gate and compared as plain `3.12`,
@@ -5794,7 +5793,7 @@ mod tests {
 
     #[test]
     fn marker_forward_compatible_release_validates_operand_first() {
-        // OCR pass 8, finding A: in `compatible_release_holds` the
+        // In `compatible_release_holds` the
         // candidate and epoch checks ran before the operand-validity
         // check, so a single-segment operand (`~= '3'`) with an
         // unparsable candidate returned `Some(false)` where
@@ -5860,7 +5859,7 @@ mod tests {
 
     #[test]
     fn marker_forward_underscore_operand_at_unparsable_env_falls_back() {
-        // OCR pass 8, finding B: the forward non-prefix guard
+        // The forward non-prefix guard
         // requires a strictly-valid operand, so for an `_` operand
         // it did not fire at an unparsable env — and the code fell
         // through to the lenient comparison, which normalised `_`
@@ -5903,7 +5902,7 @@ mod tests {
 
     #[test]
     fn marker_forward_local_operand_compares_with_local_kept() {
-        // OCR pass 8, finding C: the forward branch used raw string
+        // The forward branch used raw string
         // equality for `==` / `!=` with a local operand, missing PEP
         // 440 zero-padding (`== '3.12+foo'` holds at env `3.12.0+foo`
         // — the specifier is valid, so `packaging` uses `contains()`).
@@ -5935,7 +5934,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_compatible_release_validates_env_segments_first() {
-        // OCR pass 8, finding D: the reversed candidate guard fired
+        // The reversed candidate guard fired
         // for `~=` before the env segment-count validity check, so
         // `"X" ~= python_version` at a single-segment env (`'3'`,
         // `'0'`) returned a definite false where `packaging` raises
@@ -5985,7 +5984,7 @@ mod tests {
 
     #[test]
     fn marker_invalid_specifier_falls_back_to_string_operators() {
-        // OCR pass 2, finding 4: when the operand is not a valid
+        // When the operand is not a valid
         // specifier for the operator, `packaging` falls back to its
         // `_operators` table (read from packaging 26.3's markers.py)
         // — string equality for `==` / `<=` / `>=`, string
@@ -6017,8 +6016,8 @@ mod tests {
         ] {
             assert_eq!(PythonCheck::marker_holds(marker, "3.12"), holds, "{marker}");
         }
-        // The `or` cases from the OCR finding: the invalid-specifier
-        // branch no longer poisons the holding branch.
+        // The `or` cases: the invalid-specifier branch does not
+        // poison the holding branch.
         for marker in [
             "python_version > '3.*' or python_version == '3.12'",
             "python_version < '3.*' or python_version == '3.12'",
@@ -6048,7 +6047,7 @@ mod tests {
 
     #[test]
     fn marker_lookalike_variables_are_invalid() {
-        // OCR pass 1 nit: the var regexes are anchored, so a
+        // The var regexes are anchored, so a
         // lookalike is no longer evaluated as the key it resembles —
         // and it is invalid, not holding, because `packaging`
         // rejects the unknown key outright.
@@ -6089,7 +6088,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_variable_suffix_is_invalid() {
-        // OCR pass 2, finding 2: the reversed regexes had no
+        // The reversed regexes had no
         // trailing guard, so `'3.12' == python_versionx` was
         // evaluated as `python_version` — `packaging` rejects the
         // unknown key outright (InvalidMarker, probed on 26.3). The
@@ -6115,7 +6114,7 @@ mod tests {
 
     #[test]
     fn marker_reversed_pre_post_release_of_bound_excluded() {
-        // OCR pass 3, low: PEP 440 excludes pre-releases of the
+        // PEP 440 excludes pre-releases of the
         // bound from `<` and post-releases of the bound from `>` —
         // `Specifier('<3.12').contains('3.12a1')` is false even
         // though `3.12a1 < 3.12`. The reversed branch flips
@@ -6145,7 +6144,7 @@ mod tests {
 
     #[test]
     fn marker_forward_pre_post_release_env_excluded() {
-        // OCR pass 4, low: the same PEP 440 exclusion, forward form.
+        // The same PEP 440 exclusion, forward form.
         // The candidate here is the environment value, which is not
         // always a plain release — `marker_python_version()` takes it
         // verbatim from config / the `python(abi)` version / the
@@ -6484,7 +6483,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_sibling_whitespace_cases() {
+    fn whitespace_section_marker_cases() {
         // Whitespace-only section marker: importlib synthesizes
         // `( ) and extra == "extra"`, packaging-invalid, dropped.
         for content in ["[extra: ]\nw6marker\n", "[ : ]\nw6marker\n"] {
@@ -6549,7 +6548,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round4_whitespace_cases() {
+    fn at_sign_marker_cases() {
         // `@` inside a marker is not a URL separator.
         let reqs =
             PythonCheck::parse_requirements("w6marker; sys_platform in 'win32@x'\n", false, "3.12");
@@ -6579,7 +6578,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round5_whitespace_cases() {
+    fn empty_arbitrary_version_cases() {
         // `===` with an empty arbitrary version after Python
         // whitespace is packaging-valid.
         for content in [
@@ -6605,7 +6604,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round6_whitespace_cases() {
+    fn interior_control_whitespace_cases() {
         // Wildcard prefix with interior U+001C is an invalid
         // specifier for packaging: the marker does not hold.
         assert!(!PythonCheck::marker_holds(
@@ -6622,7 +6621,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round22_arbitrary_token_cases() {
+    fn arbitrary_token_cases() {
         let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
         for good in [
             "w===foo,=== , ==1",
@@ -6645,7 +6644,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round21_arbitrary_reset_cr_cases() {
+    fn arbitrary_reset_cr_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         for good in [
@@ -6667,7 +6666,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round20_arbitrary_remainder_fold_cases() {
+    fn arbitrary_remainder_fold_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         // Clauses after a comma attached to a === token carry
@@ -6714,7 +6713,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round19_arbitrary_whitespace_cases() {
+    fn arbitrary_whitespace_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         // Python whitespace inside a === token is invalid even
@@ -6740,7 +6739,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round18_arbitrary_comma_space_cases() {
+    fn arbitrary_comma_space_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         // === token with comma attached then space is invalid,
@@ -6762,7 +6761,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round17_version_syntax_cases() {
+    fn version_syntax_cases() {
         let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
         for bad in [
             "w==vv1",
@@ -6817,7 +6816,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round16_section_marker_wrap_cases() {
+    fn section_marker_wrap_cases() {
         // Named-section markers are wrapped by importlib:
         // `(markers) and extra == "name"` — a marker that only
         // parses once wrapped is kept.
@@ -6843,7 +6842,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round15_huge_fold_header_cases() {
+    fn huge_fold_header_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         // Huge version segments are packaging-valid.
@@ -6892,7 +6891,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round14_invalid_marker_cases() {
+    fn invalid_marker_cases() {
         let reqs =
             |content: &str, meta: bool| PythonCheck::parse_requirements(content, meta, "3.12");
         // [:invalid] section marker drops like the named form.
@@ -6927,7 +6926,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round13_section_name_paren_cases() {
+    fn section_name_paren_cases() {
         let reqs = |content: &str| PythonCheck::parse_requirements(content, false, "3.12");
         // [:marker] appends a second ; part in importlib: a
         // requirement with its own marker drops; without one it
@@ -6974,7 +6973,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round12_extras_fold_url_cases() {
+    fn extras_fold_url_cases() {
         let names = |content: &str, meta: bool| {
             PythonCheck::parse_requirements(content, meta, "3.12")
                 .iter()
@@ -7011,7 +7010,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round11_bracket_fold_section_cases() {
+    fn bracket_fold_section_cases() {
         let names = |content: &str, meta: bool| {
             PythonCheck::parse_requirements(content, meta, "3.12")
                 .iter()
@@ -7058,7 +7057,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round10_fragment_validity_cases() {
+    fn fragment_validity_cases() {
         // Splitline fragments packaging rejects drop, as the
         // reference drops them; valid fragments stay.
         let names = |content: &str| {
@@ -7108,7 +7107,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round9_whitespace_cases() {
+    fn header_name_whitespace_cases() {
         // A header name with any character outside printable
         // ASCII (33..=126) is not a header either: the email
         // parser treats the line as the body start. Covers
@@ -7130,7 +7129,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round8_whitespace_cases() {
+    fn direct_url_whitespace_cases() {
         // Direct-URL name extraction with no space before `@`, and
         // a tab before the spaced `@`: packaging parses the name
         // `w6marker` in both.
@@ -7162,7 +7161,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_round7_whitespace_cases() {
+    fn folded_continuation_whitespace_cases() {
         // A space/tab-led line is a folded continuation, never
         // the blank separator, even when only U+001C follows.
         let reqs = PythonCheck::parse_requirements(
@@ -8503,8 +8502,8 @@ mod tests {
     fn missing_require_pins_name_level_and_detail() {
         // Positive control for the helper: an unsatisfied requirement emits
         // `python-missing-require` at Warning (the reference emits `W` too).
-        // The helper now returns the level, so this pins it structurally
-        // (plusky's #119 review nit) instead of relying on `is_empty()`.
+        // The helper returns the level, so this pins it structurally
+        // (#119) instead of relying on `is_empty()`.
         let content = "w6missing\n";
         let reqs = PythonCheck::parse_requirements(content, false, "3.12");
         let findings = check_requirements_findings(&reqs, &[]);
@@ -8520,7 +8519,7 @@ mod tests {
 
     #[test]
     fn leftover_require_pins_name_level_and_detail() {
-        // The #119 nit's other half: `python-leftover-require` also had
+        // #119, other half: `python-leftover-require` also had
         // no level pin. An RPM-level requirement with no matching
         // requires.txt entry fires at Warning. (One satisfied requirement
         // is needed: the check returns early when reqs is empty.)
@@ -11097,7 +11096,7 @@ azure_mgmt_core-1.0.dist-info/RECORD,,
 
     #[test]
     fn leftover_namespace_import_is_not_proof_for_sibling_dist() {
-        // plusky's PR #489 repro, end to end: the consumer imports
+        // #489 repro, end to end: the consumer imports
         // `azure.mgmt.network`; the only azure provider in the run is
         // `azure-mgmt-core`, whose `top_level.txt` lists the shared
         // `azure` namespace. That must not silence the consumer's

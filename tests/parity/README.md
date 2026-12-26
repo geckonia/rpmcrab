@@ -59,7 +59,7 @@ sha256 = "…"
 
 `reference_sha` pins the reference commit that produced `expected/` — a
 floating clone is not a frozen reference. `[tools].present` records the
-external-tool set at capture time for provenance; nothing reads it yet, so a
+external-tool set at capture time for provenance; nothing reads it, so a
 degraded capture is not automatically detected.
 
 ### `captured` vs `synthetic`
@@ -69,8 +69,7 @@ degraded capture is not automatically detected.
   hand-edited** — hand-editing turns a parity test into a snapshot test that
   catches nothing. If a captured case is wrong, re-capture it.
 - **`synthetic`** cases hand-write both the input package identity and the
-  expected output. They exist to prove the renderer byte-for-byte at M1 before
-  any real check exists.
+  expected output.
 
 ### Input size policy
 
@@ -78,9 +77,8 @@ Inputs are committed only when small (rule of thumb: under ~1 MB) — the corpus
 must not bloat the git history with large binary RPMs. A case whose input is
 larger records the input's `sha256` and a fetchable source in `meta.toml` and
 does **not** commit the bytes. The runner runs the cases whose inputs are
-committed. Prefer small packages that still exercise the path under test
-(e.g. `liblto21`, 64 K,
-covers the exit-66 badness abort).
+committed. Prefer small packages that exercise the path under test
+(e.g. `liblto21`, 64 K).
 
 ## The overlay trap
 
@@ -139,7 +137,7 @@ fixed, not committed.
 
 ```toml
 [[divergence]]
-case = "global"               # only "global" is defined so far
+case = "global"               # only "global" is defined
 check = "no-soname"           # the finding (or area) that differs
 kind = "behaviour"            # one of the kinds below
 reason = "why the port differs, and why the difference is deliberate"
@@ -149,7 +147,7 @@ since = "0.2.0"               # rpmcrab version that introduced the divergence
 
 The schema is enforced by `crates/rpmcrab-core/tests/divergences_ledger.rs`:
 `case`, `check`, `kind`, `reason` and `since` are required (and `case` must be
-`"global"` for now); `upstream` is optional. Whether entries must link an
+`"global"`); `upstream` is optional. Whether entries must link an
 upstream issue is still undecided (rpmcrab#56) — do not treat it as settled.
 `since` names the first release that ships the divergence, so a new entry
 never names an already-tagged version: `scripts/check-ledger-since.py` (run by

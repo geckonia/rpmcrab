@@ -17,8 +17,8 @@ use crate::level::Level;
 /// licence). It is always the lowest-precedence config (sort key 0). Recorded
 /// in `conf_files` as `<builtin>`: rpmlint prints its real installed path, but
 /// rpmcrab embeds the base. **Deliberate divergence** — at packaging time the
-/// base becomes a real file (OBS) and this becomes its path; the placeholder is
-/// an M1 convenience. The parity corpus sanitizes the config paths anyway.
+/// base becomes a real file (OBS) and this becomes its path. The parity
+/// corpus sanitizes the config paths anyway.
 const CONFIG_DEFAULTS: &str = include_str!("../data/configdefaults.toml");
 
 /// Where a config layer's text comes from.
@@ -68,7 +68,7 @@ pub struct Config {
     pub permissive: bool,
     /// `-m/--mini-mode` (SUSE-only). Disables `TagsCheck` spellchecking and
     /// makes `SpecCheck` skip `_check_specfile_error`/`_check_invalid_url`
-    /// (`docs/DESIGN.md` §4.10). Threaded through for the M3 checks.
+    /// (`docs/DESIGN.md` §4.10).
     pub mini_mode: bool,
 
     // Derived from `configuration` by `finalize` (do not set by hand after load).
@@ -1633,7 +1633,7 @@ mod tests {
 
     #[test]
     fn load_error_carries_the_warnings_collected_before_it() {
-        // A key that warns (`BadnessThreshold`, inert since #699) in
+        // A key that warns (`BadnessThreshold`, inert) in
         // the same load as a fatal one (`SeverityOverrides` as a
         // scalar): the error returns the warning with it, so a caller
         // that deferred printing can still show it ahead of the

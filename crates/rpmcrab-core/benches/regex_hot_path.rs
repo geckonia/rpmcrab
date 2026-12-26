@@ -1,7 +1,7 @@
-//! Hot-path benchmarks for the regex OnceLock fix.
+//! Hot-path benchmarks for the regex OnceLock factories.
 //!
-//! Profiling (samply, 33 LibreOffice RPMs) showed Regex::new per call was
-//! ~18% of total runtime. These benchmarks exercise the file-classification
+//! Per-call `Regex::new` compilation is ~18% of total runtime on
+//! LibreOffice RPMs. These benchmarks exercise the file-classification
 //! hot path with synthetic paths; they are informational for CI (not gated
 //! on absolute time). The hard regression guard is the unit test
 //! `regex_factories_are_fast` in binaries.rs.

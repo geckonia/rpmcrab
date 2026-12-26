@@ -238,7 +238,7 @@ impl LibraryDependencyCheck {
     /// dependency guaranteeing the linked file: some package of the
     /// run that ships the file is depended on, in one of the shapes
     /// the check accepts. The shapes, each measured on the Factory
-    /// corpus (FP-trim campaign, 2026-10-26; 27 of the check's 75 E):
+    /// corpus (27 of the check's 75 E):
     ///
     /// * the devel package ships the resolved file itself
     ///   (`glib2-stage1-devel`'s combined build) — the dependency
@@ -1578,9 +1578,9 @@ mod tests {
         // The ownerless branch applies the self-ship arm: a devel
         // package shipping the real file its own `.so` chain
         // resolves to needs no dependency on it — installing the
-        // devel provides the file. The efl/cross/ipmiutil shape of
-        // the FP-trim audit (16 rows): debug and sys-root payloads
-        // that live in the devel package itself.
+        // devel provides the file (the efl/cross/ipmiutil shape,
+        // 16 corpus rows): debug and sys-root payloads that live in
+        // the devel package itself.
         let devel = bare_pkg(
             "foo-devel",
             vec![
@@ -1598,7 +1598,7 @@ mod tests {
         // The ownerless branch applies the direct arm: the only
         // shipper is another devel package, but the devel requires
         // it by name, so installing the devel pulls the file in.
-        // The libmono-2_0 shape of the FP-trim audit.
+        // The libmono-2_0 shape.
         let shipper = bare_pkg(
             "libfoo-devel",
             vec![regular("/usr/lib64/libfoo.so.1")],
@@ -1613,8 +1613,8 @@ mod tests {
     fn unrequired_devel_shipper_still_fires_for() {
         // Near miss of the required-shipper credit: the only
         // shipper is a devel package the devel does not require,
-        // so the link still dangles without it. The libpng-compat
-        // and mumps shapes of the FP-trim audit.
+        // so the link still dangles without it (the libpng-compat
+        // and mumps shapes).
         let shipper = bare_pkg(
             "libfoo-devel",
             vec![regular("/usr/lib64/libfoo.so.1")],

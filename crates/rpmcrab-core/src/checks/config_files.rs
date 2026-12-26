@@ -387,12 +387,9 @@ mod tests {
 
     #[test]
     fn staged_descriptions_carry_deliberate_rewords() {
-        // Staged for the M2 `--explain` wiring (see data/descriptions/README.md).
         // `non-etc-or-var-file-marked-as-conffile` carries the reword from
-        // upstream #1606 as amended after Neal's review (move the file
-        // first; drop `%config` only if marked by mistake), matching
-        // rpmlint#1606 head 63a7b807 ahead of the pinned reference
-        // (rpmlint@84848c0). `conffile-without-noreplace-flag` carries the
+        // upstream #1606 (move the file first; drop `%config` only if
+        // marked by mistake). `conffile-without-noreplace-flag` carries the
         // rpmcrab#556 reword: both `%config` forms are valid, and
         // the text lays out the .rpmsave/.rpmnew upgrade semantics the
         // choice turns on instead of prescribing noreplace; ledgered in
