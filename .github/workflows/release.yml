@@ -144,9 +144,16 @@ jobs:
       # state can never influence published artifacts.
       - name: Install RPM development headers
         run: sudo apt-get update && sudo apt-get install -y librpm-dev
+      # release-package preserves file paths; the committed man
+      # page and shell completions (kept in sync by the
+      # assets-drift step in ci.yml's rust job) ship at the
+      # tarball root, so stage them there first.
+      - name: Stage tarball files
+        shell: bash
+        run: cp -R crates/rpmcrab/man crates/rpmcrab/completions .
       # The shared action builds this leg and packages the binary
-      # with LICENSE and README.md at the tarball root, plus a
-      # per-asset .sha256 beside the tarball.
+      # with LICENSE, README.md, man/ and completions/ at the
+      # tarball root, plus a per-asset .sha256 beside the tarball.
       - name: Build and package
         id: package
         uses: geckonia/shared-ci-actions/release-package@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
@@ -155,6 +162,11 @@ jobs:
           version: ${{ needs.check-version.outputs.version }}
           target: ${{ matrix.target }}
           binaries: rpmcrab
+          files: |
+            LICENSE
+            README.md
+            man
+            completions
           build-command: cargo build --release --locked -p rpmcrab --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

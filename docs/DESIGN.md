@@ -703,9 +703,9 @@ selection. Exact workflow toolchain pins must not sit below it;
   exit-code mapping, signal handling, and the feature-gated `rpmcrab-gen`
   generator, which emits the man page and shell completions checked in under
   `crates/rpmcrab/{man,completions}` (drift enforced by the
-  `assets-drift` step in the `rust` CI job). The assets are generated,
-  committed and drift-checked; no packaging step installs them —
-  `release.yml` ships the binary only.
+  `assets-drift` step in the `rust` CI job). `release.yml` ships the
+  assets in the release tarball at `man/` and `completions/` beside the
+  binary, `LICENSE` and `README.md`.
 
 Dependency direction is one-way (`rpmcrab → rpmcrab-core`), enforced by
 `scripts/check-rust-layering.sh`.
