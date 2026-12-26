@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump rpmlint's `Pkg` abstraction as diffable JSON — the M2 parity oracle.
+"""Dump rpmlint's `Pkg` abstraction as diffable JSON — the parity oracle.
 
 Run with the reference venv's python (it has `import rpm`):
 

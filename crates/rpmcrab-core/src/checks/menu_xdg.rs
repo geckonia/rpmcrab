@@ -377,10 +377,9 @@ impl MenuXDGCheck {
 
     /// The program an Exec line actually launches, unwrapping
     /// `env` and `sh`/`bash -c` wrappers. The check judges this
-    /// token, never the wrapper name: `Exec=env FOO=1 missing`
-    /// and `Exec=sh -c 'missing'` previously went silent because
-    /// the wrapper itself is a base-system binary, hiding a broken
-    /// launcher. For `env`, flags (`-i`, `-u NAME`, `-C DIR`,
+    /// token, never the wrapper name: judging `Exec=env FOO=1 missing`
+    /// or `Exec=sh -c 'missing'` by the wrapper (a base-system binary)
+    /// would hide a broken launcher. For `env`, flags (`-i`, `-u NAME`, `-C DIR`,
     /// `--chdir DIR`, `--`) and `NAME=value` assignments are
     /// skipped and the next token is the program (assignments are
     /// skipped after `--` too); with no program left, `env` itself
@@ -1765,7 +1764,7 @@ mod tests {
         assert_eq!(names.len(), 2, "unexpected: {results:?}");
     }
 
-    // plusky #251 review: localized display fields are scanned too.
+    // #251: localized display fields are scanned too.
     #[test]
     fn unexpanded_macro_in_localized_name_warns() {
         let results = run_desktop("[Desktop Entry]\nName=Foo\nName[de]=%{title}\nExec=foo\n");

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed tests for scripts/sync-upstream-whitelists.py.
 
-Each test guards a failure mode from the #417 reviews: the blocklist-
+Each test guards a failure mode from #417: the blocklist-
 bypassing regexes, silent upstream deletions, and the PROVENANCE pin
 handling; the digest-adjudication tests guard the #760 mechanism that
 keeps Factory-adjudicated records stable across syncs. Removing the loud

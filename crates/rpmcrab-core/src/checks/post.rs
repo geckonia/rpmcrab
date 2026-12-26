@@ -5163,7 +5163,7 @@ mod tests {
 
     #[test]
     fn logical_line_after_split_operands_quoted_backslash_composition() {
-        // Regression for the #1378 HIGH: a quoted backslash must
+        // #1378: a quoted backslash must
         // survive logical_line_after verbatim and unescape exactly
         // once, in split_operands. Resolving the escape in
         // logical_line_after turned the escaped quote into a closing

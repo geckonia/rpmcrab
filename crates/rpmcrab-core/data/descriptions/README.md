@@ -49,7 +49,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   block that `checks/i18n.rs` emits.
 - `ConfigFilesCheck.toml` — the reference file, except
   `non-etc-or-var-file-marked-as-conffile` carries the reword from upstream
-  #1606 as amended after Neal's review (move the file first; drop `%config` only if marked by mistake), staged ahead of the reference
+  #1606 (move the file first; drop `%config` only if marked by mistake), staged ahead of the reference
   per the fix-in-port rule, and `conffile-without-noreplace-flag` carries
   the reword from rpmcrab#556 (both `%config` forms valid; the text
   lays out the .rpmsave/.rpmnew upgrade semantics and asks for a per-file
@@ -196,7 +196,7 @@ Provenance, verified against the pinned reference (`84848c0`):
 - Every other `*.toml` file — byte-identical to the reference
   `rpmlint/descriptions/` file of the same name.
 
-Every check the registry can build now has description coverage: a staged
+Every check the registry can build has description coverage: a staged
 `<Name>.toml` — or, for `FHSCheck` and `PostCheck`, details registered in
 code, mirroring the reference which ships no TOML for those two either
 (`fhs_details_dict` / `post_details_dict` installed in each check's

@@ -40,7 +40,7 @@
 # deployment policy allowing main and v* tags. Until then the publish
 # job fails closed and a tagged GitHub release is deliberately blocked
 # rather than letting the registries diverge. OBS submission remains a
-# separate packaging track (M4).
+# separate packaging track.
 #
 # Recovery: if crates.io publishing succeeds but GitHub release
 # creation then fails, re-run the same workflow run. The publish job

@@ -897,8 +897,8 @@ fn non_executable_script_is_data(
 
 /// Whether a file carrying an interpreter line is test or harness
 /// payload: content a testsuite harness runs, sources or reads,
-/// rather than a script the installed system executes in place
-/// (corpus E audit 2026-10-26, section 2). A test package's
+/// rather than a script the installed system executes in place.
+/// A test package's
 /// scripts are its payload -- the harness invokes them by path,
 /// inside a test VM or a scratch tree -- so their interpreter
 /// lines and exec bits are the harness's business, not an
@@ -993,11 +993,10 @@ fn script_is_test_data(pkg_name: &str, fname: &str) -> bool {
 /// Whether a file carrying an interpreter line is vendored source
 /// payload: a shipped source tree a developer or a build reads,
 /// rather than a script the installed system executes in place
-/// (corpus E audit 2026-10-26, section 5; the D1 extension of
-/// the `script_is_test_data`
-/// gate family). Upstream's own build and helper scripts inside
-/// such a tree use the `env` form of the interpreter line as the
-/// portable choice for whoever unpacks the tree, so it is not an
+/// (the `script_is_test_data` gate family). Upstream's own build and
+/// helper scripts inside such a tree use the `env` form of the
+/// interpreter line as the portable choice for whoever unpacks the
+/// tree, so it is not an
 /// installed entry point's defect there. Every fact is decidable
 /// from the binary package's name and the file's path alone:
 ///
@@ -6979,8 +6978,8 @@ impl FilesCheck {
         // the same tmpfs directory. An error outright (issue #699): payload
         // under a tmpfs runtime directory is never legitimate package
         // content — runtime directories belong in tmpfiles.d snippets.
-        // The reference emits W; the port previously reached E only via
-        // shipped scoring. The %ghost exemption is unchanged.
+        // The reference emits W; rpmcrab emits E. The %ghost
+        // exemption is unchanged.
         if (fname.starts_with("/run/") || fname.starts_with("/var/run/"))
             && !pkg_ref.ghost_files.contains(fname)
         {
@@ -9548,14 +9547,13 @@ impl FilesCheck {
     }
 }
 
-// Upstream bug analyses and their dispositions:
-// - #1602: ldconfig -p interpreter honored — FIXED behavior implemented.
-// - #552: missing-dependency-to-crontabs base dir false positive — replicated as-is
-//   until the 2026-10-26 FP-trim tightening (directory entries and daemon files
-//   directly in /etc are no longer charged; see the FilesCheck divergence ledger).
-// - #551: logrotate-log-dir-not-packaged — NOT PORTED (LogrotateCheck not yet
-//   ported; the /var/log exclusion from rpmlint#551 defers to that port).
-// - #771: hardlink catch-22 — ABANDONED, replicate reference exactly.
+// Upstream bug dispositions:
+// - #1602: the ldconfig -p interpreter is honored.
+// - #552: directory entries and daemon files directly in /etc are not
+//   charged (see the FilesCheck divergence ledger).
+// - #551: /var/log itself is never reported by
+//   logrotate-log-dir-not-packaged (see LogrotateCheck).
+// - #771: hardlink catch-22 — replicate the reference exactly.
 
 impl FilesCheck {
     /// `error_details` for `--explain`, mirroring the `__init__` dict
@@ -14102,7 +14100,7 @@ print("hi")
 
     #[test]
     fn bidi_demo_page_sourcerpm_arm() {
-        // SOURCERPM-subpackage arm, previously untested: a non-yudit
+        // SOURCERPM-subpackage arm: a non-yudit
         // binary built from the yudit source package is silent on both
         // shipped demo-page paths, while any other source, no source,
         // or a non-demo path is not credited.
@@ -18667,7 +18665,7 @@ print("hi")
         // /usr/local/lib{,64} are standard libdirs too: stock glibc's
         // /etc/ld.so.conf names them explicitly, so a library shipped
         // there without scriptlets is a genuine miss, not a private
-        // subtree (PR #570 review).
+        // subtree (#570).
         let config = test_config();
         let rpm = fixture_path("fcprobe-1-1.noarch.rpm");
         let pkg = Pkg::open_no_extract(std::path::Path::new(&rpm)).expect("open fixture");
@@ -19859,8 +19857,8 @@ print("hi")
 
     #[test]
     fn read_prefix_consumes_only_the_prefix() {
-        // Regression for issue #606: peek() loaded the whole file to
-        // sniff 2048 bytes. The bounded read must not drain the source.
+        // #606: peek() sniffs 2048 bytes without loading the whole
+        // file; the bounded read must not drain the source.
         let mut reader = CountingReader {
             inner: std::io::Cursor::new(vec![97u8; 100_000]),
             consumed: 0,

@@ -909,8 +909,7 @@ fn permissive_by_default_key_is_inert() {
 
 #[test]
 fn permissive_by_default_string_value_is_inert() {
-    // A string `PermissiveByDefault` used to be a fatal config error via
-    // the bool read; the key is not read at all now, so the run proceeds
+    // A string `PermissiveByDefault` is not read at all: the run proceeds
     // and the parity RPM's errors fail it with 64.
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("test-str.toml");
@@ -3018,7 +3017,7 @@ fn explain_staged_sysconfig_fillup_usage() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         stdout,
-        "sysconfig-fillup-usage:\nThe package uses the legacy sysconfig/fillup configuration scheme: it ships a\nfile below /etc/sysconfig or a fillup template, calls fillup from a scriptlet,\nor points a systemd unit's EnvironmentFile into /etc/sysconfig. Migrate away\nfrom the fillup model: ship vendor defaults with the package, under /usr/etc\nor the application's native default location under /usr, and reserve /etc for\nadministrator overrides and drop-in snippets. For a KEY=value file read\nthrough a systemd EnvironmentFile, ship the vendor file under /usr and add an\noptional administrator file under /etc -- the two-layer pattern irqbalance\nadopted in March 2025. Use tmpfiles.d for file and directory creation and\nsysusers.d for users and groups instead of install-time generation, and prefer\nthe application's native configuration with built-in defaults over a\nshell-sourced /etc/sysconfig file. This is migration guidance; fillup is not\nformally deprecated.\n\n\n",
+        "sysconfig-fillup-usage:\nThe package uses the legacy sysconfig/fillup configuration scheme: it ships a\nfile below /etc/sysconfig or a fillup template, calls fillup from a scriptlet,\nor points a systemd unit's EnvironmentFile into /etc/sysconfig. Migrate away\nfrom the fillup model: ship vendor defaults with the package, under /usr/etc\nor the application's native default location under /usr, and reserve /etc for\nadministrator overrides and drop-in snippets. For a KEY=value file read\nthrough a systemd EnvironmentFile, ship the vendor file under /usr and add an\noptional administrator file under /etc -- the two-layer pattern irqbalance\nuses. Use tmpfiles.d for file and directory creation and sysusers.d for users\nand groups instead of install-time generation, and prefer the application's\nnative configuration with built-in defaults over a shell-sourced\n/etc/sysconfig file. This is migration guidance; fillup is not formally\ndeprecated.\n\n\n",
         "exact --explain stdout",
     );
     assert!(out.stderr.is_empty());
@@ -3818,7 +3817,7 @@ fn spelling_suggestions_are_reproducible_across_spawns() {
 /// specfile-error). Payload tools the spec dispatch never reaches —
 /// `file` libmagic classification, `strings`/`ar`, `dash` — stay
 /// silent, so `--strict` does not fail a spec for absent payload
-/// tooling (#1758 review).
+/// tooling (#1758).
 #[test]
 #[cfg(unix)]
 fn spec_only_run_reports_only_needed_skipped_checks() {

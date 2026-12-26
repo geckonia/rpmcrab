@@ -4228,7 +4228,7 @@ const MAX_DWARF_SECTION_INFLATE: u64 = 16 * 1024 * 1024;
 ///
 /// gimli never decompresses debug sections: the crate contains no inflate,
 /// zlib, zstd or SHF_COMPRESSED handling, and upstream gimli-rs/gimli#195
-/// (open since 2017) shows no intent to add any -- gimli stays no_std and
+/// shows no intent to add any -- gimli stays no_std and
 /// dependency-light by design, so the caller owns decompression. gcc/binutils
 /// emit three compressed forms, all unwrapped here so the gimli loader stays
 /// untouched:
@@ -5329,7 +5329,7 @@ fn archive_elf_class(pkgfile: &PkgFile) -> ArchiveElfClass {
 }
 
 /// The complete set of `/usr/<seg>/sys-root/` parents in the
-/// Factory corpus (file-list census over all 51,589 RPMs, 2026-10-27):
+/// Factory corpus (file-list census over all 51,589 RPMs):
 /// the cross toolchains' target prefixes -- the dashed triplets,
 /// the bare `avr` of the AVR toolchain, and the two MinGW triplet
 /// forms. The sys-root test is an allowlist over this measured set:
@@ -9729,8 +9729,8 @@ mod tests {
 
     #[test]
     fn regex_factories_are_cached() {
-        // Profiling showed Regex::new per call was ~18% of runtime.
-        // The factories must return the same static, not recompile.
+        // Per-call Regex::new compilation is ~18% of runtime; the
+        // factories must return the same static, not recompile.
         assert!(std::ptr::eq(usr_lib_regex(), usr_lib_regex()));
         assert!(std::ptr::eq(so_regex(), so_regex()));
     }
@@ -11814,7 +11814,7 @@ mod tests {
 
     #[test]
     fn optflags_not_applied_per_arm_paths_follow_per_arm_counts() {
-        // The M2 shape: a C file plus a gccgo file under a CET tag.
+        // A C file plus a gccgo file under a CET tag.
         // The counts differ (1 C file per C arm, 2 CET-judged
         // files), so the detail splits into per-arm clauses, and
         // each clause's paths come from that arm's own population:
@@ -14198,7 +14198,7 @@ description = "explicit priority string bypasses the system crypto policy"
     /// the symbol must be FUNC in .dynsym. Modern GCC emits undefined
     /// imports as NOTYPE, which the scan does not match -- if a future
     /// toolchain ignores the directive, the forbidden-function tests would
-    /// still go green, so this fails loudly instead (#241 review).
+    /// still go green, so this fails loudly instead (#241).
     fn assert_dynsym_is_func(pkg: &Pkg, so: &str, sym_name: &str) {
         let extracted = pkg.extracted_dir().expect("fixture extracted");
         let data = std::fs::read(extracted.join(so)).expect("fixture so readable");
@@ -14611,10 +14611,9 @@ description = "explicit priority string bypasses the system crypto policy"
         assert_lacks(&results, "missing-hash-section");
         assert_lacks(&results, "missing-gnu-hash-section");
     }
-    // ---- Emission pins for previously unasserted findings ----
+    // ---- Emission pins ----
     //
-    // The findings below were implemented with no test pinning them:
-    // deleting any emission would have kept the suite green. Each test
+    // Deleting any emission below must fail a test. Each test
     // drives the real emission function (or the full check_binary driver
     // where the finding only fires from the file loop) over hand-built
     // inputs and asserts name + level + detail.
@@ -20297,9 +20296,9 @@ description = "explicit priority string bypasses the system crypto policy"
     /// one (package name, SONAME) pair to its verdict under the guard.
     /// Verdicts are pinned from, in order, the SLPP package-naming
     /// construction (openSUSE:Shared_library_packaging_policy#Package_naming),
-    /// the reference's actual behaviour, and the review traces on
-    /// PR #650; rows mined from the 2026-10-16 Factory sweep corpus
-    /// (51,589 RPMs, SONAMEs from RPM provides) are marked as such.
+    /// the reference's actual behaviour, and the traces on PR #650;
+    /// rows from the Factory corpus (51,589 RPMs, SONAMEs
+    /// from RPM provides) are marked as such.
     /// The guard accepts a name when it equals a SONAME-derived
     /// expected name (limb A: stem with '.' folded to '_', version
     /// glued or dash-separated per the SLPP construction) or when it
@@ -20328,10 +20327,10 @@ description = "explicit priority string bypasses the system crypto policy"
             // Digit-ending stems: the glued form merges the version
             // into the stem's own digits (limb A); the SLPP dash form
             // is equally conformant.
-            ("libx111", "libx11.so.1", false), // review trace, PR #650 round 1
-            ("libx11-1", "libx11.so.1", false), // SLPP dash-between-numbers
-            ("libbz2-1", "libbz2.so.1", false), // SLPP table
-            ("libbz21", "libbz2.so.1", false), // glued twin of the SLPP row
+            ("libx111", "libx11.so.1", false),    // PR #650 trace
+            ("libx11-1", "libx11.so.1", false),   // SLPP dash-between-numbers
+            ("libbz2-1", "libbz2.so.1", false),   // SLPP table
+            ("libbz21", "libbz2.so.1", false),    // glued twin of the SLPP row
             ("libxml2-2", "libxml2.so.2", false), // corpus (real name)
             ("libpng16-16", "libpng16.so.16", false), // corpus (real name)
             ("libpng1616", "libpng16.so.16", false), // glued twin
@@ -20341,9 +20340,9 @@ description = "explicit priority string bypasses the system crypto policy"
                 "libnvidia-egl-wayland2.so.1",
                 false,
             ), // corpus
-            ("libnvidia-egl-x111", "libnvidia-egl-x11.so.1", false), // round 1
-            ("libx112", "libx11.so.1", true),  // wrong version, digit stem
-            ("libfoo12", "libfoo.so.2", true), // trailing run 12 != 2
+            ("libnvidia-egl-x111", "libnvidia-egl-x11.so.1", false), // trace
+            ("libx112", "libx11.so.1", true),     // wrong version, digit stem
+            ("libfoo12", "libfoo.so.2", true),    // trailing run 12 != 2
             // The bsc#1237372 defect class: a longer trailing version
             // run must not satisfy a shorter expected version.
             (
@@ -20383,8 +20382,8 @@ description = "explicit priority string bypasses the system crypto policy"
             // but derives from a different stem (a sibling library, a
             // renamed project). The reference stays quiet and the
             // check polices the version run, not the stem (limb B).
-            ("libopenssl3", "libssl.so.3", false), // review trace, round 2
-            ("libicu73", "libicuuc.so.73", false), // review trace, round 2
+            ("libopenssl3", "libssl.so.3", false), // trace
+            ("libicu73", "libicuuc.so.73", false), // trace
             ("libicu74", "libicuuc.so.73", true),  // wrong version, cross-stem
             ("libext2fs2", "libe2p.so.2", false),  // corpus
             ("libgc1", "libcord.so.1", false),     // corpus
@@ -20401,7 +20400,7 @@ description = "explicit priority string bypasses the system crypto policy"
             // the reference where the tail's last digit does not
             // coincide with the version (libgomp1-gcc15 for .so.1);
             // the divergence is ledgered with its corpus measurement.
-            ("libgfortran5-gcc15", "libgfortran.so.5", false), // round 1 trace
+            ("libgfortran5-gcc15", "libgfortran.so.5", false), // trace
             ("libobjc4-gcc14", "libobjc.so.4", false),         // corpus
             ("libgomp1-gcc15", "libgomp.so.1", false),         // loosening row
             ("libgomp1-gcc15", "libgomp-plugin-gcn.so.1", false), // corpus
@@ -22437,7 +22436,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn cross_package_same_soname_provider_does_not_mask_consumers_own() {
-        // plusky/rpmcrab#735 blocker 3: two packages in one
+        // #735: two packages in one
         // invocation ship the same SONAME with different symbol
         // sets (two versions of one library). The consumer's own
         // package ships the older copy, which does not define
@@ -22507,7 +22506,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn cross_package_same_soname_needs_do_not_join_consumers_closure() {
-        // plusky/rpmcrab#735 blocker 3, transitive half: the
+        // #735: the
         // sibling's copy of libfoo NEEDs libdeep, the consumer's
         // own copy does not. Unioning the providers would also
         // union their DT_NEEDED entries and pull libdeep into the
@@ -22583,7 +22582,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn provider_from_a_different_arch_package_does_not_resolve() {
-        // plusky/rpmcrab#735 blocker 3, arch half: a provider
+        // #735: a provider
         // shipped by a package of a different architecture is not
         // a provider for this consumer at all -- the loader would
         // never bind an x86_64 consumer to an aarch64 library,
@@ -22630,7 +22629,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn same_name_arch_packages_with_distinct_files_both_count_as_contributors() {
-        // plusky/rpmcrab#735 OCR nit: contributor dedup keyed on
+        // #735: contributor dedup keyed on
         // (name, arch) collapses two distinct packages that share
         // a name and arch (two versions in one invocation) into
         // one contributor, so the batch wrongly stays in
@@ -22919,7 +22918,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn undefined_symbol_provided_via_absolute_needed_is_quiet() {
-        // plusky/rpmcrab#469 review: a DT_NEEDED entry can be a
+        // #469: a DT_NEEDED entry can be a
         // path, not a name (`/opt/libfoo.so.1` -- some upstreams
         // link that way). Providers are indexed by SONAME and file
         // basename, so the lookup must fall back to the NEED's
@@ -23154,7 +23153,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn undefined_symbol_provided_by_system_at_absolute_path_is_quiet() {
-        // plusky/rpmcrab#469 review: a DT_NEEDED entry containing a
+        // #469: a DT_NEEDED entry containing a
         // slash is a path for the loader -- it loads that exact file
         // and never searches the library directories by name. The
         // system fallback must do the same: take the file at the

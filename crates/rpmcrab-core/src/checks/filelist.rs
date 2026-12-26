@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn obsolete_mime_dirs_trailing_slash_and_empty_are_normalized() {
-        // #251 review: a trailing-slash config entry must still
+        // #251: a trailing-slash config entry must still
         // match, and an empty entry must not match everything.
         let mut tbl = toml::Table::new();
         tbl.insert(

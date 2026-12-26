@@ -9,22 +9,21 @@
 A drop-in replacement for [`rpmlint`](https://github.com/rpm-software-management/rpmlint)
 (2.10.0, openSUSE flavour, `checks: 43`), rewritten in Rust.
 
-**0.2.0 was the parity milestone:** rpmcrab matches rpmlint 2.10.0 — same
-command-line flags, same TOML configuration, same `rpmlintrc` filters, and the
-same output and exit-code contract that external tooling (OBS build summaries,
-openQA) already consumes — except for the deliberate divergences recorded in
-the machine-enforced ledger
+rpmcrab matches rpmlint 2.10.0 — same command-line flags, same TOML
+configuration, same `rpmlintrc` filters, and the same output and exit-code
+contract that external tooling (OBS build summaries, openQA) consumes —
+except for the deliberate divergences recorded in the machine-enforced ledger
 ([`tests/parity/divergences.toml`](tests/parity/divergences.toml)). It is not
 a bug-for-bug port: upstream false positives and never-firing checks are
 fixed.
 
 ## Validation and security tightening
 
-The reference checker's output was hard to act on in both directions: noisy enough that real defects drowned in false positives, and silent on genuine defects that deserved a report. Since parity, rpmcrab tightens the checks to decidable predicates — a finding fires when the evidence for it is actually present, and a legitimate pattern stays silent. That matters because these packages ship to millions of systems, and the defects in question sit at privilege boundaries: setuid and setgid files, systemd units, and files a daemon or the installer runs. A defect missed there is a vulnerability, not a nit.
+rpmcrab tightens the checks to decidable predicates — a finding fires when the evidence for it is actually present, and a legitimate pattern stays silent. That matters because these packages ship to millions of systems, and the defects in question sit at privilege boundaries: setuid and setgid files, systemd units, and files a daemon or the installer runs. A defect missed there is a vulnerability, not a nit.
 
 The hardening covers the places where a packaging defect becomes a security problem. Insecure temporary files and unbounded input, where a predictable name or an unchecked read hands an attacker the next step. Legacy resolver calls in exposed or privileged contexts, where an old lookup mechanism weakens a process that runs with more rights than the user who invoked it. Weak randomness and privilege drops, where a guessable value or a privilege left half-dropped widens what an attacker can reach. Outdated toolchains, where a binary carries known weaknesses from the tools that built it. And build flags that trade security or reproducibility for speed, where a package quietly stops behaving the same way twice. Where a legitimate pattern should stay silent, the exemption is itself decidable: it applies only when the evidence for it is present, never as a blanket filter.
 
-The details live in the machine-enforced ledger and the commit history: [`tests/parity/divergences.toml`](tests/parity/divergences.toml).
+The details live in the machine-enforced ledger: [`tests/parity/divergences.toml`](tests/parity/divergences.toml).
 
 - **The compatibility contract** — what is frozen and what may diverge — lives
   in [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -32,7 +31,7 @@ The details live in the machine-enforced ledger and the commit history: [`tests/
 
 ## Status
 
-Pre-1.0, post-parity, packaged for OBS. Versioning carries no parity claim:
+Pre-1.0, packaged for OBS. Versioning carries no parity claim:
 a minor bump may change behaviour substantially, and a major bump is
 reserved for an utter breaking change (see `docs/DESIGN.md` §9).
 

@@ -6237,8 +6237,8 @@ impl SpecCheck {
         }
     }
 
-    /// The `%tmpfiles_create` / `%tmpfiles_create_package` macros have been
-    /// no-ops since 2023 (tmpfiles.d entries are created by the systemd
+    /// The `%tmpfiles_create` / `%tmpfiles_create_package` macros are
+    /// no-ops (tmpfiles.d entries are created by the systemd
     /// package's file triggers); flag the dead call in scriptlets so
     /// packagers remove it.
     fn checkline_obsolete_tmpfiles_macro(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -11328,7 +11328,7 @@ mod tests {
 
     #[test]
     fn plain_macro_glued_in_comment_errors_1026() {
-        // Tom's #442 cases: commented-out code full of plain macros,
+        // #442 cases: commented-out code full of plain macros,
         // the deliberate idiom for keeping disabled lines visible.
         // #482 kept it all quiet; #1026 errors on the mentions —
         // commented-out invocations are the hazard, since a multi-line
@@ -11482,7 +11482,7 @@ mod tests {
             // is a plain macro mention and errors under #1026; see
             // directive_lookalikes_error_as_plain_mentions_1026.)
             // The %license-type exclusions stay quiet (the intended
-            // divergence the #487 review asked to keep).
+            // divergence kept per #487).
             "# %license is how the license file is shipped",
             "# %{license:MIT}",
             // Empty braced arguments do not act.

@@ -602,7 +602,7 @@ mod tests {
         assert!(!is_match(re, "usr/bin/foo"));
     }
 
-    /// plusky's #108 nit: `suspicious_build_dirs_are_reported` is
+    /// #108: `suspicious_build_dirs_are_reported` is
     /// helper-level only -- it drives `check_line` and pins the finding name.
     /// This one drives `check_binary` on a `.pc` file whose prefix points at
     /// a hyphenated build dir, pinning the emitted name, level and detail.

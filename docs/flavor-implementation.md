@@ -1,8 +1,7 @@
 # Flavor: Implementation
 
-**Status:** Landed. One vendored data set ships — the SUSE flavour's —
-and the `Flavor` key with its gating helpers carries flavour-specific
-behaviour.
+One vendored data set ships — the SUSE flavour's — and the `Flavor` key
+with its gating helpers carries flavour-specific behaviour.
 
 ## The mechanism
 
@@ -70,15 +69,12 @@ emitting check's file in `crates/rpmcrab-core/data/divergences/`
 (regenerated into `tests/parity/divergences.toml`) with
 `flavor = "slfo"` recorded, so corpus diffs stay legible.
 
-## Severity decisions the audit settled
+## Severity decisions
 
-The SLFO-branch audit (§4.11, issue #714) verified each candidate
-divergence against upstream history and Factory content. The date
-findings (`file-contains-date-and-time`, `file-contains-current-date`)
-are Warning under every flavour: the audit's promotion to Error
-(issue #759) was reversed by issue #1180, whose re-measurement uses
-the check's own read path — the #759 count included ELF stamps that
-path can never see, and stamps honouring SOURCE_DATE_EPOCH, which the
-findings now exempt. `AtomicUpdateCheck` runs in the
-bundled defaults and in the vendored config (issue #698):
-transactional updates are mandatory for the whole SUSE family.
+The date findings (`file-contains-date-and-time`,
+`file-contains-current-date`) are Warning under every flavour, and
+stamps honouring SOURCE_DATE_EPOCH are exempt (issue #1180): the
+check's read path yields no content for non-UTF-8 files, so ELF stamps
+are invisible to it. `AtomicUpdateCheck` runs in the bundled defaults
+and in the vendored config (issue #698): transactional updates are
+mandatory for the whole SUSE family.

@@ -1,4 +1,4 @@
-//! Entry-point tests for the wave-6 straightforward checks.
+//! Entry-point tests for the straightforward checks.
 //!
 //! Each test opens a hand-built fixture RPM via `Pkg::open`, drives the
 //! check's `check_binary`, and asserts the findings the reference rpmlint

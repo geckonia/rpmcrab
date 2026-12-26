@@ -306,8 +306,8 @@ fn atomic_update_check_is_enabled_everywhere() {
         listed.iter().any(|n| n == "AtomicUpdateCheck"),
         "AtomicUpdateCheck must be listed in the flavour config"
     );
-    // Since #699 the flavour vendors no scoring.toml at all: a
-    // missing file is the strongest form of "no scoring entry".
+    // The flavour vendors no scoring.toml at all: a missing file is
+    // the strongest form of "no scoring entry".
     let scoring = match std::fs::read_to_string(root.join("data/distro/opensuse/scoring.toml")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),

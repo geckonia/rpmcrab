@@ -160,8 +160,8 @@ SYNC_MANAGED_FILES = [
     "zypper-plugins.toml",
 ]
 
-# Digest records adjudicated from Factory content (issue #760, decision
-# D7 of the single-flavor programme): for these (file, stanza packages,
+# Digest records adjudicated from Factory content (issue #760): for
+# these (file, stanza packages,
 # path) records the acceptable sha256 set is the set the Factory corpus
 # actually ships for the path, measured over the full corpus — not the
 # set either upstream branch recorded. Upstream's openSUSE branch records
@@ -543,7 +543,7 @@ EXTRA_FILTERS = [
 # it deliberately. PAMModulesCheck is listed in rpmlint main's opensuse.toml
 # but not in the shipping opensuse branch config, and upstream main pairs it
 # with a flat PAMAuthorizedModules list that no longer matches Factory
-# (measured 2026-10-13: it would flag 16 legitimate modules, e.g.
+# (measured: it would flag 16 legitimate modules, e.g.
 # pam_systemd_home.so). rpmcrab enables the check and derives the authorized
 # modules from the FileDigestGroup data instead (see PAMModulesCheck).
 # Ledgered in tests/parity/divergences.toml.
@@ -641,10 +641,9 @@ SYSTEMD_PRESET_PACKAGES_EXIT = (
 # findings that stay quiet for them, with the reason the grant exists.
 # FilesCheck honours a grant only when package, path and finding all
 # match exactly, and rejects an entry whose reason is missing or
-# empty. The set records the 2026-10-26 corpus E audit's core-package
+# empty. The set records the corpus core-package
 # clusters: rpm ships no ldconfig scriptlets by design (openSUSE
-# has no ldconfig file triggers -- #569; an earlier wording here
-# credited glibc file triggers, which was wrong) and systemd's %post
+# has no ldconfig file triggers -- #569) and systemd's %post
 # runs ldconfig for its NSS modules under an explicit spec comment,
 # while the smartmontools and tuned files are executables that are
 # config by design. The key is rpmcrab-only; upstream configs carry
@@ -1214,7 +1213,7 @@ DROP_LIVE_FILTERS = {
     # reproducible-faketools' /usr/local/bin PATH-shadowing
     # wrappers). Since the %ghost exemption (issue #643) the
     # filesystem carrier no longer fires: 25 E lines in 1 srcpkg
-    # remain (re-measured 2026-10-18, issue #654). Deliberate
+    # remain (issue #654). Deliberate
     # per-package placements belong in per-package rpmlintrc;
     # Fedora ships the line commented out and lets the finding
     # fire. Ledgered in tests/parity/divergences.toml.
@@ -1522,7 +1521,7 @@ HISTORICAL_PRUNES = [
 # fresh audit instead of the path staying silently pruned. "moved" entries are
 # additionally checked at filelist level at generation time: an old path that
 # still ships in the current Factory filelist is kept with a loud log.
-# Verified 2026-10-07 against the openSUSE:Factory filelists (97 paths shipped
+# Verified against the openSUSE:Factory filelists (97 paths shipped
 # by no TW package). Each entry's owning package is checked live against
 # Factory at generation time (OBS source API for openSUSE:Factory, published
 # binary repodata for Tumbleweed — see package_present()).

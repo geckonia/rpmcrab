@@ -402,8 +402,8 @@ def test_port_check_map_reads_build_arms_across_line_breaks():
 
 
 def test_wildcard_from_another_module_does_not_cover():
-    # PostCheck's `empty-*` used to cover every `empty-` finding in the tree,
-    # so a new unported FilesCheck finding called `empty-a-thing` was invisible.
+    # PostCheck's `empty-*` must not cover every `empty-` finding in the
+    # tree, or a FilesCheck finding called `empty-a-thing` is invisible.
     by_module = {"post": {"empty-*"}, "files": set()}
     flat = {"empty-*"}
     cmap = {"PostCheck": "post", "FilesCheck": "files"}

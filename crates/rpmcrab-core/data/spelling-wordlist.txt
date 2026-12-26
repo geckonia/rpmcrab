@@ -2,8 +2,8 @@
 #
 # The hunspell dictionary the checker loads (the pinned en_US
 # dictionary of scripts/install-hunspell-dicts.sh) lacks these words,
-# so package prose using them correctly was reported as a spelling
-# error. Every entry was verified against that dictionary: a word it
+# so package prose using them correctly is reported as a spelling
+# error. Every entry is verified against that dictionary: a word it
 # accepts is not listed.
 #
 # Package descriptions are en_US text, so this list follows en_US:
@@ -24,11 +24,10 @@
 # many packages repeat them; package-specific names and library
 # identifiers are not listed either.
 #
-# Curated from the flagged-word histogram of the 2026-10-24 Factory
-# corpus sweep (34,596 findings at main 38459d25): an entry had to be
-# flagged in at least five source packages' prose, or complete a
-# family begun by such an entry.
-# Later additions from filed issues are recorded in the divergences ledger.
+# Curated from the flagged-word histogram of the Factory corpus
+# (34,596 findings): an entry is flagged in at least five source
+# packages' prose, or completes a family begun by such an entry.
+# Additions from filed issues are recorded in the divergences ledger.
 
 
 # Ordinary English words missing from the pinned dictionary.

@@ -1,8 +1,8 @@
 //! Guard against regex compilation regressions.
 //!
-//! Profiling (2026-10-02, 33 LibreOffice RPMs) showed `Regex::new` compilation
-//! was ~18% of total runtime because factory functions rebuilt the same
-//! patterns per file. The fix was `OnceLock<Regex>` statics.
+//! Per-call `Regex::new` compilation is ~18% of total runtime on
+//! LibreOffice RPMs when factory functions rebuild the same patterns
+//! per file; cached patterns are `OnceLock<Regex>` statics.
 //!
 //! This test fails if:
 //! 1. Any function returns an owned `Regex` (the old factory anti-pattern).
@@ -445,15 +445,12 @@ fn allowlist_entry_is_live(lines: &[&str], i: usize, pat: &str) -> bool {
 #[test]
 fn every_allowlist_entry_matches_a_guarded_line() {
     // Dead entries rot silently: without this test nothing reports an entry
-    // that stopped matching (e.g. the four pruned when token anchoring
-    // landed: the real lines had all been renamed). The fragment must match
+    // that stopped matching. The fragment must match
     // on a line the guards actually consult — a `Regex::new` line (comments
     // and `get_or_init`-closure lines excluded, as in `no_bare_regex_new`)
     // or an owned-`Regex` factory line (as in `no_owned_regex_factories`):
     // a bare mention elsewhere (struct field, call site, test fn) does not
-    // keep an entry alive. This caught `appdata.rs` `file_regex`, which had
-    // migrated to a `OnceLock` static while the fragment lingered on
-    // unrelated lines.
+    // keep an entry alive.
     let dir = checks_dir();
     let mut dead = Vec::new();
     for (file, pat, _) in ALLOWLIST {
@@ -669,7 +666,7 @@ fn no_bare_regex_new() {
 
 #[test]
 fn get_or_init_skip_is_membership_not_proximity() {
-    // plusky's A/B from the #101 review: a genuine per-call compile below a
+    // #101: a genuine per-call compile below a
     // *closed* closure but inside the 20-line window must be flagged, while
     // the identical line 30 lines clear is flagged under any rule.
     let closed: Vec<&str> = vec![
@@ -757,7 +754,7 @@ fn net_parens_ignores_raw_and_byte_raw_strings() {
 
 #[test]
 fn allowlist_liveness_get_or_init_closure_skip() {
-    // plusky's #225 nit: the get_or_init-closure skip in the allowlist
+    // #225: the get_or_init-closure skip in the allowlist
     // liveness check must be non-inert. Exercise the shared liveness
     // predicate over synthetic lines (shape borrowed from
     // `get_or_init_skip_is_membership_not_proximity` below).
