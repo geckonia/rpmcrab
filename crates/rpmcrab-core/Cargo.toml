@@ -98,7 +98,7 @@ flate2 = "1"
 zstd = "0.14"
 # XML parsing for DBusPolicyCheck (D-Bus policy files). Pure Rust, MIT.
 # XML parsing for PolkitCheck (polkit policy files). Pure Rust, MIT.
-quick-xml = "0.42"
+quick-xml = "0.43"
 # SHA-2 digests for FileDigestCheck (pure Rust).
 md-5 = "0.11"
 memchr = "2"
