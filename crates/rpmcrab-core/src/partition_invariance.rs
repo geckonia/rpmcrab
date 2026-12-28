@@ -145,9 +145,8 @@ const SETS: &[Set] = &[
         contains: &[
             "libLTO21.aarch64: W: undefined-non-weak-symbol /usr/lib64/libLTO.so.21.1 (226 undefined symbols:",
             "libLTO21.aarch64: E: shlib-policy-name-error SONAME: libLTO.so.21.1 (/usr/lib64/libLTO.so.21.1), expected package suffix: 21_1",
-            "libLTO21.aarch64: W: missing-fortify /usr/lib64/libLTO.so.21.1",
         ],
-        lines: 3,
+        lines: 2,
     },
     Set {
         check: "BinariesCheck",

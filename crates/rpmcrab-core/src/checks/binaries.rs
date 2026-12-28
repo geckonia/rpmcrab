@@ -4825,6 +4825,19 @@ fn hardening_call_set(info: &ReadelfInfo) -> &[String] {
 /// calls all have runtime-sized destinations as with an unfortified
 /// build: the evidence cannot tell the two apart, and the finding would
 /// be unactionable for that shape (rpmcrab#529).
+///
+/// The same holds at exactly three when the three are the memory
+/// libcalls `memcpy`/`memmove`/`memset` and nothing else
+/// (rpmcrab#1812): the compiler emits those without any source-level
+/// call -- aggregate copies, and the runtime-sized copies C++
+/// container and Qt inline templates lower to -- so no fortified
+/// header ever sees a call to redirect, whatever the flags were. A
+/// binary built `-D_FORTIFY_SOURCE=3` whose fortifiable imports are
+/// exactly that trio is symbol-for-symbol identical to the same
+/// binary built without fortification. Any further distinct
+/// fortifiable import is a source-level call the headers could have
+/// redirected (`mempcpy` included: it is not a compiler-emitted
+/// libcall), and the three-import rule judges it as before.
 fn is_fortify_applicable(info: &ReadelfInfo) -> bool {
     let mut distinct: Vec<&str> = Vec::new();
     for name in hardening_call_set(info) {
@@ -4834,12 +4847,12 @@ fn is_fortify_applicable(info: &ReadelfInfo) -> bool {
         let base = name.split('@').next().unwrap_or(name);
         if !distinct.contains(&base) {
             distinct.push(base);
-            if distinct.len() >= 3 {
-                return true;
-            }
         }
     }
-    false
+    distinct.len() >= 3
+        && !distinct
+            .iter()
+            .all(|base| matches!(*base, "memcpy" | "memmove" | "memset"))
 }
 
 fn is_stack_protector_applicable(info: &ReadelfInfo) -> bool {
@@ -4861,9 +4874,11 @@ fn is_stack_protector_applicable(info: &ReadelfInfo) -> bool {
 
 /// A libc function that `_FORTIFY_SOURCE` can instrument. `missing-fortify`
 /// fires only when a binary imports at least three distinct functions
-/// from this set without any `__*_chk` symbol (see
-/// `is_fortify_applicable`): below that count the absence of `__*_chk`
-/// symbols proves nothing about how the binary was built. Symbol names
+/// from this set -- and not solely the `memcpy`/`memmove`/`memset`
+/// memory libcalls -- without any `__*_chk` symbol (see
+/// `is_fortify_applicable`): below that count, and for the libcall
+/// trio alone, the absence of `__*_chk` symbols proves nothing about
+/// how the binary was built. Symbol names
 /// may carry a `@VERSION` suffix in `.dynsym`; strip it before matching.
 ///
 /// The set is the base name of every `__*_chk` symbol glibc exports
@@ -7459,9 +7474,11 @@ impl BinariesCheck {
         // `check_binary_without_debuginfo` already trusts.
         // Each finding applies only when the binary has "something to
         // protect" (rpmcrab#447): a binary that imports fewer than three
-        // distinct fortifiable libc functions cannot be told apart from
-        // a fortified build whose fortifiable calls all have
-        // runtime-sized destinations (rpmcrab#529), and a
+        // distinct fortifiable libc functions -- or only the
+        // memcpy/memmove/memset memory libcalls (rpmcrab#1812) --
+        // cannot be told apart from a fortified build whose
+        // fortifiable calls all have runtime-sized destinations
+        // (rpmcrab#529), and a
         // pure loader shim implements no logic of its own and therefore
         // has no stack buffers for `-fstack-protector` to protect. Since
         // rpmcrab#452 the stack-protector finding additionally requires
@@ -12878,6 +12895,49 @@ mod tests {
     }
 
     #[test]
+    fn hardening_fortify_quiet_for_memory_libcall_trio_only() {
+        // rpmcrab#1812: a C++/Qt binary built with
+        // `-D_FORTIFY_SOURCE=3` whose only fortifiable imports are
+        // memcpy/memmove/memset (runtime-sized template and
+        // compiler-generated copies) fired missing-fortify. Those
+        // three are the memory libcalls the compiler emits without
+        // any source-level call for the fortified headers to
+        // redirect, so that exact set is no evidence about the
+        // build flags and stays quiet -- with or without the C++
+        // imports around it.
+        for imports in [
+            &["memcpy", "memmove", "memset"][..],
+            &[
+                "memcpy@GLIBC_2.14",
+                "memmove@GLIBC_2.2.5",
+                "memset@GLIBC_2.2.5",
+                "_ZN7QString6appendERKS_",
+                "__cxa_throw",
+                "malloc",
+            ][..],
+        ] {
+            let results = hardening_results_for(false, false, imports, imports);
+            assert!(
+                lines_for(&results, "missing-fortify").is_empty(),
+                "missing-fortify must not fire for imports {imports:?}: {results:?}"
+            );
+        }
+        // One further distinct fortifiable import is a source-level
+        // call the headers could have redirected: the trio plus any
+        // other fortifiable name still fires, mempcpy included --
+        // it is not a compiler-emitted libcall.
+        for extra in ["mempcpy", "strcpy", "snprintf", "read"] {
+            let imports = ["memcpy", "memmove", "memset", extra];
+            let results = hardening_results_for(false, false, &imports, &imports);
+            assert_eq!(
+                lines_for(&results, "missing-fortify").len(),
+                1,
+                "missing-fortify must fire for the trio plus {extra}: {results:?}"
+            );
+        }
+    }
+
+    #[test]
     fn hardening_fortify_applicability_reads_imports_not_exports() {
         // A defined export of a fortifiable name is not an import: with no
         // fortifiable import there is nothing for `_FORTIFY_SOURCE` to
@@ -13623,17 +13683,22 @@ mod tests {
     /// Deliberate divergence (divergences.toml, `case = "global"`, rpmcrab#17):
     /// the frozen reference emits no hardening findings, so a captured case
     /// gains a port-only `W: missing-fortify` line exactly where the binary
-    /// clears the evidence threshold (rpmcrab#529):
-    /// - `liblto21`: gains one (`/usr/lib64/libLTO.so.21.1`)
+    /// clears the evidence threshold (rpmcrab#529). Neither captured case
+    /// clears it, so crab and reference agree on silence for both:
+    /// - `liblto21`: gains none -- `libLTO.so.21.1` imports exactly the
+    ///   `memcpy`/`memmove`/`memset` memory libcalls and no other
+    ///   fortifiable function, which is no evidence about the build
+    ///   flags (rpmcrab#1812); a port-only missing-fortify line
+    ///   here is that false positive.
     /// - `llvm21-gold`: gains none -- `LLVMgold.so` imports only two
     ///   distinct fortifiable functions (`memcpy`, `snprintf`), below the
-    ///   threshold, so crab and reference agree on silence there.
+    ///   threshold.
     #[test]
     fn hardening_captured_cases_pin_new_lines() {
         let cases: [(&str, &[&str]); 2] = [
             (
                 "../../tests/parity/cases/liblto21/input/libLTO21-21.1.8-9.2.aarch64.rpm",
-                &["libLTO21.aarch64: W: missing-fortify /usr/lib64/libLTO.so.21.1"],
+                &[],
             ),
             (
                 "../../tests/parity/cases/llvm21-gold/input/llvm21-gold-21.1.8-9.2.aarch64.rpm",

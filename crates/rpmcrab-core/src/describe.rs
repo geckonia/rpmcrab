@@ -320,7 +320,7 @@ mod tests {
             ),
             (
                 "BinariesCheck.toml",
-                "fa65f543d486bede33218e7dd9ef04bb124459bd9438804d09d9f9aaed5573f1",
+                "369c4282380bef89d67b21f6fdf2ca2f8d70e68f39a4a3f77a71d81d58893038",
             ),
             (
                 "BrandingPolicyCheck.toml",
