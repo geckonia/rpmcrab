@@ -134,7 +134,11 @@ sprintf, ...) are not replaced with their checked `__*_chk` variants at
 runtime. Rebuild with `%{optflags}` unmodified: the distro flags define
 `_FORTIFY_SOURCE` and require optimization (`-O1` or higher) for the
 fortification to take effect. Verify with `readelf --dyn-syms` that
-`__*_chk` symbols are present.
+`__*_chk` symbols are present. A binary whose only fortifiable imports
+are the `memcpy`/`memmove`/`memset` memory libcalls stays quiet: the
+compiler emits those for aggregate and runtime-sized template copies
+without a source-level call for the fortified headers to redirect, so
+their presence alone says nothing about the build flags.
 """
 missing-stack-protector="""
 The binary or shared library has no stack protector (`__stack_chk_fail`
