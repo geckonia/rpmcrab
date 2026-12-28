@@ -1,19 +1,25 @@
 # CodeQL code scanning.
 #
-# Runs on every pull request, on push to main, and weekly.
-# Findings appear in the Security tab and fail the pull request
-# through the CodeQL check. The scan jobs carry the required
-# check names. The rust scan skips a documentation-only pull
-# request; a mixed or unclassified diff scans. The actions scan
-# runs on every event, so code scanning still reports on a
-# documentation-only pull request. Push and weekly runs scan
-# both languages.
+# Runs on every non-draft pull request, on push to main, and
+# weekly. Draft pull requests skip both scans without
+# reporting the required check names, and ready_for_review
+# runs them again; the name overrides keep the skipped jobs
+# distinct. Findings appear in the Security tab and fail the
+# pull request through the CodeQL check. The scan jobs carry
+# the required check names. On a documentation-only ready pull
+# request the rust job runs with its checkout and scan steps
+# skipped, so the required check still reports its evaluated
+# name; a mixed or unclassified diff scans. The actions scan
+# runs on every non-draft event, so code scanning still reports
+# on a documentation-only pull request. Push and weekly runs
+# scan both languages.
 
 name: codeql
 
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -22,18 +28,26 @@ on:
 permissions:
   contents: read
 
-# A newer pull-request run cancels the superseded run on the
-# same ref. Main-push and scheduled runs get a per-run
+# A newer pull request or branch run, main included, cancels
+# the superseded run on the same ref: the newest main tree
+# contains every earlier merge, so adjudicating it alone is
+# enough. Scheduled runs get a per-run
 # group, so they never cancel or queue behind another run.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.ref }}-${{
-    github.event_name == 'pull_request' && 'shared' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    ${{ github.workflow }}-${{ github.ref }}${{
+    !(github.event_name == 'pull_request' ||
+    (github.event_name == 'push' &&
+    !startsWith(github.ref, 'refs/tags/'))) &&
+    format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+    (github.event_name == 'push' &&
+    !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -44,31 +58,36 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: filter
-        uses: geckonia/shared-ci-actions/paths-filter@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+        uses: geckonia/shared-ci-actions/paths-filter@9ce6c5a0d8d8fa15b961e4dd05f2f1540d71ce8b # v3.4.0
 
   scan-rust:
-    name: analyze (rust, none)
+    name: ${{ github.event.pull_request.draft && 'analyze (rust, none) (draft)' || 'analyze (rust, none)' }}
     needs: changes
-    if: >-
-      !cancelled() && (github.event_name != 'pull_request' ||
-      needs.changes.outputs.code != 'false')
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       security-events: write
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: >-
+          github.event_name != 'pull_request' ||
+          needs.changes.outputs.code != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: geckonia/shared-ci-actions/codeql@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+      - if: >-
+          github.event_name != 'pull_request' ||
+          needs.changes.outputs.code != 'false'
+        uses: geckonia/shared-ci-actions/codeql@9ce6c5a0d8d8fa15b961e4dd05f2f1540d71ce8b # v3.4.0
         with:
           language: rust
           build-mode: none
           queries: ''
 
   scan-actions:
-    name: analyze (actions, none)
+    name: ${{ github.event.pull_request.draft && 'analyze (actions, none) (draft)' || 'analyze (actions, none)' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -78,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: geckonia/shared-ci-actions/codeql@a7424b4f38157a68e557bfd982ba442940e747ff # v3.2.0
+      - uses: geckonia/shared-ci-actions/codeql@9ce6c5a0d8d8fa15b961e4dd05f2f1540d71ce8b # v3.4.0
         with:
           language: actions
           build-mode: none

@@ -33,14 +33,22 @@ on:
 permissions:
   contents: read
 
-# A newer pull-request run cancels the superseded run on the
-# same ref. Main-push, scheduled and dispatched runs get a
-# per-run group, so they never cancel or queue behind another run.
+# A newer pull request or branch run, main included, cancels
+# the superseded run on the same ref: the newest main tree
+# contains every earlier merge, so adjudicating it alone is
+# enough. Scheduled and workflow_dispatch runs get a per-run
+# group, so they never cancel or queue behind another run.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.ref }}-${{
-    github.event_name == 'pull_request' && 'shared' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    ${{ github.workflow }}-${{ github.ref }}${{
+    !(github.event_name == 'pull_request' ||
+    (github.event_name == 'push' &&
+    !startsWith(github.ref, 'refs/tags/'))) &&
+    format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+    (github.event_name == 'push' &&
+    !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
   rebuild:
