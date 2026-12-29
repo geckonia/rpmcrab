@@ -381,7 +381,7 @@ static DEFAULT_EXECUTABLE_STACK_ARCHS: OnceLock<Regex> = OnceLock::new();
 fn default_executable_stack_archs() -> &'static Regex {
     DEFAULT_EXECUTABLE_STACK_ARCHS.get_or_init(|| {
         Regex::new(
-            r"aarch64|alpha|arm.*|hppa|i.86|m68k|microblaze|mips|ppc|s390|s390x|sh|sparc|x86_64",
+            r"aarch64|alpha|arm.*|hppa|i.86|loongarch64|m68k|microblaze|mips|parisc|ppc|riscv64|s390|s390x|sh|sparc|x86_64",
         )
         .expect("static regex")
     })
@@ -5500,6 +5500,22 @@ fn noarch_binary_is_foreign_target(pkgfile: &PkgFile) -> bool {
     }
 }
 
+/// Whether a /usr/share path carries the package architecture as a
+/// whole path segment, the
+/// arch-qualified layout the arch-name pattern exempts for the
+/// architectures it enumerates. Judged from the package arch itself,
+/// so an architecture the pattern does not name is exempt on the
+/// same terms; a hwcaps subarch also matches its base arch segment.
+fn usr_share_path_names_package_arch(path: &str, arch: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/usr/share/") else {
+        return false;
+    };
+    !arch.is_empty()
+        && rest
+            .split("/")
+            .any(|segment| segment == arch || segment == base_arch(arch))
+}
+
 /// Whether a binary-class file in /usr/share is foreign-target
 /// payload for a package of architecture `arch`: an ar archive whose
 /// payload members are all text and which carries no ELF members at
@@ -6764,6 +6780,7 @@ impl BinariesCheck {
         let bin_name: &str = &pkgfile.name;
         if bin_name.starts_with("/usr/share/")
             && !usr_arch_share_regex().is_match(bin_name).unwrap_or(false)
+            && !usr_share_path_names_package_arch(bin_name, &pkg.arch)
             && !usr_share_binary_is_foreign_target(pkgfile, &pkg.arch)
         {
             add_info(
@@ -18514,6 +18531,26 @@ description = "explicit priority string bypasses the system crypto policy"
             "exempt path must be quiet: {:?}",
             out.results()
         );
+    }
+
+    #[test]
+    fn usr_share_package_arch_segment_is_exempt_any_arch() {
+        let config = test_config();
+        let check = BinariesCheck::with_tool_dir(&config, None);
+        for arch in ["loongarch64", "sparc64", "frobnicate64"] {
+            let pkg = synthetic_pkg("testpkg", arch, vec![]);
+            let qualified = syn_file(
+                &format!("/usr/share/doc/{arch}/foo"),
+                "ELF 64-bit LSB executable, version 1 (SYSV), dynamically linked",
+            );
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            check.check_binary_in_usr_share(&pkg, &qualified, &mut out);
+            assert!(
+                out.results().is_empty(),
+                "arch-qualified path must be quiet for {arch}: {:?}",
+                out.results()
+            );
+        }
     }
 
     #[test]
@@ -30836,6 +30873,33 @@ description = "explicit priority string bypasses the system crypto policy"
             "unmapped arch must be quiet: {:?}",
             out.results()
         );
+    }
+
+    #[test]
+    fn executable_stack_judges_riscv_loongarch_parisc() {
+        use goblin::elf::header::{EM_PARISC, EM_RISCV, ET_EXEC};
+        let config = test_config();
+        let check = BinariesCheck::with_tool_dir(&config, None);
+        for (arch, machine) in [
+            ("riscv64", EM_RISCV),
+            ("loongarch64", 258),
+            ("parisc", EM_PARISC),
+        ] {
+            let pkg = synthetic_pkg("testpkg", arch, vec![]);
+            let pkgfile = syn_file("/usr/bin/tool", "ELF 64-bit LSB executable");
+            let mut info = syn_info();
+            info.elf_type = ET_EXEC;
+            info.elf_machine = machine;
+            info.program_headers = vec![phdr("LOAD", "R E")];
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            check.check_executable_stack(&pkg, &pkgfile, &info, &mut out);
+            assert_eq!(
+                lines_for(out.results(), "missing-PT_GNU_STACK-section").len(),
+                1,
+                "{arch} must be judged: {:?}",
+                out.results()
+            );
+        }
     }
 
     #[test]
