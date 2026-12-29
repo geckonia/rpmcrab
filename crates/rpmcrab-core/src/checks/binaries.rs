@@ -18551,6 +18551,40 @@ description = "explicit priority string bypasses the system crypto policy"
                 out.results()
             );
         }
+
+        // A segment merely containing the arch name is not the arch
+        // segment: substring matching would wrongly exempt it.
+        let pkg = synthetic_pkg("testpkg", "loongarch64", vec![]);
+        let near_miss = syn_file(
+            "/usr/share/doc/loongarch64-extra/foo",
+            "ELF 64-bit LSB executable, version 1 (SYSV), dynamically linked",
+        );
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        check.check_binary_in_usr_share(&pkg, &near_miss, &mut out);
+        let results = out.results().to_vec();
+        let lines = lines_for(&results, "arch-dependent-file-in-usr-share");
+        assert_eq!(
+            lines.len(),
+            1,
+            "near-miss segment must still fire: {results:?}"
+        );
+
+        // A hwcaps subarch matches its base arch segment. The segment
+        // sits directly under /usr/share/, where the arch-name pattern
+        // (which needs a segment between share/ and the arch name)
+        // cannot exempt it, so only the base-arch match keeps it quiet.
+        let pkg = synthetic_pkg("testpkg", "x86_64_v3", vec![]);
+        let base = syn_file(
+            "/usr/share/x86_64/foo",
+            "ELF 64-bit LSB executable, x86-64, version 1 (SYSV), dynamically linked",
+        );
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        check.check_binary_in_usr_share(&pkg, &base, &mut out);
+        assert!(
+            out.results().is_empty(),
+            "base-arch segment must be quiet for x86_64_v3: {:?}",
+            out.results()
+        );
     }
 
     #[test]
