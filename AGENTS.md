@@ -17,11 +17,12 @@ bash scripts/check-rust-layering.sh
 bash scripts/check-version-consistency.sh
 ```
 
-Added comments state current fact and why; process state belongs in the
-PR description. CI scans comment text on added lines with the
+Comments and Markdown prose state current fact and why; process state
+belongs in the PR description. CI scans comment text and Markdown
+prose in the diff and the whole tree with the
 `geckonia/shared-ci-actions/narration-check` action; the checker lives in that
-repository, not in this tree. `.narration-allowlist` lists the
-generated man page and shell completions the scan skips.
+repository, not in this tree. `.narration-allowlist` lists the exact
+paths the scan skips: generated assets and vendored upstream config.
 
 The second clippy line is **not optional**: `--all-targets` silently skips the
 feature-gated `rpmcrab-gen` bin, so it must be built explicitly with the `gen`
