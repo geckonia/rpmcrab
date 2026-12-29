@@ -3,7 +3,7 @@
 //! Ported from `rpmlint/checks/DocCheck.py`. Five findings: the four
 //! ported `executable-docs` (E), `doc-file-dependency` (W),
 //! `install-file-in-docs` (I) and `package-with-huge-docs` (W), plus the
-//! port-only fifth, `package-with-huge-translation` (W) (#1793), which has
+//! port-only fifth, `package-with-huge-translation` (W), which has
 //! no reference counterpart.
 //!
 //! `package-with-huge-docs` is additionally skipped for package names ending in

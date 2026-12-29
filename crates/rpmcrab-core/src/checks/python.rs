@@ -11,7 +11,7 @@
 //! `python-dist-info-version-mismatch`,
 //! `python-require-floor-below-metadata`,
 //! `python-require-unversioned-despite-metadata-floor` and
-//! `python-require-upper-bound-contradicts-metadata` (#1232), plus the
+//! `python-require-upper-bound-contradicts-metadata`, plus the
 //! `python-missing-require` satisfaction changes they ride on — are
 //! crab-only (#1024, ledgered in
 //! `data/divergences/PythonCheck.toml`): the package's own
@@ -33,7 +33,7 @@
 //! code provably imports the dependency — an exact dotted module
 //! path, with string literals, comments and `/usr/share/doc`
 //! examples not counting as code — and a package shipping no
-//! Python code never produces one (#481). A requirement the package's
+//! Python code never produces one. A requirement the package's
 //! own metadata declares under a named extra also counts as declared
 //! once that extra is requested, so an RPM Require for it is not a
 //! leftover even though the marker does not hold with no extra
@@ -80,7 +80,7 @@ pub struct PythonCheck {
     module_stems: HashMap<String, Vec<String>>,
     /// Deferred `python-leftover-require` candidates, resolved in
     /// `after_checks` once every package in the run has contributed its
-    /// provider metadata (#481).
+    /// provider metadata.
     leftover_packages: Vec<LeftoverPackage>,
     /// `(module path, provider key)` pairs seen so far: which provider
     /// (by normalised distribution name or by the providing package's
@@ -89,7 +89,7 @@ pub struct PythonCheck {
     provider_modules: Vec<(String, String)>,
 }
 
-/// One package's deferred leftover candidates (#481).
+/// One package's deferred leftover candidates.
 struct LeftoverPackage {
     name: String,
     arch: String,
@@ -2574,7 +2574,7 @@ impl PythonCheck {
         rpm_to_pep440(version, leaf.epoch).map_or(LeafFloor::Versioned, LeafFloor::Floor)
     }
 
-    /// The ceiling comparison (#1232), the upper-bound mirror of
+    /// The ceiling comparison, the upper-bound mirror of
     /// the floor comparison: a kept requirement whose declared
     /// range the matching RPM Requires cut from above. The verdict
     /// is computed per require entry first, exactly as the floor
@@ -2704,7 +2704,7 @@ impl PythonCheck {
     }
 
     /// Whether the specifier declares an upper clause whose version
-    /// does not parse (#1243): the mirror of `metadata_ceiling`'s
+    /// does not parse: the mirror of `metadata_ceiling`'s
     /// clause classification, so a garbled upper end is visible
     /// separately from a genuinely unbounded range. A compatible
     /// release over a single segment parses fine and implies no
@@ -2738,7 +2738,7 @@ impl PythonCheck {
     }
 
     /// The upper end of the range a requirement's specifier
-    /// declares (#1232): the most restrictive of its explicit
+    /// declares: the most restrictive of its explicit
     /// `<` / `<=` clauses, a bare `==` clause (the range's only
     /// point is its own upper end, admitted), and the exclusive
     /// ceilings a `== v.*` wildcard or a `~= v` compatible-release
@@ -8503,7 +8503,7 @@ mod tests {
         // Positive control for the helper: an unsatisfied requirement emits
         // `python-missing-require` at Warning (the reference emits `W` too).
         // The helper returns the level, so this pins it structurally
-        // (#119) instead of relying on `is_empty()`.
+        // instead of relying on `is_empty()`.
         let content = "w6missing\n";
         let reqs = PythonCheck::parse_requirements(content, false, "3.12");
         let findings = check_requirements_findings(&reqs, &[]);

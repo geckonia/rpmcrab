@@ -2935,7 +2935,7 @@ fn posttrans_mention_tokens(posttrans: &str) -> HashSet<String> {
 /// file trigger (gtk3-tools, over `/usr/share/icons`); the package's
 /// own `%post` never creates them, so the cache ghost is the
 /// trigger's to create and does not count toward
-/// `ghost-files-without-postin` (#1172), and a real empty cache is the
+/// `ghost-files-without-postin`, and a real empty cache is the
 /// `zero-length-icon-theme-cache` finding in FilesCheck. Deeper or
 /// shallower shapes are ordinary paths.
 pub(crate) fn is_icon_theme_cache(path: &str) -> bool {
@@ -3137,7 +3137,7 @@ mod tests {
         );
     }
 
-    /// Negative pin for the deleted `spurious-bracket-in-*` findings (#308):
+    /// Negative pin for the deleted `spurious-bracket-in-*` findings:
     /// the port must stay silent on the exact shape the old emission fired
     /// on, and `cargo test` (not just the reference-coverage auditor) must
     /// catch a re-add.
@@ -3154,7 +3154,7 @@ mod tests {
         );
     }
 
-    /// Negative pin for the deleted `one-line-command-in-*` findings (#308):
+    /// Negative pin for the deleted `one-line-command-in-*` findings:
     /// the port must stay silent on the exact shape the old emission fired
     /// on, and `cargo test` (not just the reference-coverage auditor) must
     /// catch a re-add.
@@ -3794,7 +3794,7 @@ mod tests {
         // the fixture trips percent-in-* and empty-%post.
         assert!(rendered.contains("macro/variable"));
         assert!(rendered.contains("scriptlet is empty"));
-        // The dropped ghost finding's detail must not resurface (#562).
+        // The dropped ghost finding's detail must not resurface.
         assert!(!rendered.contains("not created during %prein"));
     }
 

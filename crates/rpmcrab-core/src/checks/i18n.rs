@@ -266,8 +266,8 @@ impl I18NCheck {
             // Applications shipping `.mo` files in private trees
             // (LibreOffice, Python site-packages, ...) load them
             // themselves, and `%lang` marks there would let
-            // install-time language filtering strip product data
-            // (#480). The probe trigger is already tree-anchored.
+            // install-time language filtering strip product data.
+            // The probe trigger is already tree-anchored.
             if ((file.ends_with(".mo") && file.starts_with("/usr/share/locale/"))
                 || probe.subdir.is_some())
                 && lang.is_empty()
@@ -368,7 +368,7 @@ mod tests {
         // Script locales (ISO 15924) are the locale names the modern
         // gettext/GNOME/KDE stack uses: `zh_Hans`/`zh_Hant` ship across
         // the corpus, and the `filesystem` package’s own locale tree
-        // carries both (#865). The `.charset`/`@modifier` suffix
+        // carries both. The `.charset`/`@modifier` suffix
         // discipline is unchanged.
         for dir in [
             "zh_Hans",
@@ -483,7 +483,7 @@ mod tests {
     fn mo_file_in_private_tree_is_quiet() {
         // Applications ship `.mo` files in private trees and load them
         // themselves; only the standard locale tree is `%find_lang`
-        // territory, so untagged files there stay quiet (#480).
+        // territory, so untagged files there stay quiet.
         for path in [
             "/usr/lib/python3.13/site-packages/foo/locale/de/LC_MESSAGES/foo.mo",
             "/usr/share/libreoffice/share/locale/de/LC_MESSAGES/foo.mo",
@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn killed_locales_dependency_finding_stays_absent() {
-        // No trailing-language `no-dependency-on` finding (#534): the
+        // No trailing-language `no-dependency-on` finding: the
         // `locales-<lang>` packages it would demand are Mandriva's locale
         // model and no package named `locales-<lang>` exists. These
         // package-name shapes stay silent.

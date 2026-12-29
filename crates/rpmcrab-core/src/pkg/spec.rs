@@ -241,8 +241,8 @@ fn scan_preamble(lines: &[String]) -> PreambleScan {
             // A macro-expansion statement (`%{?mpi_flavor:%{bcond_without
             // mpi}}` and friends) is preamble content, not a section:
             // it expands for its side effects and the preamble runs on.
-            // The directive grammar is the shared spec model's
-            // (#1797): a directive word ends at a word boundary, so
+            // The directive grammar is the shared spec model's:
+            // a directive word ends at a word boundary, so
             // a longer macro name (`%files-foo`, `%define2`), a
             // suffixed token (`%files.foo`, `%files/foo`) or a
             // parenthesised conditional (`%if(0)`) parses as no
@@ -284,14 +284,14 @@ fn scan_preamble(lines: &[String]) -> PreambleScan {
 }
 
 /// Whether `line` opens a `%define` / `%global` definition,
-/// through the shared spec model's directive grammar (#1797).
+/// through the shared spec model's directive grammar.
 fn is_definition_line(line: &str) -> bool {
     parse_directive_line(line)
         .is_some_and(|directive| matches!(directive.name, "define" | "global"))
 }
 
 /// Whether `line` is a `Name:` tag line, through the shared
-/// spec model's tag grammar (#1797).
+/// spec model's tag grammar.
 fn is_name_line(line: &str) -> bool {
     parse_tag_line(line).is_some_and(|tag| {
         tag.name_is("Name") && tag.qualifier.is_none() && tag.number == TagNumber::Bare

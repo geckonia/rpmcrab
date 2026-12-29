@@ -588,7 +588,7 @@ fn spec_inputs_dispatch_to_check_spec() {
 
 /// A sub-check that cannot run for an absent external input is
 /// reported once as a `check-skipped` warning, however many packages
-/// the run holds, so a clean result means the checks ran (#1753).
+/// the run holds, so a clean result means the checks ran.
 #[test]
 fn skipped_checks_are_reported_once_per_reason() {
     let log = Arc::new(Mutex::new(Log::default()));

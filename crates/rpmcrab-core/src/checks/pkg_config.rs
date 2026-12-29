@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn pc_file_behind_a_colliding_file_is_quiet() {
-        // The grpc-source shape (#826): the payload carries the regular
+        // The grpc-source shape: the payload carries the regular
         // file `usr/src/grpc/BUILD` and the directory
         // `usr/src/grpc/build`. On the case-insensitive tree the two are
         // one entry: the extractor materialises the file, skips the

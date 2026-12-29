@@ -1202,7 +1202,7 @@ impl FileDigestCheck {
             for info in mismatch_list {
                 // A recorded digest equal to the file's own digest is a
                 // match: the group failed on a sibling file, so this path
-                // is reported only for its genuine mismatches (#755).
+                // is reported only for its genuine mismatches.
                 if info.expected == info.actual {
                     continue;
                 }
@@ -2494,7 +2494,7 @@ last</e></root>"#,
             // Only the exact value `preserve` preserves: a padded
             // `xml:space=" preserve "` strips like the reference
             // (`ET.canonicalize(strip_text=True)`); the digest below is the
-            // stripped canonical form (#261).
+            // stripped canonical form.
             (
                 "xml-space-padded-value-strips.xml",
                 r#"<r xml:space=" preserve ">  x  </r>"#,

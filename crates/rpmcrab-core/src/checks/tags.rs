@@ -77,7 +77,7 @@ const OLDEST_CHANGELOG_TIMESTAMP: i64 = 788_918_400;
 
 /// The tag head (`Name:`, `Patch0:`, `Requires(post):`) of a
 /// description line that opens with a known preamble tag and a
-/// non-empty value, through the shared spec model (#1797): the
+/// non-empty value, through the shared spec model: the
 /// reference tag set, anchored at column zero, an optional
 /// non-empty qualifier, no whitespace before the qualifier
 /// or the colon, and
@@ -181,7 +181,7 @@ pub struct TagsCheck {
     spellchecker: Option<crate::spellcheck::Spellchecker>,
     /// Mini-mode disables spellchecking deliberately (reference
     /// parity); a missing dictionary disables it by accident. Only
-    /// the latter is a skipped check (#1753).
+    /// the latter is a skipped check.
     spellcheck_disabled: bool,
     /// Checked input held spellcheckable-language summary or
     /// description text, so the dictionary was actually needed
@@ -644,7 +644,7 @@ impl TagsCheck {
         // devel-dependency-only: unlike the component-devel gate
         // above it does not extend to explicit-lib-dependency.
         let requirer_is_build_metapackage = pkg.name.ends_with("-build");
-        // The requirer-side half of the cross-family credit (#861),
+        // The requirer-side half of the cross-family credit,
         // classified once per package: the per-leaf test then only
         // parses the leaf.
         let family_requirer = family_requirer(&pkg.name);
@@ -652,7 +652,7 @@ impl TagsCheck {
         // by the explicit-lib-dependency predicate, and only for a
         // leaf that passes that predicate's decidable guards; they
         // are built on the first such leaf rather than for every
-        // package (#888). The second set is the self-provided credit.
+        // package. The second set is the self-provided credit.
         let mut generated_lib_names: Option<(
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
@@ -758,8 +758,8 @@ impl TagsCheck {
                     // Requires: zlib, where the reference is right.
                     // Component-shaped devel requirers are devel packages,
                     // so their lib requirements must not trip this either.
-                    // Capability names are not library package names either
-                    // (#753): symbol capabilities in the SUSE
+                    // Capability names are not library package names either:
+                    // symbol capabilities in the SUSE
                     // lib<name>__<symbol> namespace (libuuid1 provides
                     // libuuid__uuid_generate_time_cont, which uuidd
                     // requires to restart against the new libuuid after an
@@ -773,7 +773,7 @@ impl TagsCheck {
                     // in a rich expression is recognised the same way
                     // as a top-level one. The reference fires on both
                     // forms.
-                    // The harm the finding names is redundancy (#851):
+                    // The harm the finding names is redundancy:
                     // an explicit requirement is only unneeded when the
                     // package's own binaries already generate a soname
                     // dependency on the same library. The generated
@@ -3300,7 +3300,7 @@ mod tests {
             .collect()
     }
 
-    /// Emission-path port of upstream `test_self_obsoletion` (#1599):
+    /// Emission-path port of upstream `test_self_obsoletion`:
     /// the documented merge pattern stays silent, unversioned self-Obsoletes
     /// and overreaching ranges still warn with name, level and detail pinned.
     #[test]
@@ -3781,7 +3781,7 @@ mod tests {
 
     #[test]
     fn summary_length_counts_characters_not_bytes() {
-        // Reference parity (#577): the length limit counts characters,
+        // Reference parity: the length limit counts characters,
         // not UTF-8 bytes. A summary of <=79 characters stays quiet
         // however many bytes it occupies; 80 characters fire.
         let (_tmp, pkg) = fixture_pkg("tags-emission-pins-longsummary-1.0-1.noarch.rpm");
@@ -4064,7 +4064,7 @@ mod tests {
 
     #[test]
     fn description_length_counts_characters_not_bytes() {
-        // Reference parity (#577): the length limit counts characters,
+        // Reference parity: the length limit counts characters,
         // not UTF-8 bytes. Lines of <=79 characters stay quiet however
         // many bytes they occupy; an 80-character line fires.
         let (_tmp, pkg) = fixture_pkg("tags-emission-pins-longdesc-1.0-1.noarch.rpm");
@@ -6051,7 +6051,7 @@ mod rich_dep_emission_tests {
         results.iter().filter(|(n, _)| n == name).collect()
     }
 
-    /// Emission-level pin for the two-locale fixture (#258).
+    /// Emission-level pin for the two-locale fixture.
     ///
     /// TagsCheck must run clean over the fixture in every locale: the
     /// fixture's localized fields are all well-formed, so the emission set

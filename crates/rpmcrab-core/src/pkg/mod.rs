@@ -1566,7 +1566,7 @@ mod tests {
         );
     }
 
-    /// `tag_i18n_str` over a real two-locale header (#248).
+    /// `tag_i18n_str` over a real two-locale header.
     ///
     /// The fixture RPM carries SUMMARY/DESCRIPTION in C and de, so
     /// HEADERI18NTABLE has two entries. This pins the `lang != "C"` branch

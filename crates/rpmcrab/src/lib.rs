@@ -185,7 +185,7 @@ pub fn cli_command() -> clap::Command {
 }
 
 /// Run a `--format json` report through a child process so the document
-/// is the only thing that reaches this process's stdout (#703).
+/// is the only thing that reaches this process's stdout.
 ///
 /// librpm parses specs in-process, and a spec can print to the process's
 /// stdout while it is parsed -- `%{echo:...}` prints there by definition
@@ -430,7 +430,7 @@ pub fn run() -> ExitCode {
 
     // The reference picks its colour table from stdout's tty-ness and uses it
     // for stderr diagnostics too, so it is needed before the first warning.
-    // The child half of a diverted JSON run (#703) has the diversion pipe
+    // The child half of a diverted JSON run has the diversion pipe
     // for stdout, never a terminal, so its table comes from stderr -- the
     // inherited terminal its diagnostics land on -- which reproduces the
     // parent's own decision exactly.
@@ -476,7 +476,7 @@ pub fn run() -> ExitCode {
     // The load warnings are collected, not printed: if the run diverts
     // at the second point below, the child loads the same configuration
     // and prints its own copies, so printing here as well would double
-    // every diagnostic (#703). They are flushed right after the
+    // every diagnostic. They are flushed right after the
     // diversion decision, ahead of every later diagnostic, in a run
     // that stays in-process.
     let (mut cfg, load_warnings) = match config::load_with_warnings(&cli.config) {
@@ -493,7 +493,7 @@ pub fn run() -> ExitCode {
             }
             // The exit-code mapping lives here, in the binary
             // (`docs/DESIGN.md` §7.1): core returns the typed error
-            // and never terminates the process itself (#1624). The
+            // and never terminates the process itself. The
             // read/parse lines are printed plain, exactly as the
             // loader printed them before the refactor, so the frozen
             // stderr surface does not change.
@@ -515,7 +515,7 @@ pub fn run() -> ExitCode {
         }
     };
 
-    // Second diversion point (#703): the format came from the config
+    // Second diversion point: the format came from the config
     // file, so it is only known now. The meta modes (`--print-config`,
     // `--explain`) print to stdout themselves and never divert; they
     // return further below, so the decision can sit ahead of them. The
@@ -553,7 +553,7 @@ pub fn run() -> ExitCode {
     // below both diversion points on purpose: a diverted run's parent
     // never initialises a subscriber (nor prints the invalid-`RUST_LOG`
     // warning in `tracing_filter`), so the child is the only process
-    // that can emit those diagnostics for the run (#703).
+    // that can emit those diagnostics for the run.
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -789,7 +789,7 @@ pub fn run() -> ExitCode {
 
     // Sub-checks that could not run on checked input for absent
     // external inputs are reported once, after all batches, so a
-    // clean result means the checks ran (#1753).
+    // clean result means the checks ran.
     lint.report_skipped_checks();
 
     // The unused-rpmlintrc-filter audit runs once, after all batches, on the
@@ -837,7 +837,7 @@ pub fn run() -> ExitCode {
         show_time_report,
         duration,
     );
-    // The child half of a diverted JSON run (#703) writes the document
+    // The child half of a diverted JSON run writes the document
     // to the hand-back file named by `--__diverted-json` instead of
     // stdout; the parent copies it to the real stdout once the run is
     // over. A failed write is loud -- an error on stderr and a failure
@@ -871,7 +871,7 @@ pub fn run() -> ExitCode {
 /// the results are deduplicated by path, so an rpmlintrc shared by
 /// several arguments loads once. Looking beside every argument diverges
 /// from the reference's lone-argument lookup (`lint.py:198-224`); the
-/// divergence is recorded in `tests/parity/divergences.toml` (#830).
+/// divergence is recorded in `tests/parity/divergences.toml`.
 fn discover_rpmlintrc_files(
     explicit: &[PathBuf],
     search_paths: &[String],

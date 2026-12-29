@@ -1912,7 +1912,7 @@ pub(crate) mod prebuilt {
     /// archive zero blocks, or when the stream ends early.
     /// Every byte read from the underlying stream is counted, so a
     /// caller budgeting the walk can charge the headers and padding
-    /// as well as the member data (#1690).
+    /// as well as the member data.
     pub struct TarStream<R: Read> {
         r: R,
         pending_long_name: Option<String>,
@@ -3744,7 +3744,7 @@ ValidSrcPerms = ["0o644", "0o755"]
     fn parse_octal_overflow_still_validates_trailing_digits() {
         // The overflow arm still validates the remaining digits: returning
         // Some(u128::MAX) immediately would skip that validation. The
-        // reference raises ValueError for every one of these (#123).
+        // reference raises ValueError for every one of these.
         let huge = format!("0o{}", "7".repeat(43));
         for tail in ["9", "8", "_", "0x1"] {
             assert_eq!(parse_octal(&format!("{huge}{tail}")), None, "tail {tail:?}");
@@ -4190,8 +4190,8 @@ mod prebuilt_tests {
 
     #[test]
     fn tar_stream_bytes_consumed_counts_headers_and_padding() {
-        // The consumed count covers every byte read from the stream
-        // (#1690): member headers, member data, and padding — not
+        // The consumed count covers every byte read from the stream:
+        // member headers, member data, and padding — not
         // just member data.
         let tar = tarball(&[("a.txt", b"hello"), ("b.txt", b"world!")]);
         let mut stream = prebuilt::TarStream::new(std::io::Cursor::new(tar));
@@ -4215,7 +4215,7 @@ mod prebuilt_tests {
     #[test]
     fn tar_stream_bytes_consumed_counts_long_name_header() {
         // A GNU long-name header ahead of a member is consumed
-        // reaching it (#1690): 512 header + 512 name block + 512
+        // reaching it: 512 header + 512 name block + 512
         // member header, then the member data.
         let long = "a".repeat(120);
         let tar = tarball_pax(&[PaxMember {
@@ -5586,8 +5586,8 @@ mod prebuilt_tests {
         assert_eq!(outcome.prebuilt.len(), 1);
         let expected = format!("{}…{}", "a".repeat(512), "b".repeat(512));
         // The cut path lives on the shipped-join record: prebuilt
-        // stores cut paths: grouping keys are cut at storage (#1443), as is
-        // the shipped record (#1448).
+        // stores cut paths: grouping keys are cut at storage, as is
+        // the shipped record.
         assert_eq!(outcome.shipped[0].path, expected);
     }
 

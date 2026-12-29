@@ -514,7 +514,7 @@ fn host_elf_machines(arch: &str) -> &'static [u16] {
 /// a *different* family marks payload built for another architecture
 /// entirely (firmware and cross data the host loader never loads).
 /// An unmapped arch yields None, and callers treat that as "charge",
-/// mirroring `host_elf_machines` (#847).
+/// mirroring `host_elf_machines`.
 fn pkg_arch_family(arch: &str) -> Option<&'static str> {
     let arch = base_arch(arch);
     if arch.starts_with("arm") || arch == "aarch64" {
@@ -647,7 +647,7 @@ enum X86Feature1And {
     /// The property's value (see `X86_FEATURE_1_IBT`/`X86_FEATURE_1_SHSTK`).
     Present(u32),
     /// A property entry exists but is truncated or undersized, so its
-    /// value cannot be read and absence of the features is not proven.
+    /// value cannot be read and absence of the features is unproven.
     Unreadable,
 }
 
@@ -680,7 +680,7 @@ fn parse_x86_feature_1_and(section: &[u8], is_64: bool) -> X86Feature1And {
             && section.get(name_at..name_at + namesz) == Some(b"GNU\0".as_slice());
         if desc_at + descsz > section.len() {
             // A truncated GNU property note may have carried the
-            // property in its lost tail; its absence is not proven.
+            // property in its lost tail; its absence is unproven.
             if is_gnu_property {
                 return X86Feature1And::Unreadable;
             }
@@ -713,7 +713,7 @@ fn parse_x86_feature_1_and(section: &[u8], is_64: bool) -> X86Feature1And {
                 if poff + 8 + pr_datasz > desc.len() {
                     // A non-feature entry overrunning the desc ends
                     // the walk here; the feature entry could have sat
-                    // in the lost tail, so absence is not proven.
+                    // in the lost tail, so absence is unproven.
                     return X86Feature1And::Unreadable;
                 }
                 poff += align(8 + pr_datasz, prop_align);
@@ -6042,7 +6042,7 @@ fn pkg_has_arch_format_data(pkg: &Pkg) -> bool {
     })
 }
 
-/// Privilege gate (#959): the file itself runs with raised
+/// Privilege gate: the file itself runs with raised
 /// privileges -- setuid or setgid bits, or file capabilities.
 fn file_is_privileged(pkgfile: &PkgFile) -> bool {
     pkgfile.mode & (0o4000 | 0o2000) != 0
@@ -6052,7 +6052,7 @@ fn file_is_privileged(pkgfile: &PkgFile) -> bool {
             .is_some_and(|caps| !caps.is_empty())
 }
 
-/// Setuid/setgid gate (#1513): the flagged file itself is
+/// Setuid/setgid gate: the flagged file itself is
 /// installed setuid or setgid, so its setuid/setgid calls can in
 /// fact run elevated. A shared library or a plain 0755 binary
 /// (libman, util-linux eject/more/swapon) carries the calls but
@@ -6064,7 +6064,7 @@ fn file_is_setuid_or_setgid(pkgfile: &PkgFile) -> bool {
     pkgfile.mode & (0o4000 | 0o2000) != 0
 }
 
-/// Exposure gate (#959): the package ships a systemd service or
+/// Exposure gate: the package ships a systemd service or
 /// socket unit, so its binaries form daemon surface. Only units in
 /// the package's own file list count, and only `.service`/`.socket`
 /// under one of the systemd unit directories -- a D-Bus activation
@@ -8277,7 +8277,7 @@ impl BinariesCheck {
         // not a caller — glibc's libc carries the definition and
         // stays silent, as do libraries shipping their own variant.
         let mktemp = info.has_undefined_function_matching(&self.mktemp_call_regex);
-        // gets (#972): the charge is the undefined reference itself,
+        // gets: the charge is the undefined reference itself,
         // in archives and linked objects alike. gets reads a line
         // into a caller buffer with no bound -- CWE-242's defining
         // call, removed from C11 and POSIX.1-2024, kept by glibc only
@@ -8289,13 +8289,13 @@ impl BinariesCheck {
         // __gets_chk -- a different symbol with a checked bound --
         // does not match the anchored pattern. STT_NOTYPE dynsym
         // imports land only in `undefined_functions` (fill_from_elf),
-        // so that set is scanned too (#1045).
+        // so that set is scanned too.
         let gets = info.has_undefined_function_matching(&self.gets_call_regex)
             || info
                 .undefined_functions
                 .iter()
                 .any(|s| self.gets_call_regex.is_match(s).unwrap_or(false));
-        // tmpnam family (#972): the charge is the undefined reference
+        // tmpnam family: the charge is the undefined reference
         // itself, in archives and linked objects alike. All three names
         // (tmpnam, tmpnam_r, tempnam) return a caller-chosen file NAME
         // rather than an open descriptor, so the name-to-open interval
@@ -8308,7 +8308,7 @@ impl BinariesCheck {
         // match either.
         let tmpnam = info.has_undefined_function_matching(&self.tmpnam_call_regex);
         // The family pattern runs over the printed symbol forms of
-        // the undefined references only (#1498): its `@GLIBC` arm
+        // the undefined references only: its `@GLIBC` arm
         // accepts a needed GLIBC version and rejects every other
         // decoration, so a version-scripted namesake (an NSS
         // module's `_nss_*_gethostbyname_r@@VER` export, an
@@ -8377,7 +8377,7 @@ impl BinariesCheck {
                 .undefined_functions
                 .iter()
                 .any(|s| self.unbounded_copy_call_regex.is_match(s).unwrap_or(false));
-        // Legacy network APIs (#1217): undefined references to
+        // Legacy network APIs: undefined references to
         // the BSD inet_* address-conversion family and the
         // rsh-family remote-execution entry points
         // (rcmd/rexec/rresvport). The reference is the predicate
@@ -8392,7 +8392,7 @@ impl BinariesCheck {
                 .iter()
                 .any(|s| self.legacy_network_call_regex.is_match(s).unwrap_or(false));
 
-        // Setuid/setgid gate (#1513): a linked object fires only
+        // Setuid/setgid gate: a linked object fires only
         // when the flagged file itself carries the setuid or setgid
         // bit -- only then can its setuid/setgid calls run elevated
         // and drop groups wrongly. A library or a plain 0755 binary
@@ -8444,9 +8444,9 @@ impl BinariesCheck {
             // predicate already requires a call -- an undefined
             // reference to the family, FUNC or NOTYPE alike -- so a
             // file that only defines the symbols stays silent even
-            // inside the gate (#1498). The level rests on the
+            // inside the gate. The level rests on the
             // Factory corpus measurement recorded in the divergence
-            // ledger (#967).
+            // ledger.
             if file_is_privileged(pkgfile) || ships_daemon {
                 add_info(
                     out,
@@ -8561,7 +8561,7 @@ impl BinariesCheck {
         // so the gated form is a Warning — the maintainer audits
         // what reaches the command (the corpus classification is
         // recorded in the divergences ledger). The daemon arm is
-        // narrowed (#1525): it counts only the binary a unit
+        // narrowed: it counts only the binary a unit
         // actually starts (ExecStart), not every file in a
         // daemon-shipping package — the weak-prng narrowing's
         // shape, shared through `file_is_daemon_exec` — so a
@@ -9119,7 +9119,7 @@ impl BinariesCheck {
         // (readelfparser.py ElfSectionInfo.elf_files) and emits at most one
         // finding of each kind. The missing set must not reset per section:
         // ReadelfInfo stores one section per inner vec, so the old loop
-        // re-emitted both findings for every non-hash section (#218).
+        // re-emitted both findings for every non-hash section.
         let mut missing_hash = true;
         let mut missing_gnu_hash = true;
         'sections: for elf_file in &info.sections {
@@ -10881,7 +10881,6 @@ mod tests {
     // silent, mirroring the reference Path.resolve() after $ORIGIN
     // substitution; empty RUNPATH entries stay silent, mirroring the reference
     // readelf parser which only records non-empty Library runpath matches.
-    // (#383)
     #[test]
     fn rpath_origin_dotdot_and_empty_are_silent() {
         let config = test_config();
@@ -14280,7 +14279,7 @@ description = "explicit priority string bypasses the system crypto policy"
     /// the symbol must be FUNC in .dynsym. Modern GCC emits undefined
     /// imports as NOTYPE, which the scan does not match -- if a future
     /// toolchain ignores the directive, the forbidden-function tests would
-    /// still go green, so this fails loudly instead (#241).
+    /// still go green, so this fails loudly instead.
     fn assert_dynsym_is_func(pkg: &Pkg, so: &str, sym_name: &str) {
         let extracted = pkg.extracted_dir().expect("fixture extracted");
         let data = std::fs::read(extracted.join(so)).expect("fixture so readable");
@@ -21551,7 +21550,7 @@ description = "explicit priority string bypasses the system crypto policy"
 
         // Both archive checks stay quiet on the parsed shape: the
         // symtab check through the no-members gate above, the
-        // debuginfo check through its no-code-member gate (#847) --
+        // debuginfo check through its no-code-member gate --
         // the two agree on what a zero-member archive is.
         let config = test_config();
         let mut check = BinariesCheck::with_tool_dir(&config, None);
@@ -25014,8 +25013,8 @@ description = "explicit priority string bypasses the system crypto policy"
         assert!(lines[0].contains(" W: "), "Warning level: {}", lines[0]);
 
         // setuid+setgid without setgroups: Warning on a setuid
-        // binary (#743). Without the setuid/setgid bit the calls
-        // are inert, so the finding stays silent (#1513).
+        // binary. Without the setuid/setgid bit the calls
+        // are inert, so the finding stays silent.
         let mut info = syn_info();
         info.functions = vec!["setuid".to_string(), "setgid".to_string()];
         let mut pkgfile = syn_file("/usr/bin/setuidbin", "ELF 64-bit LSB executable");
@@ -26312,7 +26311,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 .collect()
         }
         // A file that only defines the pattern (no undefined
-        // reference) stays silent, inside the gates or out (#1498):
+        // reference) stays silent, inside the gates or out:
         // the defining library is the provider, not a caller.
         fn run_definition_only(pkg: &Pkg, pkgfile: &PkgFile) -> Vec<String> {
             let config = test_config();
@@ -26541,7 +26540,7 @@ description = "explicit priority string bypasses the system crypto policy"
         );
         assert_eq!(lines.len(), 0, "no finding: {lines:?}");
 
-        // An unversioned definition stays silent (#1498): the
+        // An unversioned definition stays silent: the
         // defining library is the provider, not a caller.
         let lines = run(&bare_pkg, &plain, &["gethostbyname"], &[]);
         assert_eq!(lines.len(), 0, "no finding: {lines:?}");
@@ -26562,7 +26561,7 @@ description = "explicit priority string bypasses the system crypto policy"
         // The gate reads the printed forms too: a definition plus a
         // namesake reference inside the gate stays silent -- the
         // namesake is not the call that promotes, and the definition
-        // is not a call at all (#1498).
+        // is not a call at all.
         let lines = run(
             &svc_pkg,
             &plain,
@@ -27490,8 +27489,8 @@ description = "explicit priority string bypasses the system crypto policy"
     #[test]
     fn parallel_prepass_keeps_output_deterministic() {
         // The rayon pre-pass parallelizes parsing only; finding emission
-        // stays sequential in file order. Pin the frozen-output contract
-        // (#113): 1-thread and N-thread runs must produce identical
+        // stays sequential in file order. Pin the frozen-output contract:
+        // 1-thread and N-thread runs must produce identical
         // findings on a real fixture package.
         let rpm = fixture_path("rpmcrab-binaries-fixture-1.0-1.aarch64.rpm");
         let run = |threads: usize| {
@@ -29454,7 +29453,7 @@ description = "explicit priority string bypasses the system crypto policy"
         assert!(info.vendored_crates[0].witness_present);
         assert_eq!(info.vendored_crates[0].c_version, None);
         // The libgit2 witness only in a writable section: the
-        // crate is listed but its code is not proven linked.
+        // crate is listed but its code link is unproven.
         let dep = dep_v0_bytes(&[("libgit2-sys", "0.18.8+1.9.7")]);
         let info = writable_info(
             "depv0-writable-libgit2-witness",

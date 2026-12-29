@@ -39,22 +39,22 @@
 //! Eleven findings have no reference counterpart: `translated-description` for
 //! `%description -l <lang>` (upstream feature request
 //! rpm-software-management/rpmlint#2), `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons (#1648), `update-desktop-files-in-requires-post` for `update-desktop-files` in
-//! `Requires(post)` (#1662), `python-pytest-without-pytest-arch` for
+//! `%sle_version` / `%sles_version` comparisons, `update-desktop-files-in-requires-post` for `update-desktop-files` in
+//! `Requires(post)`, `python-pytest-without-pytest-arch` for
 //! a plain `%pytest` in the `%check` section of an archful Python
-//! package (#1657),
-//! `dead-configure-flag` for known-dead `%configure` flags (#1654),
+//! package,
+//! `dead-configure-flag` for known-dead `%configure` flags,
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
-//! scriptlet macros (#1663), `suse-version-gt-guard` for bare `>`
-//! guards on `%suse_version` / `%sle_version` / `%sles_version` (#1666),
+//! scriptlet macros, `suse-version-gt-guard` for bare `>`
+//! guards on `%suse_version` / `%sle_version` / `%sles_version`,
 //! and `parse-time-construct-in-tag` for parse-time constructs in
-//! preamble tag values (#1667), and `buildroot-write-in-check` for
-//! buildroot mutations in `%check` (#1664), and
+//! preamble tag values, and `buildroot-write-in-check` for
+//! buildroot mutations in `%check`, and
 //! `rust-tier1-arches-empty-fallback` for empty/undefined fallbacks
-//! around `%{rust_tier1_arches}` (#1656), and
+//! around `%{rust_tier1_arches}`, and
 //! `redundant-gcc-cxx-with-kf6-extra-cmake-modules` for a `gcc-c++`
-//! BuildRequires made redundant by `kf6-extra-cmake-modules` (#1658). Two
-//! more are rpmcrab-new (#1646): `patch-version-macro`, a `Patch:` file name
+//! BuildRequires made redundant by `kf6-extra-cmake-modules`. Two
+//! more are rpmcrab-new: `patch-version-macro`, a `Patch:` file name
 //! carrying `%{version}` in any spelling that expands to the version, and
 //! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
 //! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
@@ -166,7 +166,7 @@ fn build_testing_re() -> &'static Regex {
 
 static DEAD_CONFIGURE_FLAG_RE: OnceLock<Regex> = OnceLock::new();
 /// A known-dead `%configure` flag (`--with-largefile`,
-/// `--enable-dependency-tracking`) as a word in a shell line (#1654):
+/// `--enable-dependency-tracking`) as a word in a shell line:
 /// not after a `#` comment start, and not glued to a longer option.
 fn dead_configure_flag_re() -> &'static Regex {
     DEAD_CONFIGURE_FLAG_RE.get_or_init(|| {
@@ -295,7 +295,7 @@ fn spec_section(line: &str) -> Option<(&str, &str)> {
 /// case-insensitively over rpm's whole section set
 /// (`%DESCRIPTION`, `%FILES`, `%conf`, `%sepolicy`, ...), so
 /// they classify through the spec model's canonical section
-/// name (#1797). The column-zero anchor and the exact-token
+/// name. The column-zero anchor and the exact-token
 /// boundary are preserved: an indented header or a lookalike
 /// macro line (`%files-foo`) opens no section.
 fn qt_section(line: &str) -> Option<&'static str> {
@@ -560,7 +560,7 @@ fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
 }
 
 /// A tag line carrying one of `names` (case-insensitively) and
-/// no number, through the shared spec model (#1797). The
+/// no number, through the shared spec model. The
 /// guards the reference regexes encoded per tag — column-zero
 /// anchoring, qualifier shape, whitespace before the colon, a
 /// non-empty value — stay at each call site, judged on the
@@ -603,7 +603,7 @@ static OBSOLETE_SCRIPTLET_MACRO_RE: OnceLock<Regex> = OnceLock::new();
 /// An obsolete desktop/mime/icon-cache scriptlet macro
 /// (`%desktop_database_post`, `%mime_database_post`,
 /// `%icon_theme_cache_post`, and the `%postun` forms) as a word in a
-/// shell line (#1663): not after a `#` comment start, and not a `%%`
+/// shell line: not after a `#` comment start, and not a `%%`
 /// escape. The braced `%{...}` spellings match too.
 fn obsolete_scriptlet_macro_re() -> &'static Regex {
     OBSOLETE_SCRIPTLET_MACRO_RE.get_or_init(|| {
@@ -615,7 +615,7 @@ fn obsolete_scriptlet_macro_re() -> &'static Regex {
 static DEPSCRIPT_OVERRIDE_RE: OnceLock<Regex> = OnceLock::new();
 
 static PARSE_TIME_CONSTRUCT_RE: OnceLock<Regex> = OnceLock::new();
-/// A parse-time construct in a tag value (#1667): a shell expansion,
+/// A parse-time construct in a tag value: a shell expansion,
 /// a Lua expansion, an explicit expansion, or a file load. The `%`
 /// must not be part of a `%%` escape: an even run of `%` stays quiet,
 /// an odd run fires, so `%%%(` is a real shell expansion behind one
@@ -627,7 +627,7 @@ fn parse_time_construct_re() -> &'static Regex {
 }
 
 static BUILDROOT_WRITE_RE: OnceLock<Regex> = OnceLock::new();
-/// A buildroot-mutating command at command position in `%check` (#1664):
+/// A buildroot-mutating command at command position in `%check`:
 /// `compileall`, `%fdupes` / `%{fdupes}`, `sed`, `rm` or `install` as a
 /// word, at line start or behind whitespace, a path slash, a quote, a
 /// backtick, a backslash, `(`, or one of `;`, `|`, `&`.
@@ -639,7 +639,7 @@ fn buildroot_write_re() -> &'static Regex {
 }
 
 static SED_IN_PLACE_RE: OnceLock<Regex> = OnceLock::new();
-/// An in-place flag for `sed` (#1664): `-i` (with an optional backup
+/// An in-place flag for `sed`: `-i` (with an optional backup
 /// suffix or combined short flags, e.g. `-ni`) or `--in-place` (with an
 /// optional `=SUFFIX`), as a whitespace-delimited token.
 fn sed_in_place_re() -> &'static Regex {
@@ -651,7 +651,7 @@ fn sed_in_place_re() -> &'static Regex {
 
 static RUST_TIER1_EMPTY_TEST_RE: OnceLock<Regex> = OnceLock::new();
 /// An `%if` / `%elif` emptiness/definedness test on
-/// `%{rust_tier1_arches}` (#1656): the quoted-`x` `==` / `!=` form, the
+/// `%{rust_tier1_arches}`: the quoted-`x` `==` / `!=` form, the
 /// quoted `== ""` / `!= ""` form, a `%{defined ...}` /
 /// `%{undefined ...}` test, or a direct `%ifdef` / `%ifndef` test.
 /// Anything before the test must not cross a `#` comment start.
@@ -663,7 +663,7 @@ fn rust_tier1_empty_test_re() -> &'static Regex {
 }
 
 static RUST_TIER1_INLINE_FALLBACK_RE: OnceLock<Regex> = OnceLock::new();
-/// An inline `%{!?rust_tier1_arches:...}` fallback (#1656): expands to
+/// An inline `%{!?rust_tier1_arches:...}` fallback: expands to
 /// the default when the macro is undefined. The `%` must not be part
 /// of a `%%` escape.
 fn rust_tier1_inline_fallback_re() -> &'static Regex {
@@ -692,11 +692,11 @@ fn patch_fuzz_override_re() -> &'static Regex {
 }
 
 static QTSQL_ADDRATABASE_RE: OnceLock<Regex> = OnceLock::new();
-/// An `addDatabase` call with a literal driver name (#1659): the
+/// An `addDatabase` call with a literal driver name: the
 /// plain `"QSQLITE"` form and the `QStringLiteral` / `QLatin1String`
 /// / `QString` wrapper forms. The match does not require the
 /// `QSqlDatabase::` qualifier; no non-Qt `addDatabase` is known in
-/// practice. The call must start at a word boundary (#1690), so a
+/// practice. The call must start at a word boundary, so a
 /// `myaddDatabase` / `foo_addDatabase` substring does not match.
 /// A variable driver stays quiet: it cannot be resolved to a package.
 fn qtsql_adddatabase_re() -> &'static Regex {
@@ -709,7 +709,7 @@ fn qtsql_adddatabase_re() -> &'static Regex {
 }
 
 static QML_IMPORT_RE: OnceLock<Regex> = OnceLock::new();
-/// A QML `import` of a bare module name (#1660): `import QtQuick 2.15`
+/// A QML `import` of a bare module name: `import QtQuick 2.15`
 /// or `import org.kde.foo as Foo`. A quoted import (`import "foo.js"`)
 /// is a file, not a module, and does not match.
 fn qml_import_re() -> &'static Regex {
@@ -719,7 +719,7 @@ fn qml_import_re() -> &'static Regex {
 }
 
 static QMLDIR_MODULE_RE: OnceLock<Regex> = OnceLock::new();
-/// A `qmldir` `module` declaration (#1660): the package's own QML
+/// A `qmldir` `module` declaration: the package's own QML
 /// module URI, which its own imports need no `Requires:` for.
 fn qmldir_module_re() -> &'static Regex {
     QMLDIR_MODULE_RE.get_or_init(|| Regex::new(r"(?m)^\s*module\s+(\S+)").expect("static regex"))
@@ -743,7 +743,7 @@ fn qt6_qmldir_files_re() -> &'static Regex {
 }
 
 /// `QSqlDatabase::addDatabase` driver name → the `Requires:` that
-/// installs it (#1659). Drivers outside this map stay quiet: no
+/// installs it. Drivers outside this map stay quiet: no
 /// package is known for them.
 const QTSQL_DRIVER_REQUIRES: &[(&str, &str)] = &[
     ("QSQLITE", "qt6-sql-sqlite"),
@@ -759,13 +759,13 @@ const QTSQL_DRIVER_REQUIRES: &[(&str, &str)] = &[
 const QT_SOURCE_WALK_BUDGET_BYTES: u64 = 1 << 30;
 
 /// Cap on the bytes a C++ raw string's closing delimiter is searched
-/// for (#1690): an unterminated raw string otherwise scans to the end
+/// for: an unterminated raw string otherwise scans to the end
 /// of the member for every `R"(` in it (quadratic in the member). A
 /// raw string longer than the cap is treated as an ordinary string,
 /// so its contents are scanned as code.
 const QT_RAW_STRING_MAX_BYTES: usize = 1 << 20;
 
-/// Total failed raw-string scan bytes allowed per member (#1690):
+/// Total failed raw-string scan bytes allowed per member:
 /// the per-scan cap bounds each search, but a member densely packed
 /// with unterminated `R"(` still costs O(occurrences x cap) — after
 /// a failed search the stripper only advances to the next quote and
@@ -1370,7 +1370,7 @@ fn buildroot_refs_are_install_assignments(line: &str) -> bool {
     any
 }
 
-/// Per-`%files`-section state for the licence-marking scan (#821),
+/// Per-`%files`-section state for the licence-marking scan,
 /// collected line by line and judged once the whole spec has been
 /// walked (`flush_license_marking`).
 #[derive(Default)]
@@ -1611,7 +1611,7 @@ fn glob_prefix_buries_licence_stem(basename: &str) -> bool {
 }
 
 /// The normalised docdir destinations of the licence copies literal
-/// `install`/`cp` commands on this `%install` line perform (#833):
+/// `install`/`cp` commands on this `%install` line perform:
 /// each destination path as written, with any buildroot prefix and
 /// trailing slash removed. A command qualifies at command position
 /// (the start of the line or of a `;`/`&&`/`||`/`|` segment, after
@@ -1902,7 +1902,7 @@ fn is_info_entry(basename: &str) -> bool {
 }
 
 /// The value of a `License:` tag line, through the shared
-/// spec model (#1797); the tag name matches case-insensitively
+/// spec model; the tag name matches case-insensitively
 /// (`rpmspec` accepts `license:` too). A qualified or numbered
 /// spelling (`License(fr):`, `License0:`) is not the tag.
 fn license_tag_value(line: &str) -> Option<&str> {
@@ -2007,7 +2007,7 @@ fn value_names_extension(value: &str, ext: &str) -> bool {
 }
 
 /// The value of a `Source`/`SourceN` tag line, through the
-/// shared spec model (#1797): bare and digit-numbered only, a
+/// shared spec model: bare and digit-numbered only, a
 /// macro number (`Source%{n}:`) naming no judged source here.
 fn source_tag_value(line: &str) -> Option<&str> {
     let tag = parse_tag_line(line)?;
@@ -2045,7 +2045,7 @@ fn source_line_is_packaged(line: &str) -> bool {
 /// `SpecCheck`, ported from rpmlint's `SpecCheck.py`.
 /// One physical line of a shell build section (`%prep`, `%build`,
 /// `%install`, `%check`), recorded during the line walk for the
-/// deferred exit-status analysis in `flush_check_soundness` (#1019).
+/// deferred exit-status analysis in `flush_check_soundness`.
 struct BodyLine {
     section: String,
     instance: u32,
@@ -2222,7 +2222,7 @@ fn cond_contexts_cover(
     search(&conditions, 0, &mut assignment, &inv, &decls)
 }
 
-// `patch-version-macro` / `patch-tag` (#1646): the `PATCH-*` tag and
+// `patch-version-macro` / `patch-tag`: the `PATCH-*` tag and
 // `%{version}` checks for `Patch:` lines.
 //
 // The tag vocabulary is the openSUSE convention: `FIX` / `FEATURE`
@@ -2990,7 +2990,7 @@ fn expand_patch_macros_once_depth(
                                 // which cannot be inlined; the suffix is
                                 // an ignored argument, so keep the name
                                 // only -- a `%{version}` hidden in the
-                                // suffix is not in the expansion (#1647).
+                                // suffix is not in the expansion.
                                 push_kept_macro_name(&mut out, negated, name);
                             }
                         } else {
@@ -3129,7 +3129,7 @@ fn has_version_macro(name: &str) -> bool {
 pub struct SpecCheck {
     mini_mode: bool,
     /// SUSE flavor selected (`Config::is_suse_flavor`): gates the
-    /// identity-tag errors (#1788).
+    /// identity-tag errors.
     suse_flavor: bool,
     macro_re: Regex,
     applied_patch_rpm420_re: Regex,
@@ -3312,7 +3312,7 @@ pub struct SpecCheck {
     /// inside that substitution, not the enclosing one, so it must
     /// not close the enclosing case. A parenthesised case-pattern
     /// opener (`(foo)`) pushes nothing -- one entry per counted
-    /// paren, not per open paren (#1702).
+    /// paren, not per open paren.
     strip_paren_kinds: Vec<bool>,
     /// #1657: every plain `%pytest` invocation seen in `%check`
     /// (line number, line text, conditional context at the line),
@@ -3323,7 +3323,7 @@ pub struct SpecCheck {
     /// invocation also runs an arch variant.
     pytest_plain: Vec<(u32, String, Vec<CondFrame>)>,
     pytest_arch: Vec<Vec<CondFrame>>,
-    // Silent-constructs scan (#1020) state.
+    // Silent-constructs scan state.
     sc_defines: Vec<(String, String)>,
     sc_main_name: Option<String>,
     sc_version: Option<String>,
@@ -3679,7 +3679,7 @@ impl Check for SpecCheck {
         }
         pkg.current_linenum.set(None);
         // A continuation left open at the end of the file is
-        // scanned rather than dropped (#1695).
+        // scanned rather than dropped.
         self.flush_manual_strip(pkg, out);
         self.flush_license_marking(pkg, out);
         self.flush_check_soundness(pkg, out);
@@ -3690,7 +3690,7 @@ impl Check for SpecCheck {
             for sec in ["prep", "build", "install", "check"] {
                 if self.section.get(sec).copied().unwrap_or(0) == 0 {
                     let check = format!("no-%{sec}-section");
-                    // Deliberate divergence (#593): a missing %check
+                    // Deliberate divergence: a missing %check
                     // section is advisory (info); the other missing
                     // sections stay warnings.
                     let level = if sec == "check" {
@@ -4184,7 +4184,7 @@ impl SpecCheck {
         if self.checkline_section(pkg, out, line) {
             // A section header ends a pending manual-strip
             // continuation: flush it here, at its start line,
-            // rather than on the next body line (#1695).
+            // rather than on the next body line.
             self.flush_manual_strip(pkg, out);
             return;
         }
@@ -4321,7 +4321,7 @@ impl SpecCheck {
         }
     }
 
-    /// A buildroot write in `%check` (#1664): `%check` must never mutate
+    /// A buildroot write in `%check`: `%check` must never mutate
     /// the buildroot, but a mutating command there with a buildroot
     /// path after it does exactly that. `sed` only counts with `-i` /
     /// `--in-place` between the command and the path.
@@ -4370,7 +4370,7 @@ impl SpecCheck {
         );
     }
 
-    /// An empty/undefined fallback around `%{rust_tier1_arches}` (#1656):
+    /// An empty/undefined fallback around `%{rust_tier1_arches}`:
     /// `ExclusiveArch: %{rust_tier1_arches}` is meant to be used bare --
     /// wrapping it in an `%if "x%{?rust_tier1_arches}" == "x"` guard (or
     /// a `"%{?rust_tier1_arches}" == ""` one), a `%{defined ...}` /
@@ -4424,7 +4424,7 @@ impl SpecCheck {
         }
     }
 
-    /// A known-dead `%configure` flag in `%build` (#1654):
+    /// A known-dead `%configure` flag in `%build`:
     /// `--with-largefile` and `--enable-dependency-tracking` are
     /// no-ops in modern autoconf, so passing them is a reviewer nit.
     /// Fires on the flag itself, wherever in the `%build` section it
@@ -4443,7 +4443,7 @@ impl SpecCheck {
     }
 
     /// Scan a pending manual-strip continuation, if any, at its
-    /// first line under that line's conditional context (#1695).
+    /// first line under that line's conditional context.
     fn flush_manual_strip(&mut self, pkg: &SpecPkg, out: &mut Filter) {
         if self.strip_join.is_empty() {
             return;
@@ -4481,12 +4481,12 @@ impl SpecCheck {
     /// closes that tracked inner case (#1699, #1702). A `)` glued
     /// to `esac` closes the subshell after the case, never a
     /// pattern. `case_offs` are the byte offsets of the `case`
-    /// words in command position in this statement, in order
-    /// (#1704): the enclosing level's (pattern, arm) state is
+    /// words in command position in this statement, in order:
+    /// the enclosing level's (pattern, arm) state is
     /// saved as it stands at each word, after any outer pattern
     /// on the line has been recorded. A `case` that is the first
-    /// command inside a `$(...)` is tracked like any nested case
-    /// (#1702); a bare `esac` word inside a substitution, with no
+    /// command inside a `$(...)` is tracked like any nested case;
+    /// a bare `esac` word inside a substitution, with no
     /// case of its own there, still ends nothing. Backslash escapes and
     /// quotes hide their parens the way `split_statements` hides
     /// them; braces are not parens -- an `if` inside a `{ ...; }`
@@ -4528,13 +4528,13 @@ impl SpecCheck {
         while i < b.len() {
             // A nested `case` saves the enclosing level's state
             // as it stands at the `case` word -- after any outer
-            // pattern on this line has been recorded (#1699).
+            // pattern on this line has been recorded.
             if case_idx < case_offs.len() && case_offs[case_idx] == i {
                 // #1702: record how many substitutions were
                 // open when this level was pushed, so its
                 // `esac` is recognised only inside the same
                 // substitution. The save happens even with no
-                // case enclosing this one (#1704): a case
+                // case enclosing this one: a case
                 // opened as the first command inside `$(...)`
                 // saved nothing before, so its `esac` was
                 // blocked by the substitution guard and the
@@ -4587,7 +4587,7 @@ impl SpecCheck {
                         local += 1;
                         // Remember whether this paren opened a
                         // `$(...)`, so an `esac` later knows
-                        // whether it sits inside one (#1699).
+                        // whether it sits inside one.
                         self.strip_paren_kinds.push(subst);
                     }
                 }
@@ -4607,7 +4607,7 @@ impl SpecCheck {
                         && !matches!(b[i - 1], b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}');
                     // A `)` glued to an `esac` word is the
                     // subshell close after the case ends, never
-                    // a pattern terminator (#1699): a pattern
+                    // a pattern terminator: a pattern
                     // `)` belongs before a command, not after
                     // `esac`.
                     let after_esac = after_esac_at == Some(i);
@@ -4641,10 +4641,10 @@ impl SpecCheck {
                     && b[i..].starts_with(b"esac")
                     // An `esac` inside a `$(...)` belongs to a
                     // case opened inside that substitution, not
-                    // the enclosing one (#1699): it must not
+                    // the enclosing one: it must not
                     // close the outer case or restore its state --
                     // unless it closes the tracked inner case
-                    // opened inside the same substitution (#1702).
+                    // opened inside the same substitution.
                     && (!self.strip_paren_kinds.iter().any(|&k| k)
                         || self.strip_case_saved.last().is_some_and(|&(_, _, depth)| {
                             depth == self.strip_paren_kinds.iter().filter(|&&k| k).count()
@@ -4765,7 +4765,7 @@ impl SpecCheck {
         // An rpm conditional line is not shell: it cannot
         // continue the pending command, so the join ends before
         // it -- judged under the context of its first line, not
-        // the conditional's (#1695). (Word list mirrors
+        // the conditional's. (Word list mirrors
         // `checkline_cond_stack`.)
         if !self.strip_join.is_empty()
             && matches!(
@@ -4804,7 +4804,7 @@ impl SpecCheck {
             if !joined {
                 // The finding belongs to this first physical
                 // line, under the conditional context of this
-                // line (#1695).
+                // line.
                 self.strip_join_start = Some(pkg.current_linenum.get().unwrap_or(0));
                 self.strip_join_cond_empty = self.cond_stack.is_empty();
             }
@@ -4829,12 +4829,12 @@ impl SpecCheck {
     /// line an rpm conditional quiets -- so an `if` opened inside
     /// `%if...%endif` and closed outside it cannot desync
     /// `strip_if_depth`; only the firing itself is suppressed
-    /// while `cond_stack` is non-empty (#1669). The finding is
+    /// while `cond_stack` is non-empty. The finding is
     /// reported at `start_linenum` -- the logical line's first
     /// physical line -- under `cond_empty`, the conditional
     /// context of that first line: a join flushed at a section
     /// end or an rpm conditional still belongs to where the
-    /// command started (#1695).
+    /// command started.
     fn scan_manual_strip_logical(
         &mut self,
         pkg: &SpecPkg,
@@ -4874,15 +4874,15 @@ impl SpecCheck {
             // word alone misses one buried after a `;` (which
             // `split_statements` does not cut while parens are
             // open), and its pattern `)` then drains the paren
-            // depth. More than one `case` can share a statement
-            // (#1704): each opens its own pattern list.
+            // depth. More than one `case` can share a statement:
+            // each opens its own pattern list.
             let case_offs = manual_strip_cases(&stmt.text, self.strip_case_pat);
             let mut in_offs = Vec::new();
             if !case_offs.is_empty() {
                 // The nested `case` saves the enclosing level's
                 // (pattern, arm) state inside `case_paren_delta`,
                 // at the `case` word itself -- after any outer
-                // pattern on this line has been recorded (#1699):
+                // pattern on this line has been recorded:
                 // saving here captured the pre-pattern state, so
                 // the inner `esac` restored a pattern position
                 // and the outer-arm strip fired falsely.
@@ -5247,7 +5247,7 @@ impl SpecCheck {
     }
 
     /// Record a `BuildRequires:` line carrying an exact `gcc-c++` or
-    /// `kf6-extra-cmake-modules` dep (#1658), with its conditional
+    /// `kf6-extra-cmake-modules` dep, with its conditional
     /// context, for the deferred redundancy check. The dep name is
     /// compared exactly, so `gcc13-c++` never matches; a versioned
     /// `gcc-c++ >= 13` is not recorded either, since the version pin
@@ -5275,7 +5275,7 @@ impl SpecCheck {
     }
 
     /// `hardcoded-vendor-tag` / `hardcoded-packager-tag` /
-    /// `hardcoded-distribution-tag` (#1788): under the SUSE flavors the
+    /// `hardcoded-distribution-tag`: under the SUSE flavors the
     /// build system sets that identity for the target product, so a
     /// literal preamble value misbrands or misattributes rebuilds and
     /// errors. Plain detection on the preamble line, like the
@@ -5368,7 +5368,7 @@ impl SpecCheck {
                 &[&detail],
             );
         }
-        // A bare `>` guard excludes the named release itself (#1666):
+        // A bare `>` guard excludes the named release itself:
         // `%if %{suse_version} > 1600` is false on 16.0, so the guarded
         // code never applies there. A commented-out guard is not a guard.
         if !line.trim_start().starts_with('#') && caps.name("op").map(|m| m.as_str()) == Some(">") {
@@ -5402,7 +5402,7 @@ impl SpecCheck {
             // draw, so the finding asks a human to check whether the
             // guarded code is still needed and the version still right.
             self.info(out, pkg, Level::Warning, "sle-version-check", &[detail]);
-            // A bare `>` guard excludes the named release itself (#1666):
+            // A bare `>` guard excludes the named release itself:
             // `%if %{sle_version} > 15` is false on SLE 15, so the
             // guarded code never applies there.
             if caps.name("op").map(|m| m.as_str()) == Some(">") {
@@ -5516,14 +5516,14 @@ impl SpecCheck {
         }
     }
 
-    /// `update-desktop-files` in `Requires(post)` (#1662): the tool
+    /// `update-desktop-files` in `Requires(post)`: the tool
     /// belongs in `%post`, not in a post dependency. A plain
     /// `Requires:` or `Requires(pre):` stays quiet, as does a
     /// `Requires(post):` naming anything else -- or naming the tool
     /// only in an inline comment. The rich-dependency
     /// spelling `(update-desktop-files or ...)` fires too.
     fn checkline_package_requires_post(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        // Quote-aware `#` detection (#1601): a name mentioned only in
+        // Quote-aware `#` detection: a name mentioned only in
         // an inline comment is not a dependency.
         let line = match comment_start_pos(line) {
             Some(pos) => &line[..pos],
@@ -5844,7 +5844,7 @@ impl SpecCheck {
         }
     }
 
-    /// Licence-marking scan (#821): collect per-`%files`-section state
+    /// Licence-marking scan: collect per-`%files`-section state
     /// line by line. Runs before `checkline_section` so it sees the
     /// header lines that call consumes; the boundary scan repeats its
     /// header patterns, so the sections judged here are the walker's
@@ -6093,7 +6093,7 @@ impl SpecCheck {
         }
     }
 
-    /// The anchor for the `%install` licence-copy route (#833): a
+    /// The anchor for the `%install` licence-copy route: a
     /// recorded destination counts when the destination directory
     /// (the destination itself or one of its ancestors) appears as
     /// an entry in some `%files` section of the spec, so the
@@ -6166,11 +6166,11 @@ impl SpecCheck {
         })
     }
 
-    /// Emit the licence-marking findings (#821) from the collected
+    /// Emit the licence-marking findings from the collected
     /// per-section state: `license-file-as-doc` per unconverted
     /// section, and `no-license-file-in-spec` when no licence file
     /// is marked in any section or installed by an `%install` copy
-    /// (#833) and every section is textually decidable.
+    /// and every section is textually decidable.
     fn flush_license_marking(&mut self, pkg: &SpecPkg, out: &mut Filter) {
         if let Some(scan) = self.license_section.take() {
             self.license_sections.push(scan);
@@ -6252,7 +6252,7 @@ impl SpecCheck {
         self.info(out, pkg, Level::Info, "obsolete-tmpfiles-macro", &[name]);
     }
 
-    /// An obsolete desktop/mime/icon-cache scriptlet macro (#1663):
+    /// An obsolete desktop/mime/icon-cache scriptlet macro:
     /// `%desktop_database_post`, `%mime_database_post` and
     /// `%icon_theme_cache_post` (and the `%postun` forms) are no-ops
     /// now -- the desktop and mime databases and the icon theme cache
@@ -6276,7 +6276,7 @@ impl SpecCheck {
     }
 
     /// A parse-time construct in a preamble tag value, or a `%include`
-    /// directive (#1667): `%(...)`, `%{lua:...}`, `%{expand:...}` and
+    /// directive: `%(...)`, `%{lua:...}`, `%{expand:...}` and
     /// `%{load:...}` are evaluated while the spec is parsed, so their
     /// input reaches the parser before any build section runs. Fires
     /// regardless of the condition stack -- a guarded tag value is
@@ -6328,7 +6328,7 @@ impl SpecCheck {
     }
 
     fn checkline_macros_in_comments(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
-        // Quote-aware `#` detection (#1601): a `#` inside shell quotes does
+        // Quote-aware `#` detection: a `#` inside shell quotes does
         // not start a comment.
         let Some(hash_pos) = comment_start_pos(line) else {
             return;
@@ -6367,8 +6367,8 @@ impl SpecCheck {
         }
     }
 
-    /// Record `%pytest` / `%pytest_arch` invocations in `%check`
-    /// (#1657): the finding itself is flushed at the end of the run,
+    /// Record `%pytest` / `%pytest_arch` invocations in `%check`:
+    /// the finding itself is flushed at the end of the run,
     /// once the whole section is known and the main package's
     /// archfulness is settled per invocation.
     fn checkline_python_pytest(&mut self, pkg: &SpecPkg, line: &str) {
@@ -6516,7 +6516,7 @@ impl SpecCheck {
 }
 
 // ---------------------------------------------------------------------
-// Silent constructs (#1020): three findings decided from the spec text
+// Silent constructs: three findings decided from the spec text
 // alone, collected by a dedicated scan that runs alongside the line
 // walker. `subpackage-without-files` is judged once the whole spec has
 // been walked; `comment-in-continued-command` fires as the offending
@@ -6859,8 +6859,8 @@ impl SpecCheck {
     /// the line is one. A definition whose value ends in a backslash
     /// opens a multi-line body, tracked by the caller.
     fn sc_collect_define(&mut self, line: &str) -> bool {
-        // The exact directive name through the spec model
-        // (#1797), with the boundary the prefix reads
+        // The exact directive name through the spec model,
+        // with the boundary the prefix reads
         // encoded: end of line, or a space/tab after the
         // name -- `%definefoo` is no definition, and neither
         // is a bare `%define` whose line ends there.
@@ -6904,7 +6904,7 @@ impl SpecCheck {
     /// the subpackage names expand from.
     fn sc_collect_name_tags(&mut self, line: &str) {
         // The exact-case, column-zero, unqualified tag shape
-        // the prefix reads encoded (#1797): `Name :`,
+        // the prefix reads encoded: `Name:`,
         // `name:`, an indented or qualified spelling collect
         // nothing.
         let Some(tag) = parse_tag_line(line) else {
@@ -7364,7 +7364,7 @@ impl SpecCheck {
             return;
         }
         let trimmed = line.trim();
-        // The exact directive name (#1797): `%includefoo`
+        // The exact directive name: `%includefoo`
         // generates nothing and does not make subpackage
         // coverage undecidable.
         if parse_directive_line(line).is_some_and(|directive| directive.name == "include") {
@@ -7539,7 +7539,7 @@ impl SpecCheck {
                 self.build_testing_on = true;
             }
         }
-        // The exact directive name (#1797): a lookalike
+        // The exact directive name: a lookalike
         // `%definefoo` disables nothing.
         if parse_directive_line(text)
             .is_some_and(|directive| matches!(directive.name, "define" | "global"))
@@ -7568,7 +7568,7 @@ impl SpecCheck {
 
     /// `%{?with N}`, `%{!?without N}` and the other `?`/`!?` forms:
     /// rpm drops the argument of the `?` form, so the expansion is
-    /// empty whatever N names (#1019). `%%`-escaped text is literal
+    /// empty whatever N names. `%%`-escaped text is literal
     /// prose and stays quiet, as does `%{with N}` (no `?`) and
     /// `0%{?with_N}` (a different macro name).
     fn checkline_with_macro_empty(&self, pkg: &SpecPkg, out: &mut Filter, line: &str) {
@@ -7918,11 +7918,11 @@ fn strip_qt_comments(text: &str) -> String {
 }
 
 /// The end index (inclusive) of a C++ raw string opening at the `"`
-/// at `quote` (#1659): `R"delim(...)delim"`, with the `R`, `u8R`,
+/// at `quote`: `R"delim(...)delim"`, with the `R`, `u8R`,
 /// `uR`, `UR`, or `LR` prefix. `None` when the quote does not open a
 /// raw string — the prefix is the tail of a longer identifier, the
 /// delimiter is missing or too long, or the closing `)delim"` never
-/// arrives within `QT_RAW_STRING_MAX_BYTES` (#1690). `failed_spend`
+/// arrives within `QT_RAW_STRING_MAX_BYTES`. `failed_spend`
 /// accumulates the bytes of failed closing searches in this member;
 /// once it reaches `QT_RAW_STRING_TOTAL_BUDGET` the search stops at
 /// once, so a member densely packed with unterminated `R"(` costs
@@ -7962,8 +7962,8 @@ fn raw_string_end(bytes: &[u8], quote: usize, failed_spend: &mut usize) -> Optio
         return None;
     }
     let delim = &bytes[quote + 1..j];
-    // The raw string ends at `)delim"`. The search is bounded
-    // (#1690): an unterminated raw string must not scan to the end
+    // The raw string ends at `)delim"`. The search is bounded:
+    // an unterminated raw string must not scan to the end
     // of the member for every `R"(` in it. The per-member budget
     // bounds the total across the failed searches in one member.
     let mut k = j + 1;
@@ -8070,8 +8070,8 @@ fn qt_walk_archive_bytes(bytes: &[u8], depth: u8, state: &mut QtWalkState) {
 /// Walk one tar stream's members (#1659, #1660), grepping the text
 /// members and recursing into nested archives. Members over the entry
 /// cap are read through (not buffered); a short read ends the walk.
-/// The budget charges the bytes actually consumed from the stream
-/// (#1690): each member's header and padding as well as its data,
+/// The budget charges the bytes actually consumed from the stream:
+/// each member's header and padding as well as its data,
 /// including the long-name / pax headers ahead of a member.
 fn qt_walk_tar<R: Read>(stream: &mut prebuilt::TarStream<R>, depth: u8, state: &mut QtWalkState) {
     while state.budget_left > 0 {
@@ -8257,7 +8257,7 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
             if anchor.is_none() {
                 anchor = Some(first);
             }
-            // A `#` comment can name the required package (#1690):
+            // A `#` comment can name the required package:
             // only the dependency list before it counts.
             let value = match value.split_once('#') {
                 Some((head, _)) => head,
@@ -8270,7 +8270,7 @@ fn collect_plain_requires(lines: &[String]) -> (Vec<String>, Option<u32>) {
     (values, anchor)
 }
 
-/// Whether any plain `Requires:` value names `package` (#1659): an
+/// Whether any plain `Requires:` value names `package`: an
 /// exact token, with a macro suffix cut (`qt6-sql-sqlite%{?_isa}`
 /// counts) and version operators / rich-dep punctuation ignored.
 fn requires_has_package(requires_raw: &[String], package: &str) -> bool {
@@ -8284,7 +8284,7 @@ fn requires_has_package(requires_raw: &[String], package: &str) -> bool {
 }
 
 /// Whether any plain `Requires:` value declares
-/// `qt6qmlimport(<module>)` (#1660). The closing paren keeps the
+/// `qt6qmlimport(<module>)`. The closing paren keeps the
 /// match exact: `qt6qmlimport(QtQuick.Controls)` is not a match for
 /// `QtQuick`.
 fn requires_has_qmlimport(requires_raw: &[String], module: &str) -> bool {
@@ -8319,7 +8319,7 @@ fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
         if let Ok(Some(caps)) = qt6_qmldir_files_re().captures(line)
             && let Some(path) = caps.get(1)
         {
-            // A glob or macro truncated the path (#1690): the capture
+            // A glob or macro truncated the path: the capture
             // stops at the first character outside the path class, so
             // a `%`, `*` or `?` right after it means the path names
             // no module.
@@ -8334,7 +8334,7 @@ fn collect_own_qml_uris(lines: &[String]) -> BTreeSet<String> {
     uris
 }
 
-/// Whether `s` is one QML module URI segment (#1660): a leading
+/// Whether `s` is one QML module URI segment: a leading
 /// letter or underscore, then letters, digits, or underscores.
 fn qml_segment_valid(s: &str) -> bool {
     s.chars()
@@ -8343,7 +8343,7 @@ fn qml_segment_valid(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A `%files` qmldir path as a QML module URI (#1660): path segments
+/// A `%files` qmldir path as a QML module URI: path segments
 /// joined with `.`. A segment that is not a QML identifier (a macro,
 /// a file name, a dash) disqualifies the path.
 fn qmldir_path_to_uri(path: &str) -> Option<String> {
@@ -8570,7 +8570,7 @@ fn runner_of(stmt: &str) -> Option<Runner> {
     None
 }
 
-/// How a statement uses `strip`, if it invokes it at all (#1650).
+/// How a statement uses `strip`, if it invokes it at all.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StripUse {
     /// An unconditional strip of an installed file.
@@ -8597,7 +8597,7 @@ fn stmt_words(stmt: &str) -> Vec<&str> {
 }
 
 /// Whether `word` names a strip command: `strip` -- bare or
-/// absolute -- or its `llvm-strip`/`eu-strip` siblings (#1669),
+/// absolute -- or its `llvm-strip`/`eu-strip` siblings,
 /// or the `%{__strip}`/`%__strip` macro.
 fn is_strip_word(word: &str) -> bool {
     let base = word.rsplit('/').next().unwrap_or(word);
@@ -8895,7 +8895,7 @@ fn subst_best(a: Option<StripUse>, b: Option<StripUse>) -> Option<StripUse> {
 /// Whether `strip`'s options keep it from stripping an installed
 /// file in place: `-o`/`--output-file` writes the stripped copy elsewhere,
 /// and `--version`/`--help`/`--info` only report -- an abbreviation of
-/// one of those long options counts too (#1669). The prefix is unique
+/// one of those long options counts too. The prefix is unique
 /// among the quiet options only: `--o`/`--out` are ambiguous against
 /// real `strip` and fail the build, so no warning is lost.
 /// Every other option
@@ -8975,7 +8975,7 @@ struct Stmt {
 /// and parenthesis depth (operators inside `$(...)` or a subshell do
 /// not split). The recorded operator is the one *preceding* each
 /// statement. `initial` is the open-subshell depth the line
-/// continues with (#1675): a `;` splits once a `)` has
+/// continues with: a `;` splits once a `)` has
 /// closed that depth back to 0, so `fi ); strip ...` is two
 /// statements instead of one.
 #[allow(unused_assignments)] // the final cut! assigns an operator nothing reads
@@ -9151,7 +9151,7 @@ fn strip_command_word(stmt: &str, pattern_pos: bool) -> Option<&str> {
 }
 
 /// Raw words of a statement with byte offsets and whether each
-/// starts inside single or double quotes (#1675).
+/// starts inside single or double quotes.
 /// Words are whitespace-delimited; a word starting inside quotes
 /// is prose, not a command.
 fn strip_words(stmt: &str) -> Vec<(usize, usize, bool)> {
@@ -9192,7 +9192,7 @@ fn strip_words(stmt: &str) -> Vec<(usize, usize, bool)> {
 }
 
 /// A word with brace-group decoration and statement separators
-/// stripped, for keyword matching (#1675). A `%` word
+/// stripped, for keyword matching. A `%` word
 /// is a macro, not shell, so it is left alone.
 fn strip_trim(w: &str) -> &str {
     if w.starts_with('%') {
@@ -9203,7 +9203,7 @@ fn strip_trim(w: &str) -> &str {
 }
 
 /// The index just after the last `;`/`&`/`|` outside quotes in
-/// `w`, or 0 if there is none (#1675): the word after
+/// `w`, or 0 if there is none: the word after
 /// that separator starts a new command, so `hi;if` carries an
 /// `if` in command position.
 fn after_last_separator(w: &str) -> usize {
@@ -9230,8 +9230,8 @@ fn after_last_separator(w: &str) -> usize {
     last
 }
 
-/// Whether the word at `idx` in `words` is in command position
-/// (#1675): the first command word, or one after a
+/// Whether the word at `idx` in `words` is in command position:
+/// the first command word, or one after a
 /// separator (`;`, `&&`, `||`, `|`, `&`), after `then`/`else`/
 /// `elif`/`do`, after a `(` or a word ending in `)` (a case
 /// pattern or a subshell close). `first_idx` is the index of the
@@ -9324,8 +9324,8 @@ fn manual_strip_cases(stmt: &str, pattern_pos: bool) -> Vec<usize> {
         // A `case` glued to a command-substitution opener
         // (`x=$(case`, `echo $(case`): the `case` is the first
         // command inside the substitution, so it opens a pattern
-        // list even though no whitespace-delimited word is `case`
-        // (#1702). A `case` after anything else in the
+        // list even though no whitespace-delimited word is `case`.
+        // A `case` after anything else in the
         // substitution (`$(foo case`) is an argument, not a
         // command, so only the glued form counts.
         if let Some(off) = subst_case_offset(raw) {
@@ -9337,7 +9337,7 @@ fn manual_strip_cases(stmt: &str, pattern_pos: bool) -> Vec<usize> {
 
 /// The byte offset of a `case` word glued to a
 /// command-substitution opener inside `word` (`x=$(case`,
-/// `echo $(case`), or `None` (#1702). Only the glued form counts:
+/// `echo $(case`), or `None`. Only the glued form counts:
 /// a `case` after anything else in the substitution is an
 /// argument, not a command. `$((` is arithmetic, not a
 /// substitution, so `$(` followed by `(` never matches. Quotes
@@ -9378,8 +9378,8 @@ fn subst_case_offset(word: &str) -> Option<usize> {
 }
 
 /// Every `if`/`fi` word in command position in a statement, with
-/// the byte offset its word starts at, for the manual-strip scan
-/// (#1675). The first command word follows
+/// the byte offset its word starts at, for the manual-strip scan.
+/// The first command word follows
 /// `effective_keyword`'s skips (`!`, `env`, `do`, `then`/`else`/
 /// `elif`, assignments) but looks inside a leading `(` instead of
 /// stopping there, so `( if ...` still yields its `if`. Later
@@ -9535,7 +9535,7 @@ fn heredoc_delimiter(text: &str) -> Option<String> {
             b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) == Some(&b'<') => {
                 // A herestring (`<<<`) is not a heredoc: skip
                 // the whole run of `<`, so the second `<` is not
-                // re-read as a fresh `<<` (#1695).
+                // re-read as a fresh `<<`.
                 while b.get(i) == Some(&b'<') {
                     i += 1;
                 }
@@ -9578,7 +9578,7 @@ fn heredoc_delimiter(text: &str) -> Option<String> {
 
 /// Every here-document delimiter opened on `text`, in order:
 /// one line can open several (`cat <<A <<B`), and the bodies
-/// follow in that order (#1669). A `<<` without a delimiter word
+/// follow in that order. A `<<` without a delimiter word
 /// is skipped and the scan continues.
 fn heredoc_delimiters(text: &str) -> Vec<String> {
     let b = text.as_bytes();
@@ -9596,7 +9596,7 @@ fn heredoc_delimiters(text: &str) -> Vec<String> {
             b'<' if !sq && !dq && b[i + 1] == b'<' && b.get(i + 2) == Some(&b'<') => {
                 // A herestring (`<<<`) is not a heredoc: skip
                 // the whole run of `<`, so the second `<` is not
-                // re-read as a fresh `<<` (#1695).
+                // re-read as a fresh `<<`.
                 while b.get(i) == Some(&b'<') {
                     i += 1;
                 }
@@ -10149,8 +10149,8 @@ fn soundness_block(
 mod tests {
     use super::*;
 
-    /// Differential fixture for the spec-model migration
-    /// (#1797): the section/tag grammar the deleted reference
+    /// Differential fixture for the spec-model migration:
+    /// the section/tag grammar the deleted reference
     /// regexes encoded, pinned against the typed model reads
     /// that replaced them.
     #[test]
@@ -10241,7 +10241,7 @@ mod tests {
             "non-break-space"
         ));
 
-        // The remaining tag/directive line readers (#1797):
+        // The remaining tag/directive line readers:
         // exact-case names, a real word boundary, and the
         // column-zero / no-whitespace-before-colon shape the
         // prefix reads encoded.
@@ -10269,7 +10269,7 @@ mod tests {
     }
 
     /// The Qt collectors (#1659, #1660) track sections through
-    /// the spec model's section classification (#1797): exact
+    /// the spec model's section classification: exact
     /// directive tokens at column zero, matched
     /// case-insensitively over rpm's whole section set, as
     /// `rpmspec` reads them. A macro line that merely starts
@@ -10435,7 +10435,7 @@ mod tests {
     }
 
     /// The Qt collectors read conditional arms and macro
-    /// bodies as rpm does (#1800), judged against `rpmspec -q`
+    /// bodies as rpm does, judged against `rpmspec -q`
     /// on minimal specs. A section header inside one
     /// conditional arm does not leak into the sibling arm: the
     /// arm starts from the classes at the opener, and after
@@ -12735,7 +12735,7 @@ make install
 
     #[test]
     fn hardcoded_identity_tags_suse_flavor_errors_generic_preserves_packager_warning() {
-        // Same spec under both configurations (#1788): the SUSE flavors
+        // Same spec under both configurations: the SUSE flavors
         // error on all three identity tags; the generic flavor preserves
         // the pre-existing behaviour (no Vendor/Distribution finding,
         // Packager at Warning, indented Packager quiet, macro-valued
@@ -13895,7 +13895,7 @@ exit 1"#,
 
     #[test]
     fn invalid_spec_name_quiet_for_flavour_shaped_source() {
-        // The multibuild artefact (#750): the container (header) name is
+        // The multibuild artefact: the container (header) name is
         // the build job's, the payload spec is self-consistent — its file
         // name matches its own `Name:` — so nothing fires.
         let dir = tempfile::tempdir().unwrap();
@@ -13981,7 +13981,7 @@ exit 1"#,
 
     #[test]
     fn invalid_spec_name_quiet_for_macro_composed_flavour() {
-        // The dominant multibuild shape (#750): the payload pins
+        // The dominant multibuild shape: the payload pins
         // `%global flavor`, the suffix macro branches on it and the
         // `Name:` composes base + suffix (the ImageMagick shape). The
         // payload file keeps the base name — a name the declarations
@@ -14329,7 +14329,7 @@ exit 1"#,
             "unexpected: {results:?}"
         );
         // A lookalike directive is no `%include`: it does not
-        // make coverage undecidable (#1797).
+        // make coverage undecidable.
         let results = run_mini("Name: foo\n%includefoo x.inc\n%package libs\nSummary: l\n");
         assert!(
             has(&results, "subpackage-without-files"),
@@ -15299,7 +15299,7 @@ exit 1"#,
     #[test]
     fn qml_own_uri_via_files_bare_dir_is_quiet_1690() {
         // A `%files` directory entry without a trailing slash names
-        // the module itself (#1690): the old capture recorded its
+        // the module itself: the old capture recorded its
         // parent instead.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
@@ -15318,7 +15318,7 @@ exit 1"#,
     #[test]
     fn qml_own_uri_via_files_bare_dir_parent_fires_1690() {
         // The parent of a bare directory entry is not the package's
-        // own module (#1690): an import of it still fires.
+        // own module: an import of it still fires.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
             &dir,
@@ -15339,7 +15339,7 @@ exit 1"#,
     #[test]
     fn qml_own_uri_via_files_bare_spellings_are_quiet_1690() {
         // The `%_qt6_qmldir`-bare and `%{_libdir}/qt6/qml`
-        // spellings name the module too (#1690).
+        // spellings name the module too.
         for spelling in [
             "%_qt6_qmldir/org/kde/foo/",
             "%{_libdir}/qt6/qml/org/kde/foo/",
@@ -15361,7 +15361,7 @@ exit 1"#,
 
     #[test]
     fn qml_own_uri_via_files_comment_fires_1690() {
-        // A commented `%files` line names no module (#1690).
+        // A commented `%files` line names no module.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
             &dir,
@@ -15381,7 +15381,7 @@ exit 1"#,
 
     #[test]
     fn qml_own_uri_via_files_glob_fires_1690() {
-        // A glob-truncated `%files` path names no module (#1690):
+        // A glob-truncated `%files` path names no module:
         // the old capture recorded its parent instead.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
@@ -15402,7 +15402,7 @@ exit 1"#,
 
     #[test]
     fn qml_own_uri_via_files_macro_truncated_fires_1690() {
-        // A macro-truncated `%files` path names no module (#1690):
+        // A macro-truncated `%files` path names no module:
         // the old capture recorded its parent instead.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
@@ -15423,7 +15423,7 @@ exit 1"#,
 
     #[test]
     fn qml_own_uri_via_files_macro_truncated_module_fires_1690() {
-        // A macro-truncated `%files` path names no module (#1690):
+        // A macro-truncated `%files` path names no module:
         // the `%` arm of the glob/macro rejection is what keeps the
         // truncated module itself out — importing the truncated
         // module must still fire, not just its parent.
@@ -15447,7 +15447,7 @@ exit 1"#,
     #[test]
     fn qtsql_adddatabase_substring_is_quiet_1690() {
         // No left word boundary: `myaddDatabase` / `foo_addDatabase`
-        // substring-match the old pattern (#1690).
+        // substring-match the old pattern.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
         let src = source_spec(
@@ -15465,7 +15465,7 @@ exit 1"#,
     #[test]
     fn qtsql_driver_in_module_sources_fires_1690() {
         // The extension allowlist missed `.c++` / `.h++` / `.cppm` /
-        // `.ixx` / `.mpp` (#1690): a driver call in one of those
+        // `.ixx` / `.mpp`: a driver call in one of those
         // files stayed quiet.
         for name in ["db.c++", "db.h++", "db.cppm", "db.ixx", "db.mpp"] {
             let dir = tempfile::tempdir().unwrap();
@@ -15485,7 +15485,7 @@ exit 1"#,
     #[test]
     fn raw_string_end_bounded_scan_1690() {
         // An unterminated raw string longer than the cap is not a
-        // raw string (#1690): the closing search stops at the cap
+        // raw string: the closing search stops at the cap
         // instead of scanning to the end of the member. The failed
         // search spends the cap (plus the one byte past it) from
         // the per-member budget; a successful search spends
@@ -15501,8 +15501,8 @@ exit 1"#,
         under.extend_from_slice(b")\"");
         assert_eq!(raw_string_end(&under, 1, &mut spent), Some(under.len() - 1));
         assert_eq!(spent, QT_RAW_STRING_MAX_BYTES + 1);
-        // An exhausted budget refuses even a well-formed raw string
-        // (#1690): the search stops at once instead of scanning.
+        // An exhausted budget refuses even a well-formed raw string:
+        // the search stops at once instead of scanning.
         let mut exhausted = QT_RAW_STRING_TOTAL_BUDGET;
         assert_eq!(raw_string_end(&under, 1, &mut exhausted), None);
     }
@@ -15510,7 +15510,7 @@ exit 1"#,
     #[test]
     fn qtsql_packed_unterminated_raw_strings_terminate_1690() {
         // A member densely packed with unterminated `R"X(` must
-        // terminate within the per-member scan budget (#1690):
+        // terminate within the per-member scan budget:
         // once the budget is spent the stripper stops attempting
         // raw-string detection, so a later genuine raw string is
         // treated as an ordinary string and the driver call inside
@@ -15546,7 +15546,7 @@ exit 1"#,
     #[test]
     fn qtsql_call_after_overlong_raw_string_fires_1690() {
         // An unterminated raw string past the cap is treated as an
-        // ordinary string (#1690): it must not swallow the rest of
+        // ordinary string: it must not swallow the rest of
         // the member, so a driver call on the next line still fires.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(&dir, "qtsql.spec", "Name: qtsql\nVersion: 1\n");
@@ -15562,8 +15562,8 @@ exit 1"#,
 
     #[test]
     fn qtsql_driver_with_requires_only_in_comment_fires_1690() {
-        // A `Requires:`-side comment can name the required package
-        // (#1690): only the dependency list before the `#` counts.
+        // A `Requires:`-side comment can name the required package:
+        // only the dependency list before the `#` counts.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
             &dir,
@@ -15583,7 +15583,7 @@ exit 1"#,
 
     #[test]
     fn qtsql_driver_with_requires_and_comment_is_quiet_1690() {
-        // The package before the `#` still counts (#1690).
+        // The package before the `#` still counts.
         let dir = tempfile::tempdir().unwrap();
         let spec = source_spec(
             &dir,
@@ -15605,7 +15605,7 @@ exit 1"#,
     #[test]
     fn qt_walk_tar_charges_headers_and_padding_1690() {
         // A tar member costs its 512-byte header and its padding as
-        // well as its data under the budget (#1690): with a 600-byte
+        // well as its data under the budget: with a 600-byte
         // budget, one 37-byte filler member (512 header + 37 data,
         // then 475 padding to the next header) already exhausts it,
         // so the driver in the second member is never reached.
@@ -16371,7 +16371,7 @@ exit 1"#,
             "Name: foo\n%includefoo bar\n",
             // A qualified or macro-numbered tag and a name
             // carrying `_`/`-` are not the tag shape this
-            // check reads (#1797).
+            // check reads.
             "Name: foo\nRequires(post): %(foo)\n",
             "Name: foo\nPatch%{n}: %(foo)\n",
             "Name: foo\nFoo_Bar: %(foo)\n",
@@ -19589,7 +19589,7 @@ Patch0: foo.patch
 
     #[test]
     fn removed_conditional_source_or_patch_stays_quiet() {
-        // Neither fixture warns conditional-source-or-patch (#352).
+        // Neither fixture warns conditional-source-or-patch.
         let results = run_mini("Name: foo\n%if 0%{?suse_version}\nSource0: a.tar.gz\n%endif\n");
         assert!(
             !has(&results, "conditional-source-or-patch"),
@@ -19917,7 +19917,7 @@ Patch0: foo.patch
             "unexpected: {results:?}"
         );
         // `%global` disables it too; lookalike directives do
-        // not (#1797).
+        // not.
         let results = run_mini(
             "Name: foo\n%global __spec_install_post %{nil}\n%install\nmake install\n! test -f x\n",
         );
