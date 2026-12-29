@@ -367,7 +367,7 @@ impl Lint {
     /// instances that checked each package, so a reason exists only
     /// where the input actually needed the absent tool. Without this
     /// a clean result is indistinguishable from a check that never
-    /// ran (#1753). The reference crashes on some absent tools and is
+    /// ran. The reference crashes on some absent tools and is
     /// silent on others; the warning is a deliberate divergence
     /// (ledgered in `tests/parity/divergences.toml`). It is a warning,
     /// not an error: the package is not at fault for the environment,

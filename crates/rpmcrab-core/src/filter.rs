@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn member_description_wraps_the_class_block_separately() {
-        // The exact `-e` shape (#961): the staged description
+        // The exact `-e` shape: the staged description
         // and the class block are wrapped as separate blocks. Filling
         // them together reflowed the class block onto the description's
         // last line ("avoided.   Defect-pattern class:").
@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     /// The vendored openSUSE config suppresses the deliberately static
-    /// compat-usrmerge-tools xmv (#1509): it runs at upgrade time on a
+    /// compat-usrmerge-tools xmv: it runs at upgrade time on a
     /// pre-usrmerge target system, so a dynamic link would encode the
     /// build glibc versions and fail there.
     #[test]
@@ -1458,7 +1458,7 @@ mod tests {
 
     /// The vendored openSUSE config suppresses the varlink
     /// whitelisted-file-missing false positive for
-    /// systemd-experimental on the pcrextend socket (#1557): the
+    /// systemd-experimental on the pcrextend socket: the
     /// socket ships only in udev, so the upstream whitelist entry
     /// naming systemd-experimental is wrong for this file.
     #[test]

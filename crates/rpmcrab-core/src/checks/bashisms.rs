@@ -99,7 +99,7 @@ impl BashismsCheck {
             _ => {}
         }
         if bashisms_code == Some(1) {
-            // Deliberate divergence (#593): info, not a warning.
+            // Deliberate divergence: info, not a warning.
             out.push((Level::Info, "potential-bashisms"));
         }
         out

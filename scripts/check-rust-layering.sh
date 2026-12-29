@@ -81,8 +81,8 @@ fi
 
 # Core must not terminate the process either: the exit-code mapping
 # lives in the binary (`docs/DESIGN.md` §7.1), so a `process::exit`
-# call under `crates/rpmcrab-core/src` is a layering violation
-# (#1624). The match needs the call paren, and a bare mention in
+# call under `crates/rpmcrab-core/src` is a layering violation.
+# The match needs the call paren, and a bare mention in
 # prose does not trip it: the `lint.rs` module doc states the rule by
 # naming the call, and so does a comment in `config.rs`.
 core_src="crates/rpmcrab-core/src"

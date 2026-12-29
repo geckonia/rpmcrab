@@ -1270,7 +1270,7 @@ mod rich_dep_tests {
     #[test]
     fn version_op_flags_accepts_old_style_operators() {
         // `=<` is old-style `<=`; the reference treats any token starting
-        // with `=`, `<`, `>` as a version operator (#362).
+        // with `=`, `<`, `>` as a version operator.
         assert_eq!(version_op_flags("=<"), Some(RPMSENSE_LESS | RPMSENSE_EQUAL));
         assert_eq!(
             version_op_flags("=>"),
@@ -1335,7 +1335,7 @@ mod rich_dep_tests {
 
     #[test]
     fn qualifier_is_parsed_but_name_stays_whole() {
-        // RPM >= 4.16 dependency qualifier (#429).
+        // RPM >= 4.16 dependency qualifier.
         assert_eq!(
             parse_dep_expr("qux(meta)"),
             DepExpr::Simple {

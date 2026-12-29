@@ -288,7 +288,7 @@ impl DuplicatesCheck {
     /// grouped by `(rdev, inode)` so hardlinked files are told apart from
     /// genuine duplicates, and hardlink findings are reported per inode
     /// group even in mixed groups. `hardlink-across-partition` fires only
-    /// when a hardlink group's paths span top-level directories (#771).
+    /// when a hardlink group's paths span top-level directories.
     fn find_duplicates(
         files: &[&PkgFile],
         min_size: u64,

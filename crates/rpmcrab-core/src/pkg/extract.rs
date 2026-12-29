@@ -1020,7 +1020,7 @@ fn payload_offset(stream: &mut BufReader<File>) -> Result<u64, ExtractError> {
 /// Whether the `file` tool the magic probes shell out to exists.
 /// Without it every magic description is empty and every magic-gated
 /// sub-check silently degrades; the run reports that once as a
-/// `check-skipped` warning (#1753).
+/// `check-skipped` warning.
 pub fn file_tool_present() -> bool {
     // Spawn success is what counts, not the exit status: a present
     // tool whose `--version` exits nonzero still classifies files

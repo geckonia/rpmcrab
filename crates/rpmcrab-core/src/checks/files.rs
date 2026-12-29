@@ -3607,7 +3607,7 @@ fn strip_one_balanced_quote_pair(s: &str) -> &str {
 /// and execute forms (./name) do not credit. At most one balanced quote
 /// pair is stripped from both ends of the sourced path. Each sibling is
 /// read only up to the fragment-proof limit: a sourcing line past it is
-/// not proven.
+/// unproven.
 fn sourced_by_sibling_script(pkg: &Pkg, fname: &str) -> bool {
     let Some(basename) = fname.rsplit("/").next() else {
         return false;
@@ -3684,8 +3684,8 @@ fn is_bin_data_file(fname: &str) -> bool {
 }
 
 /// Whether the first bytes of a payload file are a shebang. A file
-/// that cannot be opened is not proven shebang-free, so it counts as
-/// having one: the data credit is withheld (fail closed). The read
+/// that cannot be opened has no proven shebang absence, so it counts
+/// as having one: the data credit is withheld (fail closed). The read
 /// goes through the package, never a raw path: for a header-only
 /// package the stored path is the installed name, and opening it
 /// would probe a colliding host file.
@@ -7401,7 +7401,7 @@ impl FilesCheck {
         }
         // The reference counts requires + recommends + suggests here; a bare
         // Requires check false-positives on the common Recommends: logrotate
-        // pattern (#388).
+        // pattern.
         let deps = Self::dep_names(pkg);
         if fname.starts_with("/etc/logrotate.d/")
             && !deps.contains(&"logrotate")
@@ -7551,7 +7551,7 @@ impl FilesCheck {
         // %install); shipping the empty file is a packaging error the
         // reference called `zero-length`. Narrow to the cache path
         // only: the general `zero-length` finding stays removed
-        // (#479) -- every other empty file is empty by design. A
+        // -- every other empty file is empty by design. A
         // %ghost cache is the correct shape and stays quiet, as is a
         // cache whose size is unknown.
         if is_icon_theme_cache(fname)
@@ -8912,9 +8912,9 @@ impl FilesCheck {
             }
             // Set when only the text gate below marks the file: that is
             // the population the reference tags script-without-shebang,
-            // renamed to spurious-executable-perm by the port (#426). The
+            // renamed to spurious-executable-perm by the port. The
             // finding carries the old tag as its filter alias so rpmlintrc
-            // opt-outs written against it keep working (#524).
+            // opt-outs written against it keep working.
             let mut renamed_from_sws = false;
             if !fd.nonexec_file {
                 // doc_regex and log_regex checked earlier, no match,
@@ -8935,8 +8935,7 @@ impl FilesCheck {
                 // mirroring the reference (its devel-file regex covers
                 // .a but not .la, and its script-without-shebang path
                 // exempts them); check_normal_text carries the same
-                // exemption, but this gate runs first for these files
-                // (#493).
+                // exemption, but this gate runs first for these files.
                 let text_gate = fd.istext
                     && fd.interpreter.is_none()
                     && !is_elf_file(&pkgfile.magic)
@@ -11254,8 +11253,8 @@ print("hi")
 
     #[test]
     fn non_executable_in_bin_unreadable_data_file_fires() {
-        // Fail closed: a data file whose payload cannot be opened is
-        // not proven shebang-free, so the data credit is withheld.
+        // Fail closed: a data file whose payload cannot be opened has
+        // no proven shebang absence, so the data credit is withheld.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let pkg = content_pkg(&dir, &[("/usr/bin/ssh.hmac", "0123  ssh\n")]);
         let path = pkg.files[0].path.clone();
@@ -11848,7 +11847,7 @@ print("hi")
     #[test]
     fn missing_dependency_to_crontabs_recommended_cron_credits() {
         // Corpus shape: matomo (Recommends: cron) -- the relation arms
-        // are the ones the check already counts (#388), unchanged.
+        // are the ones the check already counts, unchanged.
         let names = run_files_check_with_deps(
             "/etc/cron.d/matomo-archive",
             vec![],
@@ -12529,7 +12528,7 @@ print("hi")
         // script-without-shebang path exempts (lib path + .la). Crab's
         // script-without-shebang branch carries the same exemption; the
         // text gate in check_normal_exec must not fire
-        // spurious-executable-perm there either (#493).
+        // spurious-executable-perm there either.
         let config = test_config();
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let pkg = spurious_exec_pkg(
@@ -18568,7 +18567,7 @@ print("hi")
         // Reference parity (FilesCheck._check_file_normal_file_lib): a
         // missing %postin emits library-without-ldconfig-postin, while a
         // present-but-ldconfig-less %postin emits postin-without-ldconfig.
-        // Emitting both was a port bug (#375).
+        // Emitting both was a port bug.
         let config = test_config();
         let rpm = fixture_path("fcprobe-1-1.noarch.rpm");
         let pkg = Pkg::open_no_extract(std::path::Path::new(&rpm)).expect("open fixture");
@@ -18668,7 +18667,7 @@ print("hi")
         // /usr/local/lib{,64} are standard libdirs too: stock glibc's
         // /etc/ld.so.conf names them explicitly, so a library shipped
         // there without scriptlets is a genuine miss, not a private
-        // subtree (#570).
+        // subtree.
         let config = test_config();
         let rpm = fixture_path("fcprobe-1-1.noarch.rpm");
         let pkg = Pkg::open_no_extract(std::path::Path::new(&rpm)).expect("open fixture");
@@ -21501,7 +21500,7 @@ KERNEL==\"hidraw*\", MODE=\"0660\"
         // non-empty cache, an unknown size, deeper or shallower
         // shapes, another empty file, and directory and symlink entries
         // all stay quiet -- the general zero-length finding stays
-        // removed (#479).
+        // removed.
         let (pkg, _dir) = pkg_with_files(vec![
             PkgFile {
                 size: Some(100),

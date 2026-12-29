@@ -547,7 +547,7 @@ plus, where one exists, a linked upstream issue.
   macro lua `print`), so a JSON run is diverted through a child process whose
   stdout is forwarded to stderr and which hands the rendered document back
   through an exclusively created, unpredictably named temporary file whose
-  path the parent passes by a hidden flag (#703).
+  path the parent passes by a hidden flag.
 - **A real man page.** rpmlint has none (upstream #1077); rpmcrab ships
   one, generated from the CLI definition by `rpmcrab-gen` and
   drift-checked in CI.
@@ -590,7 +590,7 @@ plus, where one exists, a linked upstream issue.
   combination: the bare pattern reports at Warning, and a gated form
   reports at the level its Factory corpus measurement earns, with the
   measurement recorded in the divergence ledger (§6). The first gated
-  member is `binary-or-shlib-calls-gethostbyname` (#967): a call to the
+  member is `binary-or-shlib-calls-gethostbyname`: a call to the
   legacy resolver family reports at Error when the calling file is
   privileged (setuid/setgid bits or file capabilities) or its package
   ships systemd service or socket units, and at Warning otherwise.

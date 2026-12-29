@@ -30,7 +30,7 @@ upstream rpmlint's `opensuse` branch at a pinned commit into
 flavour's data serves openSUSE, SLFO and SLE targets. The `generic`
 flavor loads no vendored set (builtin defaults plus user config) and is
 the non-SUSE configuration flavor-gated findings preserve their generic
-behaviour under — the identity tags (#1788) error under the SUSE flavors
+behaviour under — the identity tags error under the SUSE flavors
 and keep the pre-existing behaviour under `generic`.
 
 The set carries the generator's extras on top of upstream:

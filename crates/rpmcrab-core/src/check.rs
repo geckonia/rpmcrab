@@ -196,7 +196,7 @@ pub trait Check: Send {
     /// Workers collect these per package; the run reports each once,
     /// after all batches (`Lint::report_skipped_checks`), so a clean
     /// result means the checks ran: degrading instead of crashing is
-    /// right, degrading silently is not (#1753). The default is
+    /// right, degrading silently is not. The default is
     /// nothing skipped; a check that probes external inputs
     /// overrides this and records need at its applicable paths.
     fn skipped(&self) -> Vec<String> {

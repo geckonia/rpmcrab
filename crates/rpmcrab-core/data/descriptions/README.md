@@ -27,7 +27,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   would print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`.
 - `DocCheck.toml` — the reference file, plus the port-only
-  `package-with-huge-translation` entry (#1793). The reference has no such
+  `package-with-huge-translation` entry. The reference has no such
   finding, so `--explain` would print `Unknown message` for it;
   ledgered in `tests/parity/divergences.toml`.
 - `IconSizesCheck.toml`, `MixedOwnershipCheck.toml`, `PAMModulesCheck.toml`,
@@ -66,9 +66,9 @@ Provenance, verified against the pinned reference (`84848c0`):
   fires on: a name in both unversioned and versioned form), staged ahead
   of the reference per the fix-in-port rule; plus the port-only
   `summary-with-trademark-symbol` entry (the reference has no
-  trademark-symbol check), `exact-version-pin` (#1665) and
-  `obsoletes-conflicts-same-name` (#1649) and `isa-qualified-dependency`
-  (#1655); minus the `non-standard-group`,
+  trademark-symbol check), `exact-version-pin` and
+  `obsoletes-conflicts-same-name` and `isa-qualified-dependency`;
+  minus the `non-standard-group`,
   `no-group-tag`, `devel-package-with-non-devel-group`,
   `no-major-in-name`, `incoherent-version-in-changelog`,
   `invalid-buildhost`, `invalid-packager`, `invalid-version`,
@@ -88,19 +88,22 @@ Provenance, verified against the pinned reference (`84848c0`):
   `tests/parity/divergences.toml`.
 - `SpecCheck.toml` — the reference file, plus twenty-nine port-only entries:
   `translated-description` (upstream rpmlint#2), `license-file-as-doc`
-  and `no-license-file-in-spec` (#821), the five %check-soundness
+  and `no-license-file-in-spec`, the five %check-soundness
   entries `check-exit-status-masked`, `check-pipeline-status-masked`,
   `negated-command-not-last`, `with-macro-expands-empty` and
-  `ctest-with-testing-disabled` (#1019), `subpackage-without-files`,
-  `comment-in-continued-command` and `spec-tag-as-shell-variable`
-  (#1020), sle-version-check (#1648), `update-desktop-files-in-requires-post` (#1662), `python-pytest-without-pytest-arch` (#1657), `patch-tag` and `patch-version-macro`
-  (#1646), `dead-configure-flag` (#1654), `obsolete-scriptlet-macro`
-  (#1663), `suse-version-gt-guard` (#1666), `parse-time-construct-in-tag`
-  (#1667), `buildroot-write-in-check` (#1664),
-  `rust-tier1-arches-empty-fallback` (#1656),
-  `redundant-gcc-cxx-with-kf6-extra-cmake-modules` (#1658), `manual-strip-in-install` (#1650),
-  `no-%check-section-with-tests` (scan-2 C7), `qtsql-driver-without-requires` (#1659) and `qml-import-without-requires` (#1660), `hardcoded-vendor-tag` and
-  `hardcoded-distribution-tag` (#1788). The reference has no such
+  `ctest-with-testing-disabled`, `subpackage-without-files`,
+  `comment-in-continued-command` and `spec-tag-as-shell-variable`,
+  `sle-version-check`, `update-desktop-files-in-requires-post`,
+  `python-pytest-without-pytest-arch`, `patch-tag`,
+  `patch-version-macro`, `dead-configure-flag`,
+  `obsolete-scriptlet-macro`, `suse-version-gt-guard`,
+  `parse-time-construct-in-tag`, `buildroot-write-in-check`,
+  `rust-tier1-arches-empty-fallback`,
+  `redundant-gcc-cxx-with-kf6-extra-cmake-modules`,
+  `manual-strip-in-install`, `no-%check-section-with-tests`
+  (scan-2 C7), `qtsql-driver-without-requires` and
+  `qml-import-without-requires`, `hardcoded-vendor-tag` and
+  `hardcoded-distribution-tag`. The reference has no such
   findings, so `--explain` would print `Unknown message` for them;
   minus the eleven entries dropped with their deliberately-removed findings
   (`no-buildroot-tag`, `hardcoded-path-in-buildroot-tag`,
@@ -149,7 +152,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   port-only `manpage-dangling-so-ref`, `sysconfig-fillup-usage`,
   `systemd-preset-packaged`, `symlink-loop`,
   `zero-length-icon-theme-cache`, `static-library-in-main-or-devel-package`
-  (#1651) and `private-js-in-nodejs-sitelib` (#1661) entries: the reference has no such findings, so `--explain` would
+  and `private-js-in-nodejs-sitelib` entries: the reference has no such findings, so `--explain` would
   print `Unknown message` for them; ledgered in
   `tests/parity/divergences.toml`. The `.a` case moved: a static archive in a
   non-devel package now draws `static-library-in-main-or-devel-package`
@@ -160,7 +163,7 @@ Provenance, verified against the pinned reference (`84848c0`):
   finding (issue #883), plus the port-only
   `rpmlintrc-uses-setbadness`, `prebuilt-binary-shipped`,
   `prebuilt-binary-in-sources`, `source-fetchcontent-network-fetch`
-  (#1653) and `source-meson-wrap-network-fetch` (#1652) entries, and limits sentences added
+  and `source-meson-wrap-network-fetch` entries, and limits sentences added
   to the `source-archive-contains-bidi-control` entry.
   The reference has no such findings, so `--explain` would print
   `Unknown message` for them there. Ledgered in

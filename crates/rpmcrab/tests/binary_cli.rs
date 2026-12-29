@@ -33,7 +33,7 @@ fn rpmcrab(args: &[&str]) -> std::process::Output {
 
 /// `rpmcrab` with autoloading enabled and XDG pointed at `xdg`: the
 /// flavor pre-pass runs, but no ambient config leaks in. For tests
-/// that need a warning raised earlier in the load (#1624).
+/// that need a warning raised earlier in the load.
 fn rpmcrab_with_autoload(args: &[&str], xdg: &Path) -> std::process::Output {
     let mut cmd = rpmcrab_command();
     cmd.args(args)
@@ -79,7 +79,7 @@ fn nonexistent_config_exits_two() {
     assert_eq!(out.status.code(), Some(2));
 }
 
-/// Unparsable TOML exits 4 with the frozen stderr line (#1624).
+/// Unparsable TOML exits 4 with the frozen stderr line.
 #[test]
 fn unparsable_config_exits_four() {
     let dir = tempfile::tempdir().unwrap();
@@ -111,7 +111,7 @@ fn unparsable_config_exits_four() {
 }
 
 /// A warning raised earlier in the load is printed ahead of the fatal
-/// line instead of being dropped with it (#1624). The warning comes
+/// line instead of being dropped with it. The warning comes
 /// from the flavor pre-pass, so this runs with autoloading enabled;
 /// with autoloading disabled the warning is a `finalize` warning that
 /// never runs when the merge fails, so there is nothing to flush.
@@ -150,8 +150,8 @@ fn config_warning_prints_ahead_of_fatal_parse_error() {
     );
 }
 
-/// An unreadable config file exits 1 with the frozen stderr line
-/// (#1624). Unix-only: mode 000 does not block reads for root, and
+/// An unreadable config file exits 1 with the frozen stderr line.
+/// Unix-only: mode 000 does not block reads for root, and
 /// Windows has no equivalent mode bit.
 #[test]
 #[cfg(unix)]
@@ -633,8 +633,8 @@ fn sorted_lines(s: &str) -> Vec<&str> {
 /// compared exactly, so the section cannot be silently dropped.
 #[test]
 fn parallel_output_matches_sequential() {
-    // A mixed set of different packages that interact across packages
-    // (#1627): the old test ran -j1 vs -j4 over four byte-identical
+    // A mixed set of different packages that interact across packages:
+    // the old test ran -j1 vs -j4 over four byte-identical
     // copies of one package, which never exercises the cross-package
     // (`export_state`/`after_checks`) checks — and the shared-channel
     // scheduling means even a good set might not split in a way that
@@ -1946,7 +1946,7 @@ fn non_table_severity_overrides_is_fatal() {
 /// A config file that merges a scalar into a list key set by an earlier
 /// file is a fatal configuration error (exit 1), not a panic: the
 /// reference dies with a TypeError on the same merge, and crash-parity is
-/// out (#494).
+/// out.
 #[test]
 fn scalar_merged_into_list_config_is_fatal() {
     let dir = tempfile::tempdir().unwrap();
@@ -2373,7 +2373,7 @@ fn rpmlintrc_setbadness_is_reported_with_and_without_ignore_unused() {
     );
 }
 
-/// The apparmor shape (#816): an rpmlintrc whose only unmatched pattern is
+/// The apparmor shape: an rpmlintrc whose only unmatched pattern is
 /// reported by the audit while every error the package itself draws is
 /// filtered. The matching patterns cover the fixture's own errors: the
 /// three it draws intrinsically, plus `spelling-error` for the errors its
@@ -2869,7 +2869,7 @@ fn explain_staged_branding_policy_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: `branding-requires-unversioned` description (#953) also covers
+/// `--explain`: `branding-requires-unversioned` description also covers
 /// branding on a different version train, whose versioned requirement cannot
 /// be satisfied, directing such packages to suppress the warning in rpmlintrc.
 #[test]
@@ -3817,7 +3817,7 @@ fn spelling_suggestions_are_reproducible_across_spawns() {
 /// specfile-error). Payload tools the spec dispatch never reaches —
 /// `file` libmagic classification, `strings`/`ar`, `dash` — stay
 /// silent, so `--strict` does not fail a spec for absent payload
-/// tooling (#1758).
+/// tooling.
 #[test]
 #[cfg(unix)]
 fn spec_only_run_reports_only_needed_skipped_checks() {

@@ -445,7 +445,7 @@ fn sort_key(is_defaults: bool, name: &str) -> u8 {
 /// # Errors
 /// Returns a diagnostic when a non-iterable scalar (integer, float, bool,
 /// datetime) is merged into a list: the reference iterates the incoming
-/// value and dies with a `TypeError`. Crash-parity is out (#494):
+/// value and dies with a `TypeError`. Crash-parity is out:
 /// a misconfigured merge is a configuration
 /// error, not an abort.
 fn merge_into(dest: &mut toml::Table, source: &toml::Table, override_: bool) -> Result<(), String> {
@@ -657,7 +657,7 @@ pub fn load(extra: &[PathBuf]) -> Result<Config, String> {
 
 /// Like [`load`], but returns the load warnings instead of printing
 /// them, so the caller decides when (or whether) they are shown. The
-/// diverted JSON run (#703) uses this: a parent that hands the run to
+/// diverted JSON run uses this: a parent that hands the run to
 /// its child drops its own copies, because the child loads the same
 /// configuration and prints its.
 ///
@@ -1183,8 +1183,8 @@ mod tests {
     #[test]
     fn merge_errors_on_a_non_iterable_scalar() {
         // The reference iterates the incoming value and dies with a
-        // TypeError here (config.py:109-112). Crash-parity is out
-        // (#494): a configuration error names
+        // TypeError here (config.py:109-112). Crash-parity is out:
+        // a configuration error names
         // the key and the offending value instead, and the destination is
         // left untouched.
         let mut dest = table("W = [\"a\"]");
@@ -1292,7 +1292,7 @@ mod tests {
 
     #[test]
     fn permissive_by_default_key_is_inert_in_finalize() {
-        // PermissiveByDefault (#699) is not read at all, so even a
+        // PermissiveByDefault is not read at all, so even a
         // string value passes
         // finalize and cannot enable a permissive default. Its presence
         // is warned about on stderr (pinned in binary_cli).
@@ -2089,7 +2089,7 @@ mod tests {
 
     #[test]
     fn flavor_generic_is_recognized_without_vendored_set() {
-        // The non-SUSE configuration (#1788): `generic` is recognised,
+        // The non-SUSE configuration: `generic` is recognised,
         // loads no vendored SUSE data set, and is not a SUSE flavor.
         let cfg = config_with_toml("Flavor = \"generic\"\n");
         assert_eq!(cfg.flavor, "generic");

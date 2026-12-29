@@ -77,7 +77,7 @@ def test_script_tags_finds_all_ten():
 
 
 # ---------------------------------------------------------------------------
-# Reference side: the four grep-missing add_info shapes (#51)
+# Reference side: the four grep-missing add_info shapes
 # ---------------------------------------------------------------------------
 
 REF_MODULE_PY = """\
