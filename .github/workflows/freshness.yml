@@ -44,7 +44,7 @@ jobs:
       # rows (wasm getrandom, uefi r-efi, rand_core Removed) that
       # cargo update cannot change, so it can never pass. Dependabot
       # and the lockfile-refresh workflow cover dependency updates.
-      - uses: geckonia/shared-ci-actions/freshness@9b22cc11a7d2415cb2cd02da06db0655519cf201 # v3.5.0
+      - uses: geckonia/shared-ci-actions/freshness@d8857a865383511297ed32a3f5f0ddafee56b4f1 # v3.6.0
         with:
           checks: lockfile,machete,audit,deny
       - run: python3 scripts/check-tool-pins.py
