@@ -1,7 +1,7 @@
 # Freshness: keep the dependencies from rotting.
 #
 # Runs weekly (and on demand). It fails on a stale Cargo.lock, unused
-# dependencies, outdated dependencies, advisories, and cargo-deny
+# dependencies, advisories, and cargo-deny
 # policy failures, via the shared freshness action, and on any
 # tool pin (.tool-versions) differing from its registry latest
 # (scripts/check-tool-pins.py, run last so a pin failure does
@@ -40,5 +40,11 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No outdated check: cargo-outdated reports cfg-target transitive
+      # rows (wasm getrandom, uefi r-efi, rand_core Removed) that
+      # cargo update cannot change, so it can never pass. Dependabot
+      # and the lockfile-refresh workflow cover dependency updates.
       - uses: geckonia/shared-ci-actions/freshness@9b22cc11a7d2415cb2cd02da06db0655519cf201 # v3.5.0
+        with:
+          checks: lockfile,machete,audit,deny
       - run: python3 scripts/check-tool-pins.py
