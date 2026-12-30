@@ -69,7 +69,7 @@ terminal_size = "0.4"
 # Extraction tempdir, mirroring rpmlint's TemporaryDirectory(prefix=
 # 'rpmlint.<basename>.', dir=ExtractDir).
 tempfile = "3"
-# Typed errors on purpose in -core; anyhow stays in the binary crate.
+# Typed errors on purpose in -core; anyhow, if needed, belongs only in the binary crate.
 thiserror = "2"
 # Zip/jar archive inspection (`ZipCheck`): pure Rust, no subprocesses.
 zip = { version = "9.1", default-features = false, features = ["deflate"] }
@@ -100,7 +100,7 @@ zstd = "0.14"
 # XML parsing for PolkitCheck (polkit policy files). Pure Rust, MIT.
 quick-xml = "0.43"
 # SHA-2 digests for FileDigestCheck (pure Rust).
-md-5 = "0.11"
+md5 = { package = "md-5", version = "0.11" }
 memchr = "2"
 sha1 = "0.11"
 sha2 = "0.11"

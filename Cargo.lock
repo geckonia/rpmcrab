@@ -2547,7 +2547,6 @@ checksum = "986fe31ac10f996887f6d41df5ab1a952537eb8b170808a02cd9690f8f9f1393"
 name = "rpmcrab"
 version = "0.4.9"
 dependencies = [
- "anyhow",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -2555,7 +2554,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
- "tracing",
  "tracing-subscriber",
 ]
 
