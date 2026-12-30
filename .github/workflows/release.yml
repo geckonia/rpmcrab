@@ -32,18 +32,22 @@
 # shipping unsigned.
 #
 # crates.io publishing uses Trusted Publishing (OIDC), never a stored
-# registry token. Configuration is a precondition, not a follow-up:
-# before this workflow is merged or first used, the crate owner must
-# configure both rpmcrab-core and rpmcrab on crates.io for repository
-# geckonia/rpmcrab, workflow release.yml, environment release, list
-# github:geckonia:maintainers as a crates.io owner on both crates, and
-# enable Require trusted publishing for all new versions on both, so
-# API-token publishing is rejected. A repository admin must create
-# the release environment with a
-# deployment policy allowing main and v* tags. Until then the publish
-# job fails closed and a tagged GitHub release is deliberately blocked
-# rather than letting the registries diverge. OBS submission remains a
-# separate packaging track.
+# registry token. Manual pre-release checklist (admin prerequisites
+# this workflow cannot verify): configure both rpmcrab-core and
+# rpmcrab on crates.io for repository geckonia/rpmcrab, workflow
+# release.yml, environment release; list github:geckonia:maintainers
+# as a crates.io owner on both crates; enable Require trusted
+# publishing for all new versions on both, so API-token publishing
+# is rejected; and verify the release environment deployment policy
+# allows only main and v* tags. A missing team owner or disabled
+# trusted-only setting does not block this job, and OIDC publication
+# can succeed while API-token publication remains enabled. What
+# fails closed here is authentication or publication itself: if the
+# OIDC exchange or a crate publish fails, the tagged GitHub release
+# is blocked rather than letting the registries diverge. The
+# workflow ref checks below are separate from the environment
+# deployment policy. OBS submission remains a separate packaging
+# track.
 #
 # Recovery: if crates.io publishing succeeds but GitHub release
 # creation then fails, re-run the same workflow run. The publish job
