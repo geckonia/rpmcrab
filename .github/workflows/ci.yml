@@ -72,6 +72,13 @@ jobs:
       - name: dev-env script tests
         if: ${{ !cancelled() && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         run: python3 scripts/test_dev_env.py
+      # The shared-ci pin-bump commands are Python embedded in
+      # pin-bump.yml, not Rust: their fixture tests run here too
+      # so a stale-checkout or unrewritten-pin regression fails
+      # fast instead of on the weekly bump run.
+      - name: shared-ci pin-bump script tests
+        if: ${{ !cancelled() && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        run: python3 scripts/pin-bump-shared-ci-test.py
 
   rust:
     runs-on: ubuntu-latest
