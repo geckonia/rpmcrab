@@ -117,7 +117,7 @@ machine-enforceable list is `docs/DESIGN.md`; the headline items are:
 
 rustfmt. Idiomatic ownership over cloning. Public items need rustdoc on
 purpose, errors and behavioural constraints. Typed errors with actionable
-context in `-core`; `anyhow` stays in the binary crate. No `unwrap`/`expect`/
+context in `-core`; `anyhow`, if needed, belongs only in the binary crate. No `unwrap`/`expect`/
 panic in recoverable production paths. `unsafe_code` is forbidden workspace-wide
 and the lint config is never weakened to silence a warning. Use exhaustive
 `match` for externally meaningful enums (severity, exit reason).
