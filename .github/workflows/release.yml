@@ -35,8 +35,11 @@
 # registry token. Configuration is a precondition, not a follow-up:
 # before this workflow is merged or first used, the crate owner must
 # configure both rpmcrab-core and rpmcrab on crates.io for repository
-# geckonia/rpmcrab, workflow release.yml, environment release, and a
-# repository admin must create the release environment with a
+# geckonia/rpmcrab, workflow release.yml, environment release, list
+# github:geckonia:maintainers as a crates.io owner on both crates, and
+# enable Require trusted publishing for all new versions on both, so
+# API-token publishing is rejected. A repository admin must create
+# the release environment with a
 # deployment policy allowing main and v* tags. Until then the publish
 # job fails closed and a tagged GitHub release is deliberately blocked
 # rather than letting the registries diverge. OBS submission remains a
