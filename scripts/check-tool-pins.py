@@ -3,7 +3,7 @@
 
 The generic pin mechanism for this repo, mirroring freshcrab's
 scripts/check-tool-pins.py: one checker, one weekly bump
-workflow (.github/workflows/tool-pin-bump.yml), no per-pin
+(the maintenance workflow's command-bump job), no per-pin
 script or workflow. Pins Dependabot cannot see live in
 .tool-versions (the shared asdf/mise pin file; setup-uv reads
 its uv entry via version-file) and are listed once in

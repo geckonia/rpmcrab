@@ -1,5 +1,5 @@
-# Merge gate for the lockfile-refresh workflow: the weekly refresh opens
-# its PR with secrets.LOCKFILE_REFRESH_PAT, so the secret must exist
+# Merge gate for the maintenance workflow: its weekly jobs open
+# PRs with secrets.LOCKFILE_REFRESH_PAT, so the secret must exist
 # and carry its scopes before the workflow that relies on it lands.
 # The shared pat-check action verifies the PAT authenticates, carries
 # push permission, and carries pull-requests write, without creating
@@ -15,12 +15,12 @@
 # Advisory only, never a required check: this workflow runs solely on
 # pull_request_target events whose paths touch the two workflow files,
 # so on any other PR it never reports at all.
-name: Check lockfile-refresh token configured
+name: Check automation token configured
 
 on:
   pull_request_target:
     paths:
-      - .github/workflows/lockfile-refresh.yml
+      - .github/workflows/maintenance.yml
       - .github/workflows/lockfile-refresh-token.yml
 
 permissions:
