@@ -154,7 +154,7 @@ url = "2.5"
 unicode_names2 = "4"
 
 # Apache-2.0, in deny.toml's allow list.
-opensuse-spec-model = "0.5.11"
+opensuse-spec-model = "0.6.0"
 
 [dev-dependencies]
 criterion = "0.8"
