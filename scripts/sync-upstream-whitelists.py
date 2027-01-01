@@ -11,9 +11,6 @@ This is a SMART merge, not a blind copy:
   are left alone in both directions: never (re)introduced from
   upstream, and a local record with an upstream twin is never
   removed as gone upstream.
-- Digest arch exclusions (the generator's DIGEST_ARCH_EXCLUSIONS)
-  are applied to both sides before merging, so the scope survives
-  syncs and never reads as an update.
 - Existing stanzas are updated in place when upstream changes them
   (matched by full normalized stanza text).
 - Stanzas upstream deleted are removed and reported (never silently).
@@ -246,8 +243,7 @@ def _stanza_ident(table, packages):
     return (table, tuple(sorted(packages)))
 
 
-def plan_merge(local_text, upstream_text, blocklist, filename=None,
-               gen_mod=None):
+def plan_merge(local_text, upstream_text, blocklist):
     """Pure stanza merge.
 
     Returns (changed, new_text, added, updated, removed, skipped):
@@ -259,23 +255,11 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
     new_text is None when nothing changed.
     Raises RuntimeError on an empty upstream response: zero stanzas must
     never read as "delete everything".
-
-    When filename and gen_mod are given, the generator's
-    DIGEST_ARCH_EXCLUSIONS are applied to both texts first, so the
-    arch scope compares equal on both sides and the merged output
-    carries it.
     """
     if not upstream_text.strip():
         raise RuntimeError(
             "empty upstream response -- refusing to delete every stanza"
         )
-    local_scoped = False
-    if gen_mod is not None and filename is not None:
-        local_text, digest_entries = gen_mod.apply_digest_arch_exclusions(
-            local_text, filename)
-        local_scoped = bool(digest_entries)
-        upstream_text, _ = gen_mod.apply_digest_arch_exclusions(
-            upstream_text, filename)
     m = STANZA_RE.search(local_text)
     local_header = local_text[: m.start()] if m else local_text
     local_stanzas = split_stanzas(local_text)
@@ -378,11 +362,6 @@ def plan_merge(local_text, upstream_text, blocklist, filename=None,
         else:
             removed.append(desc)
     if set(old_by_norm) == new_norms:
-        if local_scoped:
-            # The merge itself is a no-op, but the local file still
-            # lacks the arch scope: writing the
-            # scoped text is the change.
-            return True, local_text, 0, [], removed, skipped_blocklisted
         return False, None, 0, [], removed, skipped_blocklisted
 
     # Rewrite the file in place with upstream ordering
@@ -559,10 +538,7 @@ def main():
                     "refusing silent skip"
                 )
             local_text = local_path.read_text()
-            plan = plan_merge(
-                local_text, upstream_text, blocklist,
-                filename=filename, gen_mod=gen_mod,
-            )
+            plan = plan_merge(local_text, upstream_text, blocklist)
             plans.append((filename, local_path, plan))
             merged_texts[filename] = plan[1] if plan[0] else local_text
         assert_no_adopted_suppressions(

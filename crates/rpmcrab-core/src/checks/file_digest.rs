@@ -20,12 +20,14 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
-use crate::check::{Check, add_info};
+use crate::check::{Check, add_info, make_finding};
+use crate::checks::shared::{binary_source_key, source_package_keys, source_pkg_name};
 use crate::config::Config;
 use crate::filter::Filter;
 use crate::level::Level;
 use crate::pkg::Pkg;
 use crate::pkg::pkgfile::{PkgFile, is_dir, is_symlink};
+use crate::pkg::spec::{NamePattern, SECTION_HEADERS, SpecPkg, declared_name_patterns};
 
 /// A digester: filters file content before hashing.
 trait Digester {
@@ -306,11 +308,290 @@ struct DigestInfo {
     algorithm: String,
     hash: String,
     digester: String,
-    /// Arch families (RPM macro names: `ix86`, `arm`) — or literal arches —
-    /// on which this file is not shipped, so its absence is not reported
-    /// as `{type}-whitelisted-file-missing`. A present file is still
-    /// digest-verified on those arches; the exclusion excuses absence only.
-    exclude_arches: Vec<String>,
+}
+
+/// Which package a `%files` section lists files for: the main
+/// package, an explicit `-n` name, a suffix (`%files extra` lists
+/// `<name>-extra`), or a shape this scan does not judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FilesSection {
+    Main,
+    Named(String),
+    /// `-n <prefix>%{name}<suffix>`: resolvable against the main
+    /// package identity, so a sibling section states no scope for
+    /// the main package and vice versa.
+    NamedNameMacro {
+        prefix: String,
+        suffix: String,
+    },
+    Suffixed(String),
+    Unknown,
+}
+
+/// How strongly a `%files` entry is proven to be the pending
+/// package's whitelisted path. Only `Proven` can state an arch
+/// exclusion; `Possible` (unknown owner, unresolved directory)
+/// cannot prove one, but an entry that does not exclude the arch
+/// vetoes suppression, since it may list the file for this
+/// package on this arch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeMatch {
+    Proven,
+    Possible,
+    No,
+}
+
+/// Arch scope of one `%files` entry, derived from the source spec's
+/// `%ifarch`/`%ifnarch` guards: the entry ships only where every
+/// `included` token set covers the arch and no `excluded` token does.
+/// Tokens are RPM arch macro families (`%ix86`, `%x86_64`, `%arm`)
+/// or bare literal arches. The entry also carries the literal or
+/// resolved standard-macro directory (or, for an unresolved
+/// macro-led path, the literal parent component) and the `%files`
+/// section it came from, so a same-basename entry for a different
+/// path or a different subpackage states no scope for this one.
+#[derive(Debug, Clone)]
+struct SpecArchScope {
+    basename: String,
+    dir: Option<String>,
+    parent: Option<String>,
+    section: FilesSection,
+    included: Vec<Vec<String>>,
+    excluded: Vec<String>,
+}
+
+/// The identity a main-package `%files` section must match: the exact
+/// source name for source-RPM scopes, or the declared-name patterns
+/// for spec-input scopes.
+enum MainIdentity<'a> {
+    Exact(Option<&'a str>),
+    Patterns(&'a [NamePattern]),
+}
+
+impl SpecArchScope {
+    fn excludes(&self, arch: &str) -> bool {
+        self.excluded.iter().any(|t| arch_matches_token(arch, t))
+            || self
+                .included
+                .iter()
+                .any(|set| !set.iter().any(|t| arch_matches_token(arch, t)))
+    }
+
+    /// How strongly this entry is the whitelisted `path` in the
+    /// package the pending judgement is about: basename equal,
+    /// literal (or resolved standard-macro) directory equal, and
+    /// the section naming that package. Anything unproven — an
+    /// unknown section owner, a macro directory with only a
+    /// literal parent component, an unknown main identity — is
+    /// `Possible`, never `Proven`.
+    fn match_pending(&self, pending: &PendingMissing, main: &MainIdentity<'_>) -> ScopeMatch {
+        let (dir, basename) = match pending.path.rsplit_once('/') {
+            Some((dir, base)) => (dir, base),
+            None => ("", pending.path.as_str()),
+        };
+        if self.basename != basename {
+            return ScopeMatch::No;
+        }
+        let dir_proven = if let Some(entry_dir) = &self.dir {
+            if entry_dir != dir {
+                return ScopeMatch::No;
+            }
+            true
+        } else if let Some(parent) = &self.parent {
+            if dir.rsplit('/').next() != Some(parent.as_str()) {
+                return ScopeMatch::No;
+            }
+            false
+        } else {
+            false
+        };
+        let section = match &self.section {
+            FilesSection::Named(name) => {
+                if *name == pending.pkg_name {
+                    ScopeMatch::Proven
+                } else {
+                    ScopeMatch::No
+                }
+            }
+            FilesSection::NamedNameMacro { prefix, suffix } => {
+                let stem = pending
+                    .pkg_name
+                    .strip_prefix(prefix.as_str())
+                    .and_then(|rest| rest.strip_suffix(suffix.as_str()));
+                match stem {
+                    Some(stem) => main.match_name(stem),
+                    None => ScopeMatch::No,
+                }
+            }
+            FilesSection::Suffixed(suffix) => {
+                let stem = pending
+                    .pkg_name
+                    .strip_suffix(suffix.as_str())
+                    .and_then(|stem| stem.strip_suffix('-'));
+                match stem {
+                    Some(stem) => main.match_name(stem),
+                    None => ScopeMatch::No,
+                }
+            }
+            FilesSection::Unknown => ScopeMatch::Possible,
+            FilesSection::Main => main.match_name(&pending.pkg_name),
+        };
+        match section {
+            ScopeMatch::Proven if dir_proven => ScopeMatch::Proven,
+            ScopeMatch::No => ScopeMatch::No,
+            _ => ScopeMatch::Possible,
+        }
+    }
+}
+
+impl MainIdentity<'_> {
+    /// Whether `name` is the main package: proven against the
+    /// exact source name or a declared-name pattern, possible
+    /// when the source identity is unknown, no otherwise.
+    fn match_name(&self, name: &str) -> ScopeMatch {
+        match self {
+            MainIdentity::Exact(Some(source)) => {
+                if name == *source {
+                    ScopeMatch::Proven
+                } else {
+                    ScopeMatch::No
+                }
+            }
+            MainIdentity::Exact(None) => ScopeMatch::Possible,
+            MainIdentity::Patterns(patterns) => {
+                if patterns.iter().any(|p| p.matches(name)) {
+                    ScopeMatch::Proven
+                } else {
+                    ScopeMatch::No
+                }
+            }
+        }
+    }
+}
+
+/// Whether the collected entries prove the pending file is
+/// arch-scoped away: at least one proven entry, and every proven
+/// or possible entry excludes the arch (an unguarded possible
+/// entry vetoes, since it may list the file here).
+fn scopes_exclude(entries: &[(ScopeMatch, &SpecArchScope)], arch: &str) -> bool {
+    entries.iter().any(|(m, _)| *m == ScopeMatch::Proven)
+        && entries.iter().all(|(_, scope)| scope.excludes(arch))
+}
+
+/// Whether `arch` is covered by one spec arch token: the RPM macro
+/// families `ix86`, `x86_64` (with the hwcaps subarches), `arm`
+/// (32-bit armv*, never aarch64) and `arm64` (aarch64), or a bare
+/// literal arch string. A macro token outside the known families
+/// covers nothing proven: its expansion is unjudged, so guessing
+/// the literal arch could suppress a real missing file on arches
+/// the macro does cover. Bare `x86_64` is the literal arch only;
+/// a hwcaps subarch is its own literal.
+fn arch_matches_token(arch: &str, token: &str) -> bool {
+    match token {
+        "%ix86" => matches!(
+            arch,
+            "i386" | "i486" | "i586" | "i686" | "athlon" | "pentium3" | "pentium4" | "geode"
+        ),
+        "%x86_64" => matches!(arch, "x86_64" | "x86_64_v2" | "x86_64_v3" | "x86_64_v4"),
+        "%arm" => arch.starts_with("armv"),
+        "%arm64" => arch == "aarch64",
+        "%power64" => matches!(arch, "ppc64" | "ppc64le"),
+        "%power32" => arch == "ppc",
+        other if other.starts_with('%') => false,
+        other => arch == other,
+    }
+}
+
+/// Arch tokens an inclusion guard may name: the macro families and
+/// the literal arches rpm builds for. Any other token in inclusion
+/// position (an arch-list macro like `%{rust_arches}`, a typo) makes
+/// the frame derive nothing: guessing its expansion could suppress
+/// a real missing-file error on arches it does cover.
+fn known_arch_token(token: &str) -> bool {
+    // The macro families, plus every bare literal arch rpm builds
+    // for. A macro spelling of a literal (`%{aarch64}`) stays
+    // unknown: only the families above have a judged expansion.
+    // Bare `ix86` stays unknown too: it is a literal arch rpm
+    // never builds for, not the family.
+    if matches!(
+        token,
+        "%ix86" | "%x86_64" | "%arm" | "%arm64" | "%power64" | "%power32"
+    ) {
+        return true;
+    }
+    if token.starts_with('%') {
+        return false;
+    }
+    matches!(
+        token,
+        "x86_64"
+            | "x86_64_v2"
+            | "x86_64_v3"
+            | "x86_64_v4"
+            | "i386"
+            | "i486"
+            | "i586"
+            | "i686"
+            | "athlon"
+            | "pentium3"
+            | "pentium4"
+            | "geode"
+            | "aarch64"
+            | "aarch64_ilp32"
+            | "armv6l"
+            | "armv6hl"
+            | "armv7hl"
+            | "armv7l"
+            | "armv8l"
+            | "ppc"
+            | "ppc64"
+            | "ppc64le"
+            | "s390"
+            | "s390x"
+            | "riscv32"
+            | "riscv64"
+            | "loongarch64"
+            | "ia64"
+            | "alpha"
+            | "sparc"
+            | "sparc64"
+            | "mips"
+            | "mipsel"
+            | "mips64"
+            | "mips64el"
+            | "hppa"
+            | "m68k"
+            | "sh4"
+            | "noarch"
+    )
+}
+
+/// One `{type}-whitelisted-file-missing` candidate, held until
+/// `after_checks` so the source spec in the same run can prove the
+/// file is arch-scoped away from this package's arch.
+#[derive(Debug, Clone)]
+struct PendingMissing {
+    pkg_name: String,
+    arch: String,
+    source_key: String,
+    check_type: String,
+    path: String,
+    /// The pending package's build-env-only severity cap, carried
+    /// through the deferral: `after_checks` emits on the run
+    /// filter, whose per-package cap belongs to another package.
+    build_env_only: bool,
+}
+
+/// Cross-package state: spec-derived arch scopes keyed by source
+/// identity, plus the missing candidates awaiting judgement.
+#[derive(Debug, Default)]
+struct FileDigestState {
+    scopes: HashMap<String, Vec<SpecArchScope>>,
+    /// Spec-input scopes, joined by declared-name pattern: a spec
+    /// input has no SOURCERPM identity, so its `Name:` declarations
+    /// (macro-expanded as far as the preamble proves) are the join.
+    spec_scopes: Vec<(Vec<NamePattern>, Vec<SpecArchScope>)>,
+    pending: Vec<PendingMissing>,
 }
 
 /// A digest group: whitelisted paths for a package.
@@ -401,6 +682,7 @@ pub struct FileDigestCheck {
     digest_cache: HashMap<(String, String, String), String>,
     ghost_file_exceptions: Vec<ExceptionList>,
     symlink_exceptions: Vec<ExceptionList>,
+    state: FileDigestState,
 }
 
 impl FileDigestCheck {
@@ -505,6 +787,7 @@ impl FileDigestCheck {
             digest_cache: HashMap::new(),
             ghost_file_exceptions,
             symlink_exceptions,
+            state: FileDigestState::default(),
         }
     }
 
@@ -682,6 +965,17 @@ impl FileDigestCheck {
                     let Some(dt) = d.as_table() else {
                         panic!("FileDigestCheck: FileDigestGroup digests entry must be a table");
                     };
+                    // An unknown key is malformed config, like every
+                    // other malformed entry here: silently ignoring
+                    // one (a stale `exclude_arches`, a typo) would
+                    // scope the record differently than written.
+                    for key in dt.keys() {
+                        if !matches!(key.as_str(), "path" | "algorithm" | "hash" | "digester") {
+                            panic!(
+                                "FileDigestCheck: unknown key \"{key}\" in FileDigestGroup digests entry"
+                            );
+                        }
+                    }
                     // The reference implies sha256 for a missing algorithm,
                     // then validates it via `hashlib.new`.
                     let algorithm = dt
@@ -707,30 +1001,6 @@ impl FileDigestCheck {
                     if !matches!(digester, "default" | "shell" | "xml" | "systemd-socket") {
                         panic!("FileDigestCheck: invalid digester \"{digester}\" for path {path}");
                     }
-                    // Optional arch scope: absent is no exclusion; a
-                    // present-but-malformed value is a config error and
-                    // fails loudly instead of silently defaulting.
-                    let exclude_arches: Vec<String> = match dt.get("exclude_arches") {
-                        None => Vec::new(),
-                        Some(v) => v
-                            .as_array()
-                            .unwrap_or_else(|| {
-                                panic!(
-                                    "FileDigestCheck: \"exclude_arches\" for path {path} must be an array of strings"
-                                )
-                            })
-                            .iter()
-                            .map(|a| {
-                                a.as_str()
-                                    .unwrap_or_else(|| {
-                                        panic!(
-                                            "FileDigestCheck: \"exclude_arches\" for path {path} must be an array of strings"
-                                        )
-                                    })
-                                    .to_string()
-                            })
-                            .collect(),
-                    };
                     // A digest entry without a hash would guarantee a
                     // mismatch finding; like a missing `path`, it is
                     // malformed config. (`skip` entries carry no hash
@@ -755,7 +1025,6 @@ impl FileDigestCheck {
                         algorithm,
                         hash,
                         digester: digester.to_string(),
-                        exclude_arches,
                     });
                 }
             }
@@ -769,7 +1038,6 @@ impl FileDigestCheck {
                             algorithm: "skip".to_string(),
                             hash: String::new(),
                             digester: "default".to_string(),
-                            exclude_arches: Vec::new(),
                         });
                     }
                 }
@@ -962,24 +1230,6 @@ impl FileDigestCheck {
         })
     }
 
-    /// Whether `arch` is covered by one `exclude_arches` entry: the RPM
-    /// macro families `ix86` (i386/i486/i586/i686) and `arm` (32-bit armv*,
-    /// never aarch64), or a literal arch string.
-    fn arch_matches_exclusion(arch: &str, exclusion: &str) -> bool {
-        match exclusion {
-            "ix86" => matches!(arch, "i386" | "i486" | "i586" | "i686"),
-            "arm" => arch.starts_with("armv"),
-            other => arch == other,
-        }
-    }
-
-    /// Whether `arch` is excluded by any entry in `exclude_arches`.
-    fn arch_excluded(arch: &str, exclude_arches: &[String]) -> bool {
-        exclude_arches
-            .iter()
-            .any(|e| Self::arch_matches_exclusion(arch, e))
-    }
-
     /// Whether this check type follows symlink aliases when resolving
     /// a restricted path: varlink socket units only. A meson alias
     /// (for example `systemd-udevd-control.socket` for the whitelisted
@@ -1060,12 +1310,10 @@ impl FileDigestCheck {
             if pkg.files.iter().all(|f| f.name != *path) {
                 // This digest entry might not be needed anymore. Tolerate
                 // absent files as long as the existing ones verify; glob
-                // patterns are not supported here. A file the package
-                // never ships on this arch (exclude_arches, e.g. a
-                // 64-bit-only sysctl file on i586) is not missing.
-                if !path.starts_with("glob:")
-                    && !Self::arch_excluded(&pkg.arch, &digest_info.exclude_arches)
-                {
+                // patterns are not supported here. Whether the absence
+                // is arch-scoped is judged in `after_checks` against
+                // the source spec, when the run holds one.
+                if !path.starts_with("glob:") {
                     missing_files.push(path.clone());
                 }
                 continue;
@@ -1119,13 +1367,27 @@ impl FileDigestCheck {
         }
 
         for missing in &missing_files {
-            add_info(
-                out,
-                Level::Error,
-                pkg,
-                &format!("{check_type}-whitelisted-file-missing"),
-                &[missing, "path present in whitelist but not in package"],
-            );
+            if pkg.is_installed() {
+                // No source joins the installed batch, so the scope
+                // is unjudgeable and the finding emits now; deferring
+                // would drop it where after_checks does not run.
+                add_info(
+                    out,
+                    Level::Error,
+                    pkg,
+                    &format!("{check_type}-whitelisted-file-missing"),
+                    &[missing, "path present in whitelist but not in package"],
+                );
+                continue;
+            }
+            self.state.pending.push(PendingMissing {
+                pkg_name: pkg.name.clone(),
+                arch: pkg.arch.clone(),
+                source_key: binary_source_key(pkg),
+                check_type: check_type.to_string(),
+                path: missing.clone(),
+                build_env_only: pkg.is_build_env_only(),
+            });
         }
 
         verified_paths.extend(valid_files);
@@ -1310,9 +1572,599 @@ fn match_bracket(p: &[char], c: char) -> Option<(usize, bool)> {
     Some((j + 1, matched != negate))
 }
 
+/// One `%ifarch`/`%ifnarch` frame: `included` token sets the entry
+/// needs, `excluded` tokens that scope it away. `%else`/`%elifarch`
+/// flips the frame in place.
+#[derive(Debug, Clone, Default)]
+struct ArchFrame {
+    included: Vec<Vec<String>>,
+    excluded: Vec<String>,
+    /// A non-arch conditional (`%if`, `%ifos`, ...): the entry may
+    /// also be scoped by it, but arch exclusion proven by an outer
+    /// arch frame still holds, so the frame only blocks deriving an
+    /// *inclusion* requirement from inside it.
+    opaque: bool,
+    /// The branch chain mixes arch and non-arch conditions, so no
+    /// branch of it states a pure arch scope: the frame derives
+    /// nothing in any branch.
+    tainted: bool,
+}
+
+/// Normalize one spec arch token: `%{ix86}` and `%ix86` name the
+/// macro family (stored `%ix86`); bare `ix86` stays a literal.
+/// Macro-composed tokens (`%{ix86}extra`) are not arch names and
+/// derive nothing.
+fn arch_token(raw: &str) -> Option<String> {
+    // `%{ix86}`/`%ix86` name the macro family (stored `%ix86`); bare
+    // `ix86` is a literal arch name rpm never builds for.
+    let (token, family) = match raw
+        .strip_prefix("%{")
+        .and_then(|t| t.strip_suffix('}'))
+        .or_else(|| raw.strip_prefix('%'))
+    {
+        Some(t) => (t, true),
+        None => (raw, false),
+    };
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some(if family {
+        format!("%{token}")
+    } else {
+        token.to_string()
+    })
+}
+
+/// Every token parsed, or `None` when one does not: a dropped token
+/// in inclusion position would narrow the set and suppress arches
+/// the guard actually covers.
+fn arch_tokens(rest: &str) -> Option<Vec<String>> {
+    rest.split_whitespace().map(arch_token).collect()
+}
+
+/// An inclusion set derives only when every token is a known arch
+/// or family and the set is non-empty.
+fn inclusion_set(rest: &str) -> Option<Vec<String>> {
+    let tokens = arch_tokens(rest)?;
+    (!tokens.is_empty() && tokens.iter().all(|t| known_arch_token(t))).then_some(tokens)
+}
+
+/// A standard directory macro's literal directory, for the
+/// unambiguous FHS macros. Arch- or distro-dependent macros
+/// (`%{_libdir}`, `%{_docdir}`) stay unresolved.
+fn standard_dir_macro(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "_prefix" | "_exec_prefix" => "/usr",
+        "_bindir" => "/usr/bin",
+        "_sbindir" => "/usr/sbin",
+        "_libexecdir" => "/usr/libexec",
+        "_datadir" => "/usr/share",
+        "_sysconfdir" => "/etc",
+        "_sharedstatedir" => "/var/lib",
+        "_localstatedir" => "/var",
+        "_includedir" => "/usr/include",
+        "_mandir" => "/usr/share/man",
+        "_infodir" => "/usr/share/info",
+        "_rundir" => "/run",
+        _ => return None,
+    })
+}
+
+/// The path a `%files` line names, when it names a plain file:
+/// leading `%attr(...)`/`%config`/`%dir`/`%doc`/`%license`/`%ghost`
+/// directives are skipped, and the last token is the file. Returns
+/// the basename, the literal directory when the token is a fully
+/// literal absolute path, and the literal parent component when the
+/// component above the basename is literal text. Glob entries derive
+/// nothing (the missing judgement already skips glob whitelist
+/// entries, and a glob could cover any basename).
+fn files_entry_path(
+    line: &str,
+    redefined_dirs: &HashSet<String>,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let mut rest = line.trim();
+    // A macro-led path (`%{_sysconfdir}/...`) is the entry itself,
+    // not a directive.
+    while let Some(tail) = rest.strip_prefix('%').filter(|_| !rest.starts_with("%{")) {
+        let word: String = tail
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        match word.as_str() {
+            "attr" | "verify" | "defattr" | "lang" | "caps" => {
+                let close = tail.find(')')?;
+                rest = tail[close + 1..].trim_start();
+            }
+            // %doc/%license/%ghost/%dir entries never ship at the
+            // whitelisted path, so they state no scope for it.
+            "dir" | "doc" | "license" | "ghost" => return None,
+            "config" | "missingok" => {
+                rest = tail[word.len()..].trim_start();
+                if rest.starts_with('(') {
+                    let close = rest.find(')')?;
+                    rest = rest[close + 1..].trim_start();
+                }
+            }
+            _ => return None,
+        }
+    }
+    let token = rest.split_whitespace().last()?;
+    if token.contains(['*', '?', '[']) {
+        return None;
+    }
+    // Resolve a leading standard directory macro to its literal
+    // directory, so the entry states a proven directory; an
+    // unresolved macro directory proves nothing by itself.
+    let resolved;
+    let token = match token
+        .strip_prefix("%{")
+        .and_then(|t| t.split_once('}'))
+        .and_then(|(name, tail)| {
+            (!redefined_dirs.contains(name))
+                .then(|| standard_dir_macro(name))
+                .flatten()
+                .map(|dir| (dir, tail))
+        }) {
+        Some((dir, tail)) => {
+            resolved = format!("{dir}{tail}");
+            resolved.as_str()
+        }
+        None => token,
+    };
+    let (dir_part, base) = match token.rsplit_once('/') {
+        Some((dir, base)) => (Some(dir), base),
+        None => (None, token),
+    };
+    if base.is_empty() || base.contains('%') {
+        return None;
+    }
+    let dir = dir_part
+        .filter(|dir| dir.starts_with('/') && !dir.contains('%'))
+        .map(str::to_string);
+    let parent = dir_part
+        .and_then(|dir| dir.rsplit('/').next())
+        .filter(|parent| !parent.is_empty() && !parent.contains('%'))
+        .map(str::to_string);
+    Some((base.to_string(), dir, parent))
+}
+
+/// The package a `%files` header lists for: `-n name` is explicit, a
+/// bare name is a subpackage suffix, `-f list` alone still lists the
+/// main package inline, and any other shape is unjudged.
+fn files_section(rest: &str) -> FilesSection {
+    let mut tokens = rest.split_whitespace();
+    let mut section = FilesSection::Main;
+    while let Some(token) = tokens.next() {
+        match token {
+            "-n" => match tokens.next() {
+                Some(name) if !name.contains('%') => {
+                    section = FilesSection::Named(name.to_string());
+                }
+                Some(name) => match name_macro_template(name) {
+                    Some((prefix, suffix)) => {
+                        section = FilesSection::NamedNameMacro { prefix, suffix };
+                    }
+                    None => return FilesSection::Unknown,
+                },
+                None => return FilesSection::Unknown,
+            },
+            "-f" => {
+                if tokens.next().is_none() {
+                    return FilesSection::Unknown;
+                }
+            }
+            name if !name.starts_with('-') && !name.contains('%') => {
+                section = FilesSection::Suffixed(name.to_string());
+            }
+            _ => return FilesSection::Unknown,
+        }
+    }
+    section
+}
+
+/// Split a `-n` name around its single `%{name}`/`%name` macro:
+/// the one macro whose expansion the main identity judges. Any
+/// other macro shape is unjudged.
+fn name_macro_template(name: &str) -> Option<(String, String)> {
+    for macro_form in ["%{name}", "%name"] {
+        if let Some((prefix, suffix)) = name.split_once(macro_form) {
+            // Bare `%name` must end the macro name: `%namefoo` is a
+            // distinct macro, not `%{name}foo`.
+            let boundary_ok = macro_form == "%{name}"
+                || !suffix
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if boundary_ok && !prefix.contains('%') && !suffix.contains('%') {
+                return Some((prefix.to_string(), suffix.to_string()));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Derive `%files` arch scopes from spec text. Only entries guarded
+/// by `%ifarch`/`%ifnarch` (possibly nested, with `%else`/`%elifarch`
+/// flips) derive a scope; an unguarded entry proves nothing about
+/// arch, and a malformed conditional stack derives nothing at all
+/// rather than guessing.
+fn spec_arch_scopes(text: &str) -> Vec<SpecArchScope> {
+    // A spec redefining a standard directory macro (or the
+    // prefix macros the /usr-based ones derive from) voids the
+    // assumed FHS value: such entries resolve nothing.
+    let mut redefined_dirs: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        let mut tokens = line.split_whitespace();
+        if matches!(tokens.next(), Some("%define" | "%global"))
+            && let Some(name) = tokens.next()
+        {
+            let name = name.split('(').next().unwrap_or(name);
+            if standard_dir_macro(name).is_some() {
+                redefined_dirs.insert(name.to_string());
+            }
+            if matches!(name, "_prefix" | "_exec_prefix") {
+                for dir in [
+                    "_prefix",
+                    "_exec_prefix",
+                    "_bindir",
+                    "_sbindir",
+                    "_libexecdir",
+                    "_datadir",
+                    "_includedir",
+                    "_mandir",
+                    "_infodir",
+                ] {
+                    redefined_dirs.insert(dir.to_string());
+                }
+            }
+        }
+    }
+    let mut scopes = Vec::new();
+    let mut in_files = false;
+    let mut section = FilesSection::Main;
+    // %description/%changelog are free text: a conditional-looking
+    // line there is prose, not a guard. Openers in text never push a
+    // frame; closers only act on a frame a real conditional opened
+    // (one wrapping the text section), and an orphan closer in text
+    // voids nothing.
+    let mut in_text = false;
+    let mut stack: Vec<ArchFrame> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let directive = trimmed.split_whitespace().next().unwrap_or("");
+        let rest = &trimmed[directive.len()..];
+        let name = directive.strip_prefix('%').unwrap_or("");
+        if directive == "%files" {
+            in_files = true;
+            in_text = false;
+            section = files_section(rest);
+            continue;
+        }
+        if SECTION_HEADERS.contains(&name) || matches!(name, "patchlist" | "sourcelist") {
+            in_files = false;
+            in_text = matches!(name, "description" | "changelog");
+            continue;
+        }
+        match directive {
+            "%ifarch" if !in_text => {
+                stack.push(match inclusion_set(rest) {
+                    Some(set) => ArchFrame {
+                        included: vec![set],
+                        ..Default::default()
+                    },
+                    None => ArchFrame {
+                        opaque: true,
+                        tainted: true,
+                        ..Default::default()
+                    },
+                });
+                continue;
+            }
+            "%ifnarch" if !in_text => {
+                stack.push(match arch_tokens(rest) {
+                    Some(tokens) if !tokens.is_empty() => ArchFrame {
+                        excluded: tokens,
+                        ..Default::default()
+                    },
+                    _ => ArchFrame {
+                        opaque: true,
+                        tainted: true,
+                        ..Default::default()
+                    },
+                });
+                continue;
+            }
+            "%elifarch" | "%elifnarch" => {
+                if in_text && stack.is_empty() {
+                    continue;
+                }
+                let Some(frame) = stack.last_mut() else {
+                    return Vec::new();
+                };
+                if frame.tainted || frame.opaque {
+                    // A chain that started non-arch states no pure
+                    // arch scope in any later branch.
+                    *frame = ArchFrame {
+                        opaque: true,
+                        tainted: true,
+                        ..Default::default()
+                    };
+                    continue;
+                }
+                // The elif branch is reached only where the previous
+                // branch did not apply; approximating it as a flip of
+                // the frame keeps proven exclusions and never invents
+                // an inclusion the spec does not state.
+                if directive == "%elifarch" {
+                    match inclusion_set(rest) {
+                        Some(set) => {
+                            frame.excluded.clear();
+                            frame.included = vec![set];
+                        }
+                        None => {
+                            *frame = ArchFrame {
+                                opaque: true,
+                                tainted: true,
+                                ..Default::default()
+                            }
+                        }
+                    }
+                } else {
+                    match arch_tokens(rest) {
+                        Some(tokens) if !tokens.is_empty() => {
+                            frame.included.clear();
+                            frame.excluded = tokens;
+                        }
+                        _ => {
+                            *frame = ArchFrame {
+                                opaque: true,
+                                tainted: true,
+                                ..Default::default()
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            "%else" => {
+                if in_text && stack.is_empty() {
+                    continue;
+                }
+                let Some(frame) = stack.last_mut() else {
+                    return Vec::new();
+                };
+                if frame.tainted || frame.opaque {
+                    continue;
+                }
+                // %else inverts the frame: an exclusion list becomes
+                // the inclusion set (only when every token is a known
+                // arch), and a single inclusion set becomes the
+                // exclusion list.
+                if !frame.excluded.is_empty() && frame.included.is_empty() {
+                    if frame.excluded.iter().all(|t| known_arch_token(t)) {
+                        frame.included = vec![std::mem::take(&mut frame.excluded)];
+                    } else {
+                        *frame = ArchFrame {
+                            opaque: true,
+                            tainted: true,
+                            ..Default::default()
+                        };
+                    }
+                } else if frame.excluded.is_empty() && frame.included.len() == 1 {
+                    frame.excluded = frame.included.remove(0);
+                } else {
+                    *frame = ArchFrame {
+                        opaque: true,
+                        tainted: true,
+                        ..Default::default()
+                    };
+                }
+                continue;
+            }
+            "%endif" => {
+                if stack.pop().is_none() && !in_text {
+                    return Vec::new();
+                }
+                continue;
+            }
+            d if d.starts_with("%elif") => {
+                if in_text && stack.is_empty() {
+                    continue;
+                }
+                // A non-arch elif branch inherits nothing from the
+                // arch branch before it: poison the frame.
+                let Some(frame) = stack.last_mut() else {
+                    return Vec::new();
+                };
+                *frame = ArchFrame {
+                    opaque: true,
+                    tainted: true,
+                    ..Default::default()
+                };
+                continue;
+            }
+            d if d.starts_with("%if") => {
+                if !in_text {
+                    stack.push(ArchFrame {
+                        opaque: true,
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if !in_files || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((basename, dir, parent)) = files_entry_path(trimmed, &redefined_dirs) else {
+            continue;
+        };
+        // Every entry records, guarded or not: suppression requires
+        // all matching entries to exclude the arch, so an unguarded
+        // entry for the same path vetoes a guarded sibling.
+        let mut scope = SpecArchScope {
+            basename,
+            dir,
+            parent,
+            section: section.clone(),
+            included: Vec::new(),
+            excluded: Vec::new(),
+        };
+        for frame in &stack {
+            scope.included.extend(frame.included.iter().cloned());
+            scope.excluded.extend(frame.excluded.iter().cloned());
+        }
+        scopes.push(scope);
+    }
+    if stack.is_empty() { scopes } else { Vec::new() }
+}
+
 impl Check for FileDigestCheck {
     fn name(&self) -> &'static str {
         "FileDigestCheck"
+    }
+
+    fn check_source(&mut self, pkg: &Pkg, _config: &Config, _out: &mut Filter) {
+        // The source spec states which whitelisted files are
+        // arch-scoped (%ifnarch %files guards); record the scopes
+        // under every identity the binaries join by. The spec is
+        // read lossily, as SpecPkg::open reads it: a legacy-encoded
+        // changelog must not lose the scopes. When a shipped spec
+        // declares this source package's name, only those specs
+        // state scopes — an example spec in the sources states
+        // nothing for this package. When none declares it (macro
+        // name the preamble cannot pin), every spec counts, as
+        // before.
+        let mut own: Vec<SpecArchScope> = Vec::new();
+        let mut own_found = false;
+        let mut all: Vec<SpecArchScope> = Vec::new();
+        for f in &pkg.files {
+            if !f.name.ends_with(".spec") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&f.path) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+            let declares_own = declared_name_patterns(&lines).is_some_and(|patterns| {
+                patterns
+                    .iter()
+                    .filter(|p| !p.is_unconstrained())
+                    .any(|p| p.matches(&pkg.name))
+            });
+            let scopes = spec_arch_scopes(&text);
+            if declares_own {
+                own_found = true;
+                own.extend(scopes.iter().cloned());
+            }
+            all.extend(scopes);
+        }
+        let scopes = if own_found { own } else { all };
+        if scopes.is_empty() {
+            return;
+        }
+        for key in source_package_keys(pkg) {
+            self.state
+                .scopes
+                .entry(key)
+                .or_default()
+                .extend(scopes.iter().cloned());
+        }
+    }
+
+    fn check_spec(&mut self, pkg: &SpecPkg, _config: &Config, _out: &mut Filter) {
+        let scopes = spec_arch_scopes(&pkg.lines.join("\n"));
+        if scopes.is_empty() {
+            return;
+        }
+        // Join by the spec's declared Name: patterns, the identity a
+        // binary's SOURCERPM names: macro-composed and
+        // flavour-conditional names expand as far as the preamble
+        // proves. A pattern constraining nothing joins nothing.
+        let Some(patterns) = pkg.declared_name_patterns() else {
+            return;
+        };
+        let patterns: Vec<NamePattern> = patterns
+            .into_iter()
+            .filter(|p| !p.is_unconstrained())
+            .collect();
+        if !patterns.is_empty() {
+            self.state.spec_scopes.push((patterns, scopes));
+        }
+    }
+
+    fn after_checks(&mut self, _config: &Config, out: &mut Filter) {
+        for pending in std::mem::take(&mut self.state.pending) {
+            // Exact source identity joins source-RPM scopes; the
+            // declared-name patterns join spec-input scopes against
+            // the source name the SOURCERPM states (or the binary's
+            // own name when it states none).
+            let src_shaped = pending.source_key.ends_with(".src.rpm")
+                || pending.source_key.ends_with(".nosrc.rpm");
+            let source_name = src_shaped.then(|| source_pkg_name(&pending.source_key));
+            let candidate = source_name.unwrap_or(&pending.pkg_name);
+            let mut entries: Vec<(ScopeMatch, &SpecArchScope)> = Vec::new();
+            if let Some(scopes) = self.state.scopes.get(&pending.source_key) {
+                entries.extend(scopes.iter().filter_map(|s| {
+                    match s.match_pending(&pending, &MainIdentity::Exact(source_name)) {
+                        ScopeMatch::No => None,
+                        m => Some((m, s)),
+                    }
+                }));
+            }
+            for (patterns, scopes) in &self.state.spec_scopes {
+                if patterns.iter().any(|p| p.matches(candidate)) {
+                    entries.extend(scopes.iter().filter_map(|s| {
+                        match s.match_pending(&pending, &MainIdentity::Patterns(patterns)) {
+                            ScopeMatch::No => None,
+                            m => Some((m, s)),
+                        }
+                    }));
+                }
+            }
+            if scopes_exclude(&entries, &pending.arch) {
+                continue;
+            }
+            // Emit under the pending package's own build-env cap,
+            // restoring the run filter's cap afterwards: the cap
+            // still applies last in `add_info`, after scoring,
+            // strict promotion and severity overrides.
+            let run_cap = out.build_env_only();
+            out.set_build_env_only(pending.build_env_only);
+            out.add_info(make_finding(
+                &pending.pkg_name,
+                &pending.arch,
+                Level::Error,
+                &format!("{}-whitelisted-file-missing", pending.check_type),
+                vec![
+                    pending.path.clone(),
+                    "path present in whitelist but not in package".to_string(),
+                ],
+                None,
+            ));
+            out.set_build_env_only(run_cap);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = FileDigestState::default();
+    }
+
+    fn export_state(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        Some(Box::new(std::mem::take(&mut self.state)))
+    }
+
+    fn import_state(&mut self, state: Box<dyn std::any::Any + Send>) {
+        if let Ok(state) = state.downcast::<FileDigestState>() {
+            for (key, scopes) in state.scopes {
+                self.state.scopes.entry(key).or_default().extend(scopes);
+            }
+            self.state.spec_scopes.extend(state.spec_scopes);
+            self.state.pending.extend(state.pending);
+        }
     }
 
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
@@ -1430,6 +2282,16 @@ paths = ["/etc/pam.d/link-allowed"]
         pkg
     }
 
+    /// The fixture as a file-run package (not installed), so
+    /// deferred judgement applies.
+    fn file_fixture_pkg() -> Pkg {
+        let rpm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity/pkg/inputs/fcprobe-1-1.noarch.rpm");
+        let mut pkg = Pkg::open_no_extract(&rpm).expect("fixture opens");
+        pkg.name = "testpkg".to_string();
+        pkg
+    }
+
     fn pkgfile(name: &str, path: &str, mode: u32) -> PkgFile {
         PkgFile {
             name: name.to_string(),
@@ -1451,6 +2313,7 @@ paths = ["/etc/pam.d/link-allowed"]
     fn run_check(pkg: &Pkg, config: &Config, check: &mut FileDigestCheck) -> Vec<(String, String)> {
         let mut out = Filter::new(config, Color::for_tty(false)).unwrap();
         check.check_binary(pkg, config, &mut out);
+        check.after_checks(config, &mut out);
         out.results().to_vec()
     }
 
@@ -1739,22 +2602,25 @@ hash = "deadbeef"
     }
 
     #[test]
-    fn whitelisted_file_missing_arch_excluded() {
-        let dir = std::env::temp_dir().join("rpmcrab-fd-missing-arch");
+    fn whitelisted_file_missing_arch_scope_from_spec() {
+        let dir = std::env::temp_dir().join("rpmcrab-fd-missing-spec-arch");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("tmpdir");
         let content = b"auth required pam_unix.so\n";
         let ondisk = write_temp(&dir, "login", content);
+        let spec = write_temp(
+            &dir,
+            "fcprobe.spec",
+            b"Name: fcprobe\n%files\n/etc/pam.d/login\n%ifnarch %{ix86} %{arm}\n/etc/pam.d/gone\n%endif\n",
+        );
 
-        // Group lists two files; the absent one carries exclude_arches
-        // for the ix86 and arm families. Only the present file is in
-        // the package, so the absent one is missing — except on an
-        // excluded arch, where it is not shipped at all.
+        // No exclude_arches in config: arch scope derives from the
+        // source spec in the same run (%ifnarch %files guard).
         let extra = format!(
             r#"
 [[FileDigestGroup]]
 type = "pam"
-package = "testpkg"
+package = "fcprobe"
 [[FileDigestGroup.digests]]
 path = "/etc/pam.d/login"
 algorithm = "sha256"
@@ -1765,7 +2631,6 @@ path = "/etc/pam.d/gone"
 algorithm = "sha256"
 digester = "default"
 hash = "deadbeef"
-exclude_arches = ["ix86", "arm"]
 "#,
             sha256_hex(content)
         );
@@ -1779,11 +2644,23 @@ exclude_arches = ["ix86", "arm"]
             ("aarch64", true),
             ("noarch", true),
         ] {
-            let mut pkg = fixture_pkg();
+            let mut src = file_fixture_pkg();
+            // The fixture header SOURCERPM is fcprobe-1-1.src.rpm:
+            // the source package carries that name and version, and
+            // the binary is its main package, as in a real build.
+            src.name = "fcprobe".to_string();
+            src.is_source = true;
+            src.files = vec![pkgfile("fcprobe.spec", &spec, 0o100644)];
+            let mut pkg = file_fixture_pkg();
+            pkg.name = "fcprobe".to_string();
             pkg.arch = arch.to_string();
             pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
             let mut check = FileDigestCheck::new(&config);
-            let results = run_check(&pkg, &config, &mut check);
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            check.check_source(&src, &config, &mut out);
+            check.check_binary(&pkg, &config, &mut out);
+            check.after_checks(&config, &mut out);
+            let results = out.results().to_vec();
             let missing: Vec<&(String, String)> = results
                 .iter()
                 .filter(|(n, _)| *n == "pam-whitelisted-file-missing")
@@ -1797,23 +2674,38 @@ exclude_arches = ["ix86", "arm"]
                 // Still an error on a non-excluded arch: no downgrade.
                 assert!(
                     missing[0].1.starts_with(&format!(
-                        "testpkg.{arch}: E: pam-whitelisted-file-missing /etc/pam.d/gone"
+                        "fcprobe.{arch}: E: pam-whitelisted-file-missing /etc/pam.d/gone"
                     )),
                     "error level/detail: {}",
                     missing[0].1
                 );
             }
         }
+
+        // Without the source in the run the scope is unjudgeable and
+        // the absence still fires, even on i586.
+        let mut pkg = file_fixture_pkg();
+        pkg.name = "fcprobe".to_string();
+        pkg.arch = "i586".to_string();
+        pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
+        let mut check = FileDigestCheck::new(&config);
+        let results = run_check(&pkg, &config, &mut check);
+        assert!(
+            results
+                .iter()
+                .any(|(n, _)| *n == "pam-whitelisted-file-missing"),
+            "no spec in run: missing must fire: {results:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn arch_excluded_file_still_verified_when_present() {
-        let dir = std::env::temp_dir().join("rpmcrab-fd-arch-present");
+    fn arch_scoped_file_still_verified_when_present() {
+        let dir = std::env::temp_dir().join("rpmcrab-fd-spec-arch-present");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("tmpdir");
 
-        // The exclusion excuses absence only: a present file is still
+        // Arch scope excuses absence only: a present file is still
         // digest-verified, even on an excluded arch.
         let extra = format!(
             r#"
@@ -1825,14 +2717,20 @@ path = "/etc/pam.d/login"
 algorithm = "sha256"
 digester = "default"
 hash = "{}"
-exclude_arches = ["ix86", "arm"]
 "#,
-            sha256_hex(b"original\n")
+            sha256_hex(
+                b"original
+"
+            )
         );
         let config = test_config(&extra);
 
-        // Tampered on i586: the mismatch still fires.
-        let ondisk = write_temp(&dir, "login", b"tampered\n");
+        let ondisk = write_temp(
+            &dir,
+            "login",
+            b"tampered
+",
+        );
         let mut pkg = fixture_pkg();
         pkg.arch = "i586".to_string();
         pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
@@ -1842,7 +2740,7 @@ exclude_arches = ["ix86", "arm"]
             results
                 .iter()
                 .any(|(n, _)| *n == "pam-file-digest-mismatch"),
-            "present-but-wrong must mismatch on an excluded arch: {results:?}"
+            "present-but-wrong must mismatch: {results:?}"
         );
 
         // Correct on i586: verifies clean, nothing reported.
@@ -3277,13 +4175,332 @@ ContentCheck = "VarlinkServiceCheck"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A spec input joins by its declared Name: patterns: a
+    /// macro-composed name matching the binary's source suppresses
+    /// on the excluded arch, a different declared name does not.
+    #[test]
+    fn spec_input_scopes_join_by_declared_name_pattern() {
+        let dir = std::env::temp_dir().join("rpmcrab-fd-spec-pattern");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        let content = b"auth required pam_unix.so\n";
+        let ondisk = write_temp(&dir, "login", content);
+        let extra = format!(
+            r#"
+[[FileDigestGroup]]
+type = "pam"
+package = "fcprobe"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/login"
+algorithm = "sha256"
+digester = "default"
+hash = "{}"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/gone"
+algorithm = "sha256"
+digester = "default"
+hash = "deadbeef"
+"#,
+            sha256_hex(content)
+        );
+        let config = test_config(&extra);
+
+        for (declared, expect_missing) in [("fc", false), ("other", true)] {
+            let text = format!(
+                "%global flavor probe\nName: {declared}%{{flavor}}\n%files\n/etc/pam.d/login\n%ifnarch %{{ix86}}\n/etc/pam.d/gone\n%endif\n"
+            );
+            let spec_pkg = SpecPkg {
+                name: "fcprobe.spec".to_string(),
+                lines: text.split_inclusive('\n').map(str::to_string).collect(),
+                utf8: true,
+                current_linenum: std::cell::Cell::new(None),
+            };
+            let mut pkg = file_fixture_pkg();
+            pkg.name = "fcprobe".to_string();
+            pkg.arch = "i586".to_string();
+            pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
+            let mut check = FileDigestCheck::new(&config);
+            let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+            check.check_spec(&spec_pkg, &config, &mut out);
+            check.check_binary(&pkg, &config, &mut out);
+            check.after_checks(&config, &mut out);
+            let results = out.results().to_vec();
+            assert_eq!(
+                results
+                    .iter()
+                    .any(|(n, _)| *n == "pam-whitelisted-file-missing"),
+                expect_missing,
+                "declared {declared}: {results:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A non-UTF8 spec in the source still states its scopes: the
+    /// read is lossy, as SpecPkg::open reads a spec input.
+    #[test]
+    fn non_utf8_source_spec_still_scopes() {
+        let dir = std::env::temp_dir().join("rpmcrab-fd-nonutf8-spec");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        let content = b"auth required pam_unix.so\n";
+        let ondisk = write_temp(&dir, "login", content);
+        let spec = write_temp(
+            &dir,
+            "fcprobe.spec",
+            b"Name: fcprobe\n%files\n/etc/pam.d/login\n%ifnarch %{ix86}\n/etc/pam.d/gone\n%endif\n%changelog\n* legacy \xff\xfe entry\n",
+        );
+        let extra = format!(
+            r#"
+[[FileDigestGroup]]
+type = "pam"
+package = "fcprobe"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/login"
+algorithm = "sha256"
+digester = "default"
+hash = "{}"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/gone"
+algorithm = "sha256"
+digester = "default"
+hash = "deadbeef"
+"#,
+            sha256_hex(content)
+        );
+        let config = test_config(&extra);
+        let mut src = file_fixture_pkg();
+        src.name = "fcprobe".to_string();
+        src.is_source = true;
+        src.files = vec![pkgfile("fcprobe.spec", &spec, 0o100644)];
+        let mut pkg = file_fixture_pkg();
+        pkg.name = "fcprobe".to_string();
+        pkg.arch = "i586".to_string();
+        pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
+        let mut check = FileDigestCheck::new(&config);
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        check.check_source(&src, &config, &mut out);
+        check.check_binary(&pkg, &config, &mut out);
+        check.after_checks(&config, &mut out);
+        let results = out.results().to_vec();
+        assert!(
+            !results
+                .iter()
+                .any(|(n, _)| *n == "pam-whitelisted-file-missing"),
+            "non-UTF8 spec must still scope: {results:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An unknown digest-entry key fails loud instead of being
+    /// silently ignored.
+    #[test]
+    #[should_panic(expected = "unknown key \"exclude_arches\"")]
+    fn digest_entry_unknown_key_panics() {
+        let config = test_config(
+            "[[FileDigestGroup]]\ntype = \"pam\"\npackage = \"testpkg\"\n[[FileDigestGroup.digests]]\npath = \"/etc/pam.d/login\"\nexclude_arches = [\"ix86\"]\n",
+        );
+        let _ = FileDigestCheck::new(&config);
+    }
+
+    /// Arch-scope derivation: only pure arch guards state a scope,
+    /// and every matching entry must exclude the arch.
+    #[test]
+    fn spec_arch_scopes_shapes() {
+        let excluded = |spec: &str, arch: &str| {
+            let pending = PendingMissing {
+                pkg_name: "testpkg".to_string(),
+                arch: arch.to_string(),
+                source_key: "testpkg-1-1.src.rpm".to_string(),
+                check_type: "pam".to_string(),
+                path: "/etc/gone".to_string(),
+                build_env_only: false,
+            };
+            let scopes = spec_arch_scopes(spec);
+            let entries: Vec<_> = scopes
+                .iter()
+                .filter_map(|s| {
+                    match s.match_pending(&pending, &MainIdentity::Exact(Some("testpkg"))) {
+                        ScopeMatch::No => None,
+                        m => Some((m, s)),
+                    }
+                })
+                .collect();
+            scopes_exclude(&entries, arch)
+        };
+        // %ifnarch family guard.
+        let spec = "%files\n%ifnarch %{ix86} %{arm}\n/etc/gone\n%endif\n";
+        assert!(excluded(spec, "i586"));
+        assert!(excluded(spec, "armv7hl"));
+        assert!(!excluded(spec, "x86_64"));
+        // %else inverts.
+        let spec = "%files\n%ifarch x86_64\n/etc/other\n%else\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        assert!(excluded(spec, "x86_64"));
+        // Generic %elif poisons the frame.
+        let spec = "%files\n%ifnarch i586\n/etc/other\n%elif 1\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // Arch-list macro in inclusion position derives nothing.
+        let spec = "%files\n%ifarch %{rust_arches}\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "x86_64"));
+        assert!(!excluded(spec, "i586"));
+        // Unguarded sibling vetoes the guarded entry.
+        let spec = "%files\n/etc/gone\n%ifnarch i586\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // A guarded same-basename entry at a different literal path
+        // states no scope for this one.
+        let spec = "%files\n%ifnarch i586\n/usr/share/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // A resolved standard directory macro states its literal
+        // directory: %{_datadir}/etc/gone is /usr/share/etc/gone,
+        // which states no scope for /etc/gone.
+        let spec = "%files\n%ifnarch i586\n%{_datadir}/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        let spec = "%files\n%ifnarch i586\n%{_datadir}/share/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // Another subpackage's %files section states no scope for
+        // the main package, by explicit name or by suffix.
+        let spec = "%files -n other\n%ifnarch i586\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        let spec = "%files extra\n%ifnarch i586\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // Conditional-looking prose in %changelog voids nothing.
+        let spec = "%files\n%ifnarch i586\n/etc/gone\n%endif\n%changelog\n* entry\n%ifarch x86_64\nprose\n%endif\n";
+        assert!(excluded(spec, "i586"));
+        // %doc entries state no scope.
+        let spec = "%files\n%ifnarch i586\n%doc gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // Bare ix86 is a literal arch, not the family.
+        let spec = "%files\n%ifnarch ix86\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // Hwcaps subarches and the power64 family are known tokens.
+        let spec = "%files\n%ifarch x86_64_v3\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "x86_64_v3"));
+        assert!(excluded(spec, "x86_64"));
+        let spec = "%files\n%ifnarch %{power64}\n/etc/gone\n%endif\n";
+        assert!(excluded(spec, "ppc64le"));
+        assert!(!excluded(spec, "x86_64"));
+        // The %{x86_64} family macro is known in inclusion
+        // position.
+        let spec = "%files\n%ifarch %{x86_64}\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "x86_64"));
+        assert!(excluded(spec, "i586"));
+        // %{x86_64} is the family macro: it covers the hwcaps
+        // subarches, where bare x86_64 covers only itself.
+        assert!(!excluded(spec, "x86_64_v3"));
+        let spec = "%files\n%ifarch x86_64\n/etc/gone\n%endif\n";
+        assert!(excluded(spec, "x86_64_v3"));
+        assert!(!excluded(spec, "x86_64"));
+        // A sibling section proves no exclusion for the main
+        // package: only the -devel sibling lists the file, guarded.
+        let spec = "%files -n %{name}-devel\n%ifarch aarch64\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "x86_64"));
+        // An unguarded entry under an unknown owner vetoes a guarded
+        // main entry: it may list the file for this package.
+        let spec = "%files\n%ifnarch i586\n/etc/gone\n%endif\n%files -n %{other}\n/etc/gone\n";
+        assert!(!excluded(spec, "i586"));
+        // A redefined standard directory macro resolves nothing.
+        let spec =
+            "%define _sysconfdir /opt/etc\n%files\n%ifnarch i586\n%{_sysconfdir}/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // %{_bindir}/gone resolves to /usr/bin/gone, which states
+        // no scope for /etc/gone.
+        let spec = "%files\n%ifnarch i586\n%{_bindir}/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // A resolved standard directory macro does scope its path.
+        let spec = "%files\n%ifnarch i586\n%{_sysconfdir}/gone\n%endif\n";
+        assert!(excluded(spec, "i586"));
+        // An unresolved macro directory with a literal parent is
+        // possible only: it proves no exclusion on its own.
+        let spec = "%files\n%ifnarch i586\n%{somewhere}/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "i586"));
+        // A guarded possible entry does not veto a proven one.
+        let spec = "%files\n%ifnarch i586\n/etc/gone\n%endif\n%files -n %{other}-devel\n%ifnarch i586\n/etc/gone\n%endif\n";
+        assert!(excluded(spec, "i586"));
+        // A macro spelling of a literal arch has no judged
+        // expansion: it derives nothing in either position.
+        let spec = "%files\n%ifarch %{aarch64}\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "x86_64"));
+        let spec = "%files\n%ifnarch %{aarch64}\n/etc/gone\n%endif\n";
+        assert!(!excluded(spec, "aarch64"));
+        // %lang entries list the file like plain entries.
+        let spec = "%files\n%ifnarch i586\n%lang(en) /etc/gone\n%endif\n";
+        assert!(excluded(spec, "i586"));
+    }
+
+    /// A deferred missing finding keeps its own package's
+    /// build-env severity cap, alongside an ordinary package's
+    /// error in the same run.
+    #[test]
+    fn deferred_missing_keeps_build_env_cap() {
+        let dir = std::env::temp_dir().join("rpmcrab-fd-missing-buildenv");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        let content = b"auth required pam_unix.so\n";
+        let ondisk = write_temp(&dir, "login", content);
+        let extra = format!(
+            r#"
+[[FileDigestGroup]]
+type = "pam"
+package = "testpkg"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/login"
+algorithm = "sha256"
+digester = "default"
+hash = "{}"
+[[FileDigestGroup.digests]]
+path = "/etc/pam.d/gone"
+algorithm = "sha256"
+digester = "default"
+hash = "deadbeef"
+"#,
+            sha256_hex(content)
+        );
+        let config = test_config(&extra);
+        let mut check = FileDigestCheck::new(&config);
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        for build_env in [true, false] {
+            let mut pkg = file_fixture_pkg();
+            pkg.arch = "x86_64".to_string();
+            if build_env {
+                pkg.req_names
+                    .push("this-is-only-for-build-envs".to_string());
+            }
+            pkg.files = vec![pkgfile("/etc/pam.d/login", &ondisk, 0o100644)];
+            check.check_binary(&pkg, &config, &mut out);
+        }
+        check.after_checks(&config, &mut out);
+        let missing: Vec<&(String, String)> = out
+            .results()
+            .iter()
+            .filter(|(n, _)| *n == "pam-whitelisted-file-missing")
+            .collect();
+        assert_eq!(
+            missing.len(),
+            2,
+            "both packages report: {:?}",
+            out.results()
+        );
+        assert!(
+            missing[0].1.contains(": W: pam-whitelisted-file-missing"),
+            "build-env package capped at W: {}",
+            missing[0].1
+        );
+        assert!(
+            missing[1].1.contains(": E: pam-whitelisted-file-missing"),
+            "ordinary package stays E: {}",
+            missing[1].1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A literal arch matches only itself.
     #[test]
-    fn arch_matches_exclusion_literal_arch() {
-        assert!(FileDigestCheck::arch_matches_exclusion("x86_64", "x86_64"));
-        assert!(!FileDigestCheck::arch_matches_exclusion(
-            "x86_64", "aarch64"
-        ));
+    fn arch_matches_token_literal_arch() {
+        assert!(arch_matches_token("x86_64", "x86_64"));
+        assert!(!arch_matches_token("x86_64", "aarch64"));
+        assert!(arch_matches_token("aarch64", "%arm64"));
+        assert!(!arch_matches_token("aarch64", "%arm"));
     }
 
     /// An unrelated mismatch with no verified file in the group stays

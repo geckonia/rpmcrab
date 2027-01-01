@@ -511,7 +511,7 @@ ZipCheck = ?
 ZyppSyntaxCheck = ?
 
 [unresolved-sites]
-# count = 48
+# count = 49
 alternatives.rs: add_info( out, level, pkg, "li
 atomic_update.rs: add_info( out, level, pkg, "dir-or-file-outsid
 binaries.rs: add_info( out, info_type, pkg, "unused-direct-
@@ -530,7 +530,8 @@ dbus_policy.rs: add_info(out, level, pkg, finding, &[fname])
 device_files.rs: add_info(out, level, pkg, check, &refs)
 fhs.rs: add_info(out, Level::Warning, pkg, &check, &[&subdir])
 file_digest.rs: add_info( out, Level::Error, pkg,
-file_digest.rs: add_info( out, Level::Error, pkg, &format!("{c
+file_digest.rs: add_info(make_finding( &pending.pkg_name, &pending.arch, Level
+file_digest.rs: make_finding( &pending.pkg_name, &pending.arch, Level::Error,
 filelist.rs: add_info(out, Level::Error, pkg, &rule.message, &[f])
 filelist.rs: add_info(out, Level::Warning, pkg, &rule.message, &[f])
 files.rs: add_info( out, level, pkg, "ex

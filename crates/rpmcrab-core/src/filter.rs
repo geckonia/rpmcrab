@@ -283,6 +283,13 @@ impl Filter {
         self.build_env_only = build_env_only;
     }
 
+    /// The current build-env severity cap, so a deferred emission
+    /// for another package can state its own cap and restore this
+    /// one afterwards.
+    pub fn build_env_only(&self) -> bool {
+        self.build_env_only
+    }
+
     /// The exit-code-relevant counters.
     pub fn printed(&self, level: Level) -> u64 {
         match level {
