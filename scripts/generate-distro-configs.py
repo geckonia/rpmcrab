@@ -16,8 +16,7 @@ Filters/Checks rpmcrab carries on top of upstream, removes the Checks
 the flavor deliberately does not run, strips the
 ``BadnessThreshold`` line from the flavor config (see
 strip_badness_threshold; upstream's ``scoring.toml`` is not vendored
-at all — issue #699), applies the digest arch exclusions
-(see DIGEST_ARCH_EXCLUSIONS), and stamps provenance.
+at all — issue #699) and stamps provenance.
 
 The checked-in files are the build's source of truth; this script runs by hand
 and in CI (drift check + monthly refresh), never at build time.
@@ -159,173 +158,6 @@ SYNC_MANAGED_FILES = [
     "world-writable-whitelist.toml",
     "zypper-plugins.toml",
 ]
-
-# Digest records whose whitelisted file is not shipped on some arches
-# (issue #1524): for these (file, stanza packages, path) records the
-# check must not report `{type}-whitelisted-file-missing` on the listed
-# arches. The file is intentionally arch-scoped in the package — aaa_base
-# ships /usr/lib/sysctl.d/50-pid-max.conf only on 64-bit, via
-# `%ifnarch %{ix86} %{arm}` (documented intent, bsc#1219038) — and the
-# check cannot see %ifnarch intent from a built RPM, so it fires a false
-# positive E on i586. The arch families are RPM macro names (`ix86`,
-# `arm`); a present file is still digest-verified on those arches, and
-# `check_for_unauthorized` is unaffected. Applied by generate() when
-# vendoring and by the daily sync's plan_merge to both sides of a merge,
-# so neither path can silently drop the scope.
-# Keys are (filename, frozenset(packages), path); the value is the
-# arch-exclusion list for that record.
-DIGEST_ARCH_EXCLUSIONS = {
-    (
-        "sysctl-whitelist.toml",
-        frozenset({"aaa_base"}),
-        "/usr/lib/sysctl.d/50-pid-max.conf",
-    ): ["ix86", "arm"],
-}
-
-
-def _segment_digest_entries(lines):
-    """Segment digest-entry text for arch-exclusion scoping.
-
-    Returns (segments, by_record): segments is a list of ("raw", lines)
-    spans and ("entry", block, packages, path) digest-entry blocks, and
-    by_record maps (packages, path) to the entry segment indices.
-    `packages` is the package set of the stanza that owns the entry.
-    """
-    segments = []
-    raw = []
-    packages = set()
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        hdr = re.match(r"\s*\[\[([A-Za-z0-9_.]+)\]\]\s*$", ln)
-        if hdr and hdr.group(1).endswith(".digests"):
-            block = [ln]
-            path = None
-            i += 1
-            while i < len(lines) and not re.match(r"\s*\[", lines[i]):
-                block.append(lines[i])
-                pm = re.match(r'\s*path\s*=\s*"([^"]+)"', lines[i])
-                if pm:
-                    path = pm.group(1)
-                i += 1
-            if raw:
-                segments.append(("raw", raw))
-                raw = []
-            segments.append(("entry", block, frozenset(packages), path))
-            continue
-        if hdr:
-            packages = set()
-            raw.append(ln)
-            i += 1
-            continue
-        if re.match(r"\s*\[", ln):
-            packages = set()
-            raw.append(ln)
-            i += 1
-            continue
-        pm = re.match(r'\s*package\s*=\s*"([^"]+)"', ln)
-        if pm:
-            packages.add(pm.group(1))
-        pm = re.match(r"\s*packages\s*=\s*\[([^\]]*)\]", ln)
-        if pm:
-            packages.update(re.findall(r'"([^"]+)"', pm.group(1)))
-        raw.append(ln)
-        i += 1
-    if raw:
-        segments.append(("raw", raw))
-
-    by_record = {}
-    for idx, seg in enumerate(segments):
-        if seg[0] == "entry":
-            by_record.setdefault((seg[2], seg[3]), []).append(idx)
-    return segments, by_record
-
-
-def apply_digest_arch_exclusions(text, filename):
-    """Ensure `exclude_arches` lines for records in DIGEST_ARCH_EXCLUSIONS.
-
-    Returns (text, log lines). An entry block for an excluded record
-    carries exactly `exclude_arches = [...]` (inserted after the `hash =`
-    line, or the `path =` line when there is no hash); a present line
-    with the same value is a no-op, so the pass is idempotent. Text with
-    no excluded record in it passes through byte-identical.
-    """
-    log = []
-    targets = {}
-    for (fn, pkgs, path), arches in DIGEST_ARCH_EXCLUSIONS.items():
-        if fn == filename:
-            targets.setdefault(pkgs, {})[path] = arches
-    if not targets:
-        return text, log
-
-    lines = text.splitlines(keepends=True)
-    segments, by_record = _segment_digest_entries(lines)
-    replace = {}
-    for (pkgs, path), idxs in by_record.items():
-        arches = targets.get(pkgs, {}).get(path)
-        if arches is None:
-            continue
-        wanted = "exclude_arches = [" + ", ".join(f'"{a}"' for a in arches) + "]"
-        for idx in idxs:
-            block = segments[idx][1]
-            excl_idx = next(
-                (j for j, l in enumerate(block)
-                 if re.match(r"\s*exclude_arches\s*=", l)),
-                None,
-            )
-            if excl_idx is not None:
-                if re.match(
-                    r"\s*" + re.escape(wanted) + r"\s*$",
-                    block[excl_idx].rstrip("\n"),
-                ):
-                    continue
-                newline = "\n" if block[excl_idx].endswith("\n") else ""
-                indent = re.match(
-                    r"(\s*)exclude_arches\s*=", block[excl_idx]
-                ).group(1)
-                rebuilt = list(block)
-                rebuilt[excl_idx] = f"{indent}{wanted}{newline}"
-                replace[idx] = rebuilt
-                log.append(
-                    f"digest: excluded {filename} record for "
-                    f"{', '.join(sorted(pkgs))} path {path} on arches "
-                    f"{', '.join(arches)} (issue #1524)"
-                )
-                continue
-            anchor_idx = next(
-                (j for j, l in enumerate(block)
-                 if re.match(r"\s*hash\s*=", l)),
-                None,
-            )
-            if anchor_idx is None:
-                anchor_idx = next(
-                    (j for j, l in enumerate(block)
-                     if re.match(r"\s*path\s*=", l)),
-                    None,
-                )
-            if anchor_idx is None:
-                continue
-            newline = "\n" if block[anchor_idx].endswith("\n") else ""
-            indent = re.match(
-                r"(\s*)(?:hash|path)\s*=", block[anchor_idx]
-            ).group(1)
-            rebuilt = list(block)
-            rebuilt.insert(anchor_idx + 1, f"{indent}{wanted}{newline}")
-            replace[idx] = rebuilt
-            log.append(
-                f"digest: excluded {filename} record for "
-                f"{', '.join(sorted(pkgs))} path {path} on arches "
-                f"{', '.join(arches)} (issue #1524)"
-            )
-    if not replace:
-        return text, log
-    out = []
-    for idx, seg in enumerate(segments):
-        if idx in replace:
-            out.extend(replace[idx])
-        else:
-            out.extend(seg[1])
-    return "".join(out), log
 
 
 # PROVENANCE lines owned by the daily sync (the TIP it merged).
@@ -3029,7 +2861,6 @@ def generate(ref_dir=None, pins=None):
     threshold_log = []
     changelog_log = []
     added_log = []
-    digest_log = []
     for flavor, data in result.items():
         for filename, text in data["files"].items():
             if filename == "python-stems.toml":
@@ -3063,8 +2894,6 @@ def generate(ref_dir=None, pins=None):
                 text = append_extra_atomic_allowed_dirs(
                     text, [d for d, _reason, _exit in EXTRA_ATOMIC_ALLOWED_DIRS]
                 )
-            text, digest_entries = apply_digest_arch_exclusions(text, filename)
-            digest_log.extend(digest_entries)
             data["files"][filename] = text
 
     kept_log = assert_kept_filters(result["opensuse"]["files"]["opensuse.toml"])
@@ -3233,15 +3062,6 @@ def generate(ref_dir=None, pins=None):
             if entry not in seen_changelog:
                 seen_changelog.add(entry)
                 provenance.append(f"#   {entry}")
-    if digest_log:
-        provenance.append("#")
-        provenance.append("# Digest records adjusted from upstream (Factory content decides;")
-        provenance.append("# see DIGEST_ARCH_EXCLUSIONS):")
-        seen_digest = set()
-        for entry in digest_log:
-            if entry not in seen_digest:
-                seen_digest.add(entry)
-                provenance.append(f"#   {entry}")
     provenance.append("#")
     provenance.append("# Kept Filters entries (whole-finding suppressions kept")
     provenance.append("# as rpmcrab's recorded decision; see KEEP_FILTERS):")
@@ -3262,7 +3082,6 @@ def generate(ref_dir=None, pins=None):
         threshold_log,
         changelog_log,
         added_log,
-        digest_log,
     )
 
 
@@ -3402,7 +3221,7 @@ def main():
         pins[m.group(1)] = (m.group(2), m.group(3))
     ref_dir = Path(args.ref_dir) if args.ref_dir else None
     try:
-        result, provenance, pruned_log, pkg_pruned_log, pie_pruned_log, files_out, dropped_log, retargeted_log, scoped_log, deduped_filters_log, threshold_log, changelog_log, added_log, digest_log = generate(
+        result, provenance, pruned_log, pkg_pruned_log, pie_pruned_log, files_out, dropped_log, retargeted_log, scoped_log, deduped_filters_log, threshold_log, changelog_log, added_log = generate(
             ref_dir=ref_dir, pins=pins
         )
     except FetchExhausted as e:
@@ -3568,8 +3387,6 @@ def main():
         print(f"retargeted: {entry}")
     for entry in added_log:
         print(f"added: {entry}")
-    for entry in digest_log:
-        print(f"digest: {entry}")
     for entry in deduped_filters_log:
         print(f"deduped: {entry}")
     for entry in threshold_log:

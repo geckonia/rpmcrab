@@ -288,10 +288,6 @@
 # implement the changelog-version check):
 #   UseVersionInChangelog: dropped 'UseVersionInChangelog = false' from opensuse/opensuse.toml
 #
-# Digest records adjusted from upstream (Factory content decides;
-# see DIGEST_ARCH_EXCLUSIONS):
-#   digest: excluded sysctl-whitelist.toml record for aaa_base path /usr/lib/sysctl.d/50-pid-max.conf on arches ix86, arm (issue #1524)
-#
 # Kept Filters entries (whole-finding suppressions kept
 # as rpmcrab's recorded decision; see KEEP_FILTERS):
 #   Filters: kept '^qa[-_]\\S+: [EWI]:' (blanket package-class filter, narrowed to the separator-shaped names (see RETARGET_FILTERS): SUSE-internal QA packages are build-service internals, not shipped product)

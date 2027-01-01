@@ -38,10 +38,10 @@ The set carries the generator's extras on top of upstream:
 `Filters` (the reference loads them from the mingw-filesystem
 packages' rpmlintrc files) and the 59 `BlockedFilters`. Its security
 data covers the varlink locations and `/usr/etc/sudoers.d`, and its
-digest records are upstream's as vendored; the generator's
-`DIGEST_ARCH_EXCLUSIONS` scopes records whose file ships only on
-some arches, applied at generation time and by the daily whitelist
-sync.
+digest records are upstream's as vendored. A whitelisted file
+that ships only on some arches is scoped by the source spec's
+`%ifarch`/`%ifnarch` `%files` guards, which `FileDigestCheck`
+reads from the source package in the same run.
 
 Three jobs keep the set current: `distro-config-sync` refreshes the
 vendored files from upstream monthly, with the `python-drift` job comparing

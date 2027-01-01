@@ -340,6 +340,22 @@ const SETS: &[Set] = &[
         contains: &[],
         lines: 0,
     },
+    // FileDigestCheck: missing-file judgement is deferred to
+    // after_checks so the source spec can prove arch scope; the
+    // overlay group in `rendered` makes the absent sibling a
+    // pending judgement, so the partitions must merge scopes and
+    // pending identically for the finding to land once.
+    Set {
+        check: "FileDigestCheck",
+        fixtures: &[
+            "pkg/inputs/sourceprobe-1.0-1.src.rpm",
+            "pkg/inputs/sourceprobe-1.0-1.noarch.rpm",
+        ],
+        contains: &[
+            "sourceprobe.noarch: E: probe-whitelisted-file-missing /usr/bin/sourceprobe-gone",
+        ],
+        lines: 1,
+    },
 ];
 
 /// The worker assignments the guard runs, for `n` tasks: all on one
@@ -370,7 +386,32 @@ fn rendered(set: &Set, assignment: &[Vec<usize>]) -> String {
         .iter()
         .map(|rel| Task::File(root.join(rel)))
         .collect();
-    let config = crate::config::load_bundled();
+    let mut config = crate::config::load_bundled();
+    if set.check == "FileDigestCheck" {
+        // The baseline carries no digest groups, so no pending
+        // missing judgement could fire: overlay a group naming the
+        // fixture package, with a present skip entry and an absent
+        // sibling the judgement must report.
+        let overlay: toml::Table = toml::from_str(
+            "[FileDigestLocation.probe]\n\
+             Locations = [\"/usr/bin\"]\n\
+             NamePatterns = [\"sourceprobe-true\"]\n\
+             [[FileDigestGroup]]\n\
+             type = \"probe\"\n\
+             package = \"sourceprobe\"\n\
+             [[FileDigestGroup.digests]]\n\
+             path = \"/usr/bin/sourceprobe-true\"\n\
+             algorithm = \"skip\"\n\
+             [[FileDigestGroup.digests]]\n\
+             path = \"/usr/bin/sourceprobe-gone\"\n\
+             algorithm = \"skip\"\n",
+        )
+        .expect("overlay config parses");
+        for (key, value) in overlay {
+            config.configuration.insert(key, value);
+        }
+        config.finalize().expect("overlay config finalizes");
+    }
     // BinariesCheck resolves undefined symbols against the host's
     // system libraries through the production constructor, so the
     // undefined-symbol count is host-dependent (226 with no system

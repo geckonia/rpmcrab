@@ -95,7 +95,7 @@ impl SpecPkg {
 /// other `%`-led line — macro definitions, conditionals (`%if`,
 /// `%ifdef`, `%else`, …), build-conditionals and bare macro
 /// invocations — is preamble content the scan reads past.
-const SECTION_HEADERS: &[&str] = &[
+pub(crate) const SECTION_HEADERS: &[&str] = &[
     "build",
     "changelog",
     "check",
@@ -697,7 +697,7 @@ fn compose_patterns(left: &[NamePattern], right: &[NamePattern]) -> Vec<NamePatt
 }
 
 /// The declared-name patterns behind [`SpecPkg::declared_name_patterns`].
-fn declared_name_patterns(lines: &[String]) -> Option<Vec<NamePattern>> {
+pub(crate) fn declared_name_patterns(lines: &[String]) -> Option<Vec<NamePattern>> {
     let (names, events) = scan_preamble(lines);
     if names.is_empty() {
         return None;
