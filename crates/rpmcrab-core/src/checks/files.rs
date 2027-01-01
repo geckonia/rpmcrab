@@ -1055,6 +1055,46 @@ fn script_is_source_data(pkg_name: &str, fname: &str) -> bool {
         && comps[4] == "src"
 }
 
+/// Whether an env-form interpreter line sits in documentation or
+/// example payload: a `%doc` row, a file in the documentation
+/// tree (`/usr/share/doc/`), or a file under an `example`,
+/// `examples`, `sample` or `samples` directory component inside
+/// the data and library trees (`/usr/share/`, `/usr/lib/`,
+/// `/usr/lib64/`, `/usr/src/`). Such a file is read or copied as
+/// an example, not installed as an entry point, so the missing
+/// interpreter dependency the env form causes is not fatal there
+/// and the finding warns. A file installed directly in a script
+/// directory is an entry point and never counts, and an example
+/// component in an entry-point tree (`/usr/libexec/`) keeps the
+/// error: the component alone does not distinguish example
+/// payload from a program's own helpers there.
+fn env_script_is_doc_example(is_doc: bool, fname: &str) -> bool {
+    let parent = fname.rsplit_once('/').map_or("", |(parent, _)| parent);
+    if matches!(
+        parent,
+        "/bin" | "/sbin" | "/usr/bin" | "/usr/sbin" | "/usr/local/bin" | "/usr/local/sbin"
+    ) {
+        return false;
+    }
+    if is_doc || fname.starts_with("/usr/share/doc/") {
+        return true;
+    }
+    let data_tree = fname.starts_with("/usr/share/")
+        || fname.starts_with("/usr/lib/")
+        || fname.starts_with("/usr/lib64/")
+        || fname.starts_with("/usr/src/");
+    if !data_tree {
+        return false;
+    }
+    let comps: Vec<&str> = fname.split('/').filter(|c| !c.is_empty()).collect();
+    if comps.len() < 2 {
+        return false;
+    }
+    comps[..comps.len() - 1]
+        .iter()
+        .any(|c| matches!(*c, "example" | "examples" | "sample" | "samples"))
+}
+
 /// One token of the small shell lexer behind
 /// `shell_script_has_top_level_return`. The lexer resolves quoting
 /// and escapes and consumes here-document bodies, so a word token's
@@ -9330,13 +9370,30 @@ impl FilesCheck {
                             if !script_is_test_data(&pkg.name, fname)
                                 && !(!is_doc && script_is_source_data(&pkg.name, fname))
                             {
-                                add_info(
-                                    out,
-                                    Level::Error,
-                                    pkg,
-                                    "env-script-interpreter",
-                                    &[fname, &interpreter, &fd.interpreter_args],
-                                );
+                                // Documentation and example
+                                // payload is read or copied, not
+                                // executed as an installed entry
+                                // point, so the env form warns
+                                // there instead of erroring:
+                                // `env_script_is_doc_example`
+                                // carries the shapes and bounds.
+                                if env_script_is_doc_example(is_doc, fname) {
+                                    add_info(
+                                        out,
+                                        Level::Warning,
+                                        pkg,
+                                        "env-script-interpreter",
+                                        &[fname, &interpreter, &fd.interpreter_args],
+                                    );
+                                } else {
+                                    add_info(
+                                        out,
+                                        Level::Error,
+                                        pkg,
+                                        "env-script-interpreter",
+                                        &[fname, &interpreter, &fd.interpreter_args],
+                                    );
+                                }
                             }
                         }
                         Ok(Some(_)) => {}
@@ -26367,6 +26424,125 @@ x /etc/sysconfig/f - - - -
                 "/usr/share/resource/data/tool.py"
             ),
             "env-script-interpreter must fire for a fused name: {lines:?}"
+        );
+    }
+
+    /// Documentation and example payload warns instead of
+    /// erroring on the env interpreter form: the file is read or
+    /// copied as an example, not installed as an entry point, so
+    /// the missing interpreter dependency is not fatal there.
+    /// Entry points and ordinary payload keep the error, and
+    /// `non-executable-script` under /usr/share/ stays an error.
+    #[test]
+    fn env_script_warns_in_doc_and_example_payload() {
+        let config = test_config();
+        let dir = tempfile::TempDir::new().expect("tmpdir");
+        let mut pkg = script_mode_pkg(
+            &dir,
+            &[
+                (
+                    "/usr/share/doc/dogtail/examples/appstartup.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/share/doc/packages/foo/tool.pl",
+                    0o100755,
+                    "Perl script, ASCII text executable",
+                    b"#!/usr/bin/env perl\n",
+                ),
+                (
+                    "/usr/share/drush/examples/drush.wrapper",
+                    0o100755,
+                    "PHP script, ASCII text executable",
+                    b"#!/usr/bin/env php\n",
+                ),
+                (
+                    "/usr/lib64/qt6/examples/webchannel/qwclient.js",
+                    0o100755,
+                    "JavaScript source, ASCII text executable",
+                    b"#!/usr/bin/env node\n",
+                ),
+                (
+                    "/usr/share/myapp/manual/tool.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/bin/tool.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/libexec/myapp/examples/tool.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/share/myapp/plugins/tool.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/share/myapp/example-tool.py",
+                    0o100755,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/env python3\n",
+                ),
+                (
+                    "/usr/share/myapp/scripts/helper.py",
+                    0o100644,
+                    "Python script, ASCII text executable",
+                    b"#!/usr/bin/python3\n",
+                ),
+            ],
+        );
+        pkg.doc_files = vec![
+            "/usr/share/myapp/manual/tool.py".to_string(),
+            // A %doc row in a script directory is still an
+            // entry point and keeps the error.
+            "/usr/bin/tool.py".to_string(),
+        ];
+        let lines = script_finding_lines(&pkg, &config);
+        for path in [
+            "/usr/share/doc/dogtail/examples/appstartup.py",
+            "/usr/share/doc/packages/foo/tool.pl",
+            "/usr/share/drush/examples/drush.wrapper",
+            "/usr/lib64/qt6/examples/webchannel/qwclient.js",
+            "/usr/share/myapp/manual/tool.py",
+        ] {
+            assert!(
+                lines.iter().any(|(n, line)| {
+                    n == "env-script-interpreter" && line.contains(": W: ") && line.contains(path)
+                }),
+                "env-script-interpreter must warn for doc/example payload {path}: {lines:?}"
+            );
+        }
+        for path in [
+            "/usr/bin/tool.py",
+            "/usr/libexec/myapp/examples/tool.py",
+            "/usr/share/myapp/plugins/tool.py",
+            "/usr/share/myapp/example-tool.py",
+        ] {
+            assert!(
+                lines.iter().any(|(n, line)| {
+                    n == "env-script-interpreter" && line.contains(": E: ") && line.contains(path)
+                }),
+                "env-script-interpreter must error for {path}: {lines:?}"
+            );
+        }
+        assert!(
+            lines.iter().any(|(n, line)| {
+                n == "non-executable-script"
+                    && line.contains(": E: ")
+                    && line.contains("/usr/share/myapp/scripts/helper.py")
+            }),
+            "non-executable-script must stay an error under /usr/share/: {lines:?}"
         );
     }
 

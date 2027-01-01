@@ -2901,6 +2901,13 @@ since = "0.4.9"
 
 [[divergence]]
 case = "global"
+check = "env-script-interpreter"
+kind = "severity"
+reason = "Deliberate severity recalibration (issue #1830): the port reports W where the reference reports E for documentation and example payload -- a %doc row, a file under /usr/share/doc/, or a file under an example, examples, sample or samples directory component inside the data and library trees (/usr/share/, /usr/lib/, /usr/lib64/, /usr/src/), with a file installed directly in a script directory and an example component in an entry-point tree such as /usr/libexec/ keeping the error. The full Tumbleweed audit (17,449 source groups, errors only) found env-script-interpreter on 249 source packages (810 findings); 89 findings on 42 source packages are documentation or example payload of this shape (the dogtail and mapserver doc examples above all), and 28 source packages fail on those findings alone. An example script is read or copied, not installed as an entry point, so the missing interpreter dependency the env form causes is not fatal there; entry points and ordinary payload keep the error, and non-executable-script is unchanged. Pinned by env_script_warns_in_doc_and_example_payload in files.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
 check = "I18NCheck"
 kind = "detail"
 reason = "Port-only in-code `--explain` descriptions for the dynamic `incorrect-i18n-tag-*` and `incorrect-locale-*` findings (one per `INCORRECT_LOCALES` entry): the reference emits these findings but ships no descriptions. Registered in code at check time."

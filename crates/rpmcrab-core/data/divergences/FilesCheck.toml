@@ -1164,3 +1164,10 @@ check = "postun-without-ldconfig"
 kind = "behaviour"
 reason = "Baselibs exemption (issue #1830): the ldconfig-less-scriptlet postun shape is exempt on generated baselibs packages (name ending -32bit or -64bit) alongside the missing-scriptlet shape, where the reference fires. Baselibs generation emits no %postun at all for those packages, so a present-but-ldconfig-less %postun there is equally outside maintainer control; the audit measured this shape only on native packages (6 findings, none -32bit), which keep firing at E. Pinned by ldconfig_baselibs_postun_is_quiet in files.rs."
 since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "env-script-interpreter"
+kind = "severity"
+reason = "Deliberate severity recalibration (issue #1830): the port reports W where the reference reports E for documentation and example payload -- a %doc row, a file under /usr/share/doc/, or a file under an example, examples, sample or samples directory component inside the data and library trees (/usr/share/, /usr/lib/, /usr/lib64/, /usr/src/), with a file installed directly in a script directory and an example component in an entry-point tree such as /usr/libexec/ keeping the error. The full Tumbleweed audit (17,449 source groups, errors only) found env-script-interpreter on 249 source packages (810 findings); 89 findings on 42 source packages are documentation or example payload of this shape (the dogtail and mapserver doc examples above all), and 28 source packages fail on those findings alone. An example script is read or copied, not installed as an entry point, so the missing interpreter dependency the env form causes is not fatal there; entry points and ordinary payload keep the error, and non-executable-script is unchanged. Pinned by env_script_warns_in_doc_and_example_payload in files.rs."
+since = "0.4.9"
