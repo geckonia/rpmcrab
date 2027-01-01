@@ -3196,6 +3196,10 @@ pub struct SpecCheck {
     depgen_disabled: bool,
     patch_fuzz_override: bool,
     section: BTreeMap<String, u32>,
+    /// Body lines of every `%clean` section, for the
+    /// superfluous-`%clean` judgement: a body doing work beyond
+    /// removing the buildroot is not superfluous.
+    clean_body: Vec<String>,
     declarative: bool,
     current_section: String,
     current_package: Option<String>,
@@ -3435,6 +3439,7 @@ impl SpecCheck {
             depgen_disabled: false,
             patch_fuzz_override: false,
             section: BTreeMap::new(),
+            clean_body: Vec::new(),
             declarative: false,
             current_section: "package".to_string(),
             current_package: None,
@@ -3542,6 +3547,400 @@ impl SpecCheck {
             .unwrap_or_default();
         if dir.is_empty() { ".".to_string() } else { dir }
     }
+}
+
+/// Whether a `%clean` body does nothing RPM's own clean logic
+/// does not already do: empty, comments and conditional
+/// directives aside, every command is an `rm` whose operands are
+/// only the buildroot. A body removing anything else -- systemd
+/// removes its generated `.lang` and debug list files beside the
+/// buildroot (rpm#3658) -- does real work and is not superfluous.
+/// Anything the scan cannot read as plain buildroot removal
+/// counts as work, so an exotic body stays quiet rather than
+/// drawing a finding it may not deserve.
+fn clean_body_is_superfluous(lines: &[String]) -> bool {
+    // Join backslash continuations into logical lines the way
+    // the shell does: the backslash and newline vanish, with no
+    // word boundary inserted, so a continuation can start the
+    // next physical line inside a word. A comment runs to the
+    // end of its physical line, so it is stripped before
+    // joining: a trailing backslash inside one continues
+    // nothing, and the command on the next line stands on its
+    // own rather than folding into the comment. Whether a `#`
+    // opens a comment therefore depends on the state the
+    // previous physical line ended in -- inside a word or a
+    // quote it is literal text -- and that state carries over.
+    let mut logical: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut state = ShellLineState::default();
+    for line in lines {
+        // Body lines keep their line terminator; only that is
+        // stripped before judging what ends the line.
+        let code = strip_shell_comment(line, &mut state);
+        let code = code.strip_suffix('\n').unwrap_or(code);
+        let code = code.strip_suffix('\r').unwrap_or(code);
+        let trimmed = code.trim();
+        // A conditional directive is one physical line: a
+        // trailing backslash on it folds nothing after it.
+        if current.is_empty()
+            && parse_directive_line(trimmed)
+                .is_some_and(|directive| ConditionalKind::classify(directive.token).is_some())
+        {
+            logical.push(trimmed.to_string());
+            state = ShellLineState::default();
+            continue;
+        }
+        // An even run of trailing backslashes is escaped pairs,
+        // not a continuation, and a backslash before trailing
+        // whitespace escapes that whitespace, not the newline:
+        // only a backslash at the very end of the line joins.
+        // Inside single quotes a backslash is literal, so it
+        // joins nothing either; the open quote itself carries
+        // the command onto the next line, newline included.
+        let trailing = code.bytes().rev().take_while(|b| *b == b'\\').count();
+        if trailing % 2 == 1 && state.quote != Some('\'') {
+            let body = &code[..code.len() - 1];
+            current.push_str(body);
+            state.word_open =
+                continuation_leaves_word_open(body, state.word_open) || state.quote.is_some();
+        } else if state.quote.is_some() {
+            current.push_str(code);
+            current.push('\n');
+            state.word_open = true;
+        } else {
+            current.push_str(code);
+            logical.push(std::mem::take(&mut current));
+            state = ShellLineState::default();
+        }
+    }
+    if !current.is_empty() {
+        logical.push(current);
+    }
+    logical.iter().all(|line| {
+        let line = line.trim();
+        if line.is_empty() {
+            return true;
+        }
+        // Conditional directives structure the body; the commands
+        // under them are judged on their own lines. The shared
+        // conditional parser classifies the directive token, so
+        // every form in rpm's family (`%ifarch`, `%ifos`, the
+        // `%elif` forms, ...) counts, whatever whitespace
+        // separates it from its arguments.
+        if parse_directive_line(line)
+            .is_some_and(|directive| ConditionalKind::classify(directive.token).is_some())
+        {
+            return true;
+        }
+        line.split(';')
+            .flat_map(|part| part.split("&&"))
+            .flat_map(|part| part.split("||"))
+            .all(clean_command_is_superfluous)
+    })
+}
+
+/// The shell state a physical line of a `%clean` body ends in,
+/// carried into the next line when a continuation or an open
+/// quote joins them: the quote still open, if any, and whether
+/// the line ended inside a word, so a `#` opening the next
+/// line is literal text rather than a comment.
+#[derive(Default)]
+struct ShellLineState {
+    quote: Option<char>,
+    word_open: bool,
+}
+
+/// Whether the text before a continuation backslash ends
+/// inside a word: its last character is neither unescaped
+/// whitespace nor an operator a comment can follow, or it is
+/// escaped (`\ ` keeps the word open). An empty body -- a
+/// line holding only the continuation -- keeps the state the
+/// line before it ended in.
+fn continuation_leaves_word_open(body: &str, was_open: bool) -> bool {
+    let Some(last) = body.chars().last() else {
+        return was_open;
+    };
+    let escaped = body[..body.len() - last.len_utf8()]
+        .bytes()
+        .rev()
+        .take_while(|b| *b == b'\\')
+        .count()
+        % 2
+        == 1;
+    escaped || !matches!(last, ' ' | '\t' | ';' | '&' | '|' | '(' | ')')
+}
+
+/// The line up to its shell comment: a `#` at the start of a
+/// word, outside quotes, comments out the rest of the physical
+/// line. A `#` inside a word or quotes (`%{buildroot}#x`,
+/// `"# note"`, `${#var}`) is literal text, and an escaped `\#`
+/// starts no comment either. `state` carries the quote and
+/// word-boundary context in from the previous physical line
+/// and takes the quote this line ends in back out.
+fn strip_shell_comment<'a>(line: &'a str, state: &mut ShellLineState) -> &'a str {
+    let mut quote: Option<char> = state.quote;
+    // A line opening inside a word has a word character before
+    // it, so a leading `#` is literal; whitespace or an
+    // operator before a later `#` still opens a comment.
+    let mut prev: Option<char> = state.word_open.then_some('x');
+    let mut chars = line.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            // Single quotes take no escapes.
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if c == '\\' {
+                    chars.next();
+                } else if c == '"' {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\\' => {
+                    chars.next();
+                }
+                '\'' | '"' => quote = Some(c),
+                '#' if prev
+                    .is_none_or(|p| matches!(p, ' ' | '\t' | ';' | '&' | '|' | '(' | ')')) =>
+                {
+                    state.quote = None;
+                    return &line[..i];
+                }
+                _ => {}
+            },
+        }
+        prev = Some(c);
+    }
+    state.quote = quote;
+    line
+}
+
+/// One command of a `%clean` body: an `rm` of the buildroot only,
+/// in its plain and conditional-macro spellings, or a no-op
+/// fallback (`:`/`true`) behind one. A redirection counts only
+/// when it is known harmless -- discarding output to
+/// `/dev/null`, or duping/closing a descriptor: a redirection to
+/// a real file creates or truncates it, which is work beyond
+/// removing the buildroot, glued to the operand
+/// (`%{buildroot}>cleanup.log`) or standing apart alike.
+fn clean_command_is_superfluous(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() || command == ":" || command == "true" {
+        return true;
+    }
+    // `%{?buildroot:<command>}` runs the command only when the
+    // buildroot macro is set; judge the command inside.
+    let command = match command
+        .strip_prefix("%{?buildroot:")
+        .and_then(|inner| inner.strip_suffix('}'))
+    {
+        Some(inner) => inner.trim(),
+        None => command,
+    };
+    let parts = clean_command_parts(command);
+    let mut parts = parts.iter();
+    match parts.next() {
+        Some(CleanPart::Word(word))
+            if matches!(word.as_str(), "rm" | "%__rm" | "%{__rm}" | "/bin/rm") => {}
+        _ => return false,
+    }
+    let mut options_done = false;
+    while let Some(part) = parts.next() {
+        match part {
+            CleanPart::Word(word) => {
+                let word = strip_token_quotes(word);
+                if !options_done && word == "--" {
+                    options_done = true;
+                    continue;
+                }
+                // A flag carries a letter or a long name: a bare
+                // `-` is an operand naming a file, and after `--`
+                // every word is an operand.
+                let flag = !options_done && word.len() > 1 && word.starts_with('-');
+                if !flag
+                    && !matches!(
+                        word,
+                        "%{buildroot}"
+                            | "%buildroot"
+                            | "%{?buildroot}"
+                            | "$RPM_BUILD_ROOT"
+                            | "${RPM_BUILD_ROOT}"
+                            | "%{buildroot}/"
+                            | "$RPM_BUILD_ROOT/"
+                            | "%{buildroot}/*"
+                            | "$RPM_BUILD_ROOT/*"
+                    )
+                {
+                    return false;
+                }
+            }
+            CleanPart::Redirect { op, target } => {
+                // A standalone operator takes the next word as
+                // its target; a missing or non-word target is
+                // not a shape this scan can call harmless.
+                let target = match target {
+                    Some(target) => target.as_str(),
+                    None => match parts.next() {
+                        Some(CleanPart::Word(word)) => word.as_str(),
+                        _ => return false,
+                    },
+                };
+                if !clean_redirect_is_harmless(op, target) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether a redirection does nothing beyond discarding output
+/// or rearranging descriptors: its target is `/dev/null`, or a
+/// descriptor dup/close (`2>&1`, `>&-`). A here-document,
+/// here-string or read/write open is never harmless here, and
+/// neither is a target this scan cannot read as one of those.
+fn clean_redirect_is_harmless(op: &str, target: &str) -> bool {
+    let target = strip_token_quotes(target);
+    // The operator without its descriptor prefix (`2>`, `&>>`).
+    let op = op.trim_start_matches(|c: char| c.is_ascii_digit());
+    let op = op.strip_prefix('&').unwrap_or(op);
+    match op {
+        ">&" | "<&" => {
+            target == "/dev/null"
+                || target == "-"
+                || (!target.is_empty() && target.bytes().all(|b| b.is_ascii_digit()))
+        }
+        ">" | ">>" | ">|" | "<" => target == "/dev/null",
+        _ => false,
+    }
+}
+
+/// One part of a `%clean` command: a word, or a redirection
+/// operator with its target when the target is glued to it
+/// (`2>/dev/null`); a standalone operator (`> /dev/null`) leaves
+/// the target as the following word.
+enum CleanPart {
+    Word(String),
+    Redirect { op: String, target: Option<String> },
+}
+
+/// Split a `%clean` command into words and redirections the way
+/// the shell does: a redirection operator ends the word before
+/// it even when glued to it (`%{buildroot}>cleanup.log` is the
+/// operand, the operator and its target), quoted text is one
+/// word with its quotes kept, and a `#` at the start of a word
+/// opens a comment. Anything else shell-shaped (`|`, a lone
+/// `&`) stays a word of its own, which the caller then reads as
+/// work it cannot call plain buildroot removal.
+fn clean_command_parts(command: &str) -> Vec<CleanPart> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut parts = Vec::new();
+    let mut word = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, ' ' | '\t') {
+            if !word.is_empty() {
+                parts.push(CleanPart::Word(std::mem::take(&mut word)));
+            }
+            i += 1;
+            continue;
+        }
+        if c == '#' && word.is_empty() {
+            break;
+        }
+        if c == '\'' || c == '"' {
+            // Quoted text joins the word, quotes included; a
+            // redirection inside quotes is literal text.
+            word.push(c);
+            i += 1;
+            while i < chars.len() && chars[i] != c {
+                if c == '"' && chars[i] == '\\' && i + 1 < chars.len() {
+                    word.push(chars[i]);
+                    i += 1;
+                }
+                word.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() {
+                word.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        // `&>`/`&>>` redirect both streams; a lone `&` or `|`
+        // is a word the caller rejects.
+        let amp_redirect = c == '&' && chars.get(i + 1) == Some(&'>');
+        if c == '>' || c == '<' || amp_redirect {
+            // A word of digits alone before the operator is its
+            // descriptor prefix (`2>`); any other word ends here.
+            let mut op = String::new();
+            if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
+                op.push_str(&word);
+                word.clear();
+            } else if !word.is_empty() {
+                parts.push(CleanPart::Word(std::mem::take(&mut word)));
+            }
+            if amp_redirect {
+                op.push('&');
+                i += 1;
+            }
+            // The operator itself: the longest of the shell's
+            // forms starting here.
+            let rest: String = chars[i..].iter().take(3).collect();
+            let op_len = if rest.starts_with("<<<") {
+                3
+            } else if ["<<", ">>", ">&", "<&", "<>", ">|"]
+                .iter()
+                .any(|form| rest.starts_with(form))
+            {
+                2
+            } else {
+                1
+            };
+            op.extend(&chars[i..i + op_len]);
+            i += op_len;
+            // A glued target runs to the next whitespace or
+            // operator; quoted target text keeps its quotes.
+            let mut target = String::new();
+            while i < chars.len() {
+                let t = chars[i];
+                if t.is_whitespace() || matches!(t, '>' | '<' | '|' | '&' | ';') {
+                    break;
+                }
+                if t == '\'' || t == '"' {
+                    target.push(t);
+                    i += 1;
+                    while i < chars.len() && chars[i] != t {
+                        target.push(chars[i]);
+                        i += 1;
+                    }
+                    if i < chars.len() {
+                        target.push(chars[i]);
+                        i += 1;
+                    }
+                    continue;
+                }
+                target.push(t);
+                i += 1;
+            }
+            parts.push(CleanPart::Redirect {
+                op,
+                target: (!target.is_empty()).then_some(target),
+            });
+            continue;
+        }
+        word.push(c);
+        i += 1;
+    }
+    if !word.is_empty() {
+        parts.push(CleanPart::Word(word));
+    }
+    parts
 }
 
 /// The grounds on which a payload spec's file name is consistent
@@ -3713,7 +4112,9 @@ impl Check for SpecCheck {
                 }
             }
         }
-        if self.section.get("clean").copied().unwrap_or(0) > 0 {
+        if self.section.get("clean").copied().unwrap_or(0) > 0
+            && clean_body_is_superfluous(&self.clean_body)
+        {
             self.info(out, pkg, Level::Error, "superfluous-%clean-section", &[]);
         }
         if self.section.get("changelog").copied().unwrap_or(0) > 1 {
@@ -3792,6 +4193,7 @@ impl Check for SpecCheck {
         self.depgen_disabled = false;
         self.patch_fuzz_override = false;
         self.section.clear();
+        self.clean_body.clear();
         self.declarative = false;
         self.current_section = "package".to_string();
         self.current_package = None;
@@ -4187,6 +4589,9 @@ impl SpecCheck {
             // rather than on the next body line.
             self.flush_manual_strip(pkg, out);
             return;
+        }
+        if self.current_section == "clean" {
+            self.clean_body.push(line.to_string());
         }
         self.checkline_copyright_comment(line);
         self.note_body_line(pkg, line);
@@ -13168,6 +13573,111 @@ make install
             comment[0].contains("E: macro-in-comment %{version}"),
             "unexpected: {comment:?}"
         );
+    }
+
+    #[test]
+    fn superfluous_clean_only_when_body_is_buildroot_removal() {
+        // systemd keeps %clean to remove generated files beside the
+        // buildroot (rpm#3658); that body does work RPM's own clean
+        // logic does not, so it is not superfluous.
+        for spec in [
+            "Name: foo\n%clean\nrm -rf \\\n    $RPM_BUILD_ROOT \\\n    %{name}.lang \\\n    debugfiles.list\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}\nrm -f generated.list\n%files\n",
+            // A redirection to a real file creates or truncates
+            // it: work beyond removing the buildroot, glued to
+            // the operand or standing apart alike.
+            "Name: foo\n%clean\nrm -rf %{buildroot} 2>cleanup.log\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}>cleanup.log\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} > cleanup.log\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} >>cleanup.log\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} &>cleanup.log\n%files\n",
+            // A comment does not continue onto the next line: a
+            // trailing backslash inside one folds nothing, so the
+            // removal after it is real work, whether the comment
+            // stands alone, trails the buildroot removal, or
+            // trails a conditional directive.
+            "Name: foo\n%clean\n# generated files \\\nrm -f generated.list\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} # generated files \\\nrm -f generated.list\n%files\n",
+            "Name: foo\n%clean\n%ifarch x86_64 # generated files \\\nrm -f generated.list\n%endif\n%files\n",
+            // A quoted `#` is operand text, not a comment.
+            "Name: foo\n%clean\nrm -rf %{buildroot} \"# generated files\"\n%files\n",
+            // A continuation can start the next physical line
+            // inside a word: the `#` there is operand text, not
+            // a comment, whether the word is bare, quoted, or
+            // held open by an escaped space, and a quote left
+            // open across a plain newline keeps it literal too.
+            "Name: foo\n%clean\nrm -rf %{buildroot}\\\n#foo\n%files\n",
+            "Name: foo\n%clean\nrm -rf \"%{buildroot}\\\n#foo\"\n%files\n",
+            "Name: foo\n%clean\nrm -rf \"%{buildroot}\n#foo\"\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}\\ \\\n#foo\n%files\n",
+            // The suffix starting the continuation line joins
+            // the word whatever it is: a second buildroot
+            // spelling is one longer operand, a quoted word
+            // keeps its suffix, and an operator starting the
+            // line still separates the command after it. Inside
+            // single quotes the backslash is literal, and a `#`
+            // after a redirection operator is no harmless
+            // target.
+            "Name: foo\n%clean\nrm -rf %{buildroot}\\\n%{buildroot}\n%files\n",
+            "Name: foo\n%clean\nrm -rf \"%{buildroot}\"\\\n#foo\n%files\n",
+            "Name: foo\n%clean\nrm -rf '%{buildroot}\\\n#foo'\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} 2>\\\n#foo\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}\\\n; rm -f generated.list\n%files\n",
+            // A backslash before trailing whitespace escapes
+            // that whitespace, not the newline, and a conditional
+            // directive line folds nothing after it: the removal
+            // on the next line stands on its own either way.
+            "Name: foo\n%clean\nrm -rf \\ \n%{buildroot}\n%files\n",
+            "Name: foo\n%clean\n%ifarch x86_64\nrm -rf %{buildroot}\n%endif#c \\\nrm -f generated.list\n%files\n",
+            // Shell whitespace is space and tab: a non-breaking
+            // space before `#` keeps it inside the operand.
+            "Name: foo\n%clean\nrm -rf %{buildroot}\u{a0}# note \\\nrm -f generated.list\n%files\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "superfluous-%clean-section"),
+                "spec: {spec:?} unexpected: {results:?}"
+            );
+        }
+        for spec in [
+            "Name: foo\n%clean\nrm -rf %{buildroot}\n%files\n",
+            "Name: foo\n%clean\n%{?buildroot:%__rm -rf \"%{buildroot}\"}\n%files\n",
+            "Name: foo\n%clean\n%files\n",
+            "Name: foo\n%clean\nrm -rf \\\n    $RPM_BUILD_ROOT \\\n    %{buildroot}\n%files\n",
+            // Conditional directives structure the body whatever
+            // their form or separator; the removal under them is
+            // still only buildroot removal.
+            "Name: foo\n%clean\n%ifarch x86_64\nrm -rf %{buildroot}\n%endif\n%files\n",
+            "Name: foo\n%clean\n%ifnarch x86_64\nrm -rf %{buildroot}\n%else\nrm -rf $RPM_BUILD_ROOT\n%endif\n%files\n",
+            "Name: foo\n%clean\n%if\t1\nrm -rf %{buildroot}\n%endif\n%files\n",
+            "Name: foo\n%clean\n%ifos linux\nrm -rf %{buildroot}\n%elifos darwin\nrm -rf %{buildroot}\n%endif\n%files\n",
+            // A redirection that only discards output or dups a
+            // descriptor creates nothing.
+            "Name: foo\n%clean\nrm -rf %{buildroot} 2>/dev/null\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} >/dev/null 2>&1\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} > /dev/null\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}>/dev/null\n%files\n",
+            // An inline comment after the buildroot removal, and
+            // a comment whose trailing backslash folds nothing,
+            // leave only buildroot removal behind.
+            "Name: foo\n%clean\nrm -rf %{buildroot} # remove the buildroot\n%files\n",
+            "Name: foo\n%clean\n# generated files \\\nrm -rf %{buildroot}\n%files\n",
+            "Name: foo\n%clean\nrm -rf \\\n    %{buildroot} # remove the buildroot\n%files\n",
+            // A continuation after whitespace leaves the next
+            // line at a word boundary, so a `#` there does open
+            // a comment; a continuation inside a word joins the
+            // word without inserting a boundary.
+            "Name: foo\n%clean\nrm -rf %{buildroot} \\\n# remove the buildroot\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildro\\\not}\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot}\\\n # remove the buildroot\n%files\n",
+            "Name: foo\n%clean\nrm -rf %{buildroot} &&\\\nrm -rf $RPM_BUILD_ROOT\n%files\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                has(&results, "superfluous-%clean-section"),
+                "spec: {spec:?} missing: {results:?}"
+            );
+        }
     }
 
     /// The unclosed-`%if` spec the dedup tests below parse: the
