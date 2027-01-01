@@ -22,8 +22,10 @@ The checked-in files are the build's source of truth; this script runs by hand
 and in CI (drift check + monthly refresh), never at build time.
 
 Upstream remains the owner of these configs until rpmlint is fully superseded:
-the monthly ``distro-config-sync`` CI job opens a refresh PR when upstream
-moves, and the ``python-drift`` CI job fails when the vendored copies
+the monthly ``distro-config-sync`` CI job opens a refresh PR when a
+refresh changes the vendored content (upstream movement that leaves the
+generated configs identical produces no diff and no PR), and the
+``python-drift`` CI job fails when the vendored copies
 diverge from what this script produces at the pinned SHAs.
 
 Usage:
@@ -43,6 +45,11 @@ Usage:
                  as infrastructure rather than drift.
     --refresh    resolve PINS to the latest upstream commits, persist them
                  into the PINS constant above, and regenerate (monthly job).
+                 When the regenerated configs match the checked-in copies
+                 and only the pin SHA/date lines would move, nothing is
+                 written: a pin-only diff is pointless, the old pins still
+                 describe the checked-in content exactly, and the next
+                 refresh carrying a real content change advances them.
     --ref-dir    use a local rpmlint checkout instead of fetching from
                  GitHub (the pinned SHA must exist in it).
     --pin        override a pinned SHA for the refresh workflow; DATE is the
@@ -3182,6 +3189,65 @@ def rewrite_pins(script_path, pins):
     script_path.write_text(text, encoding="utf-8")
 
 
+# PROVENANCE pin lines: "# <flavor>: <branch> @ <sha> (<date>)" and the
+# sync-owned "# <flavor>-whitelists: ..." twin. A refresh whose only
+# provenance change is these lines has changed no content.
+_PIN_PROVENANCE_RE = re.compile(
+    r"^# [a-z]+(?:-whitelists)?: \S+ @ [0-9a-f]{40} \(\d{4}-\d{2}-\d{2}\)$"
+)
+
+
+def _provenance_without_pins(text):
+    return "\n".join(
+        line for line in text.splitlines()
+        if not _PIN_PROVENANCE_RE.match(line)
+    )
+
+
+def refresh_is_noop(result, provenance, files):
+    """True when writing this refresh would only advance the pins.
+
+    Every generated config matches its checked-in copy, the generated
+    manifest matches, no stale file/directory would be deleted, and
+    PROVENANCE differs only in its pin SHA/date lines. Advancing the
+    pins then is a date-only diff and a pointless refresh PR: the old
+    pins still describe the checked-in content exactly, so they stay
+    until a refresh carries a real content change. A missing config,
+    manifest or PROVENANCE file is not a no-op — the write path
+    recreates it. Pin lines themselves are not validated here:
+    --check and the sync workflow fail loud on a missing pin.
+    """
+    have_prov = DISTRO_DIR / "PROVENANCE"
+    if not have_prov.exists() or not GENERATED_RS.exists():
+        return False
+    if _provenance_without_pins(provenance) != _provenance_without_pins(
+        have_prov.read_text(encoding="utf-8")
+    ):
+        return False
+    if GENERATED_RS.read_text(encoding="utf-8") != emit_rs(files):
+        return False
+    for flavor, data in result.items():
+        flavor_dir = DISTRO_DIR / flavor
+        if not flavor_dir.is_dir():
+            return False
+        for existing in flavor_dir.glob("*.toml"):
+            if existing.name not in data["files"]:
+                return False
+        for filename, text in data["files"].items():
+            have = flavor_dir / filename
+            if not have.exists() or have.read_text(encoding="utf-8") != text:
+                return False
+    if DISTRO_DIR.exists():
+        for existing in DISTRO_DIR.iterdir():
+            if (
+                existing.is_dir()
+                and existing.name not in result
+                and not (existing / "PROVENANCE").exists()
+            ):
+                return False
+    return True
+
+
 # Dedicated exit code for a run that could not generate because a live
 # upstream fetch was exhausted (FetchExhausted): distinct from 0 (clean),
 # 1 (drift, and every other failure) and 2 (argparse misuse), so the
@@ -3231,6 +3297,19 @@ def main():
             file=sys.stderr,
         )
         return EXIT_FETCH_EXHAUSTED
+
+    if args.refresh and not args.check and refresh_is_noop(
+        result, provenance, files_out
+    ):
+        # Upstream moved, generated content did not: writing would
+        # advance only the pin SHA/date lines, and the monthly job
+        # would open a refresh PR differing only in date. Leave the
+        # tree untouched; the pins advance with the next real change.
+        print(
+            "refresh: generated configs unchanged; "
+            "pins left as-is (no pin-only diff)"
+        )
+        return 0
 
     if args.refresh:
         # The refresh PR must carry the final pins: --check regenerates from
