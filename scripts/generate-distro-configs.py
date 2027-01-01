@@ -117,8 +117,10 @@ PINS = {
 # The vendored file set (configs/openSUSE/*.toml at the pinned SHA).
 # Upstream's scoring.toml and scoring-strict.override.toml are deliberately
 # not vendored (issue #699): shipped configs carry no badness — severity is
-# decided at the emission sites. Users who want a [Scoring] table can still
-# drop one into their XDG config dir or pass it with -c.
+# decided at the emission sites. The loader also skips those two file names
+# on the XDG autoload path, so a co-installed rpmlint cannot re-promote
+# calibrated warnings; users who want a [Scoring] table can put it in
+# another XDG config file or pass a scoring file explicitly with -c.
 FILES = {
     "opensuse": [
         "cron-whitelist.toml",

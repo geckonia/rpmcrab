@@ -352,7 +352,12 @@ completion, so the unreadable input is the load-bearing fact.
   later files. This is why `Checks` accumulates to 43. A scalar where a list
   key is expected is a fatal configuration error, not a silent empty list.
 - Autoloading disabled by `CONFIG_DISABLE_AUTOLOADING` and
-  `PYTEST_XDIST_TESTRUNUID`.
+  `PYTEST_XDIST_TESTRUNUID`. Upstream's scoring files (`scoring.toml`,
+  `scoring-strict.override.toml`) are skipped on the autoload path, with a
+  stderr warning: shipped configs carry no `[Scoring]` table (§4.9), and a
+  co-installed rpmlint's copies in the XDG config dir would silently
+  re-promote calibrated warnings to errors. An explicit `-c/--config`
+  naming one still loads it.
 
 ### 4.8 `rpmlintrc`
 
@@ -398,7 +403,8 @@ inert — **configured badness only ever promotes** (the reference
 downgrades an `E` to `W` at `Scoring` 0; rpmcrab does not). Findings
 not in `[Scoring]` keep their emitted level. `--strict` likewise only
 promotes (W/I print as `E`). Shipped configurations carry no
-`[Scoring]` entries.
+`[Scoring]` entries, and upstream's scoring files are not autoloaded
+(§4.7), so a finding's default level is its emitted level.
 
 **`[SeverityOverrides]`** (finding name → `E`/`W`/`I` or long form, case-insensitive; upstream rpmlint#1335, no 2.10.0 counterpart) is the final word on a finding's level, applied **after** scoring and strict promotion:
 - The override rewrites the level only, in either direction.

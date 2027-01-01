@@ -711,6 +711,22 @@ fn read_flavor_key(path: &Path) -> FlavorRead {
     }
 }
 
+/// Upstream rpmlint's scoring files. The shipped configs carry no
+/// `[Scoring]` table (issue #699) — severity is decided at the emission
+/// sites — so these files are not vendored, and autoloading a
+/// co-installed rpmlint's copies from the XDG config dir would silently
+/// re-promote calibrated warnings (a lowercase summary initial, a stray
+/// executable bit) to errors in an OBS build root. They are skipped on
+/// the autoload path only: an explicit `-c/--config` naming one loads
+/// it, and a `[Scoring]` table in any other file still applies.
+const AUTOLOAD_SKIPPED_SCORING_FILES: &[&str] = &["scoring.toml", "scoring-strict.override.toml"];
+
+/// Whether `path` is one of upstream's scoring files, by file name.
+fn is_autoload_skipped_scoring_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| AUTOLOAD_SKIPPED_SCORING_FILES.iter().any(|f| name == *f))
+}
+
 /// The env-independent core of [`load`], so tests can drive it without
 /// process-global environment races.
 fn load_inner(
@@ -722,12 +738,26 @@ fn load_inner(
     let mut entries: Vec<(bool, String, Layer)> =
         vec![(true, "<builtin>".to_string(), Layer::Bundled)];
 
+    // Warnings raised before the `Config` exists (the autoload skip
+    // below and the flavor pre-pass); they become the head of
+    // `cfg.load_warnings`, ahead of the ones `finalize` records,
+    // preserving emission order.
+    let mut early_warnings: Vec<String> = Vec::new();
+
     if autoload {
         // reversed(xdg_config_dirs): least-preferred first.
         for dir in xdg_dirs.iter().rev() {
             let confdir = dir.join("rpmlint");
             if confdir.is_dir() {
                 for p in glob_toml(&confdir, true, true) {
+                    if is_autoload_skipped_scoring_file(&p) {
+                        early_warnings.push(format!(
+                            "warning: ignoring autoloaded scoring config {}; \
+                             pass it with -c/--config to apply it",
+                            p.display()
+                        ));
+                        continue;
+                    }
                     entries.push((false, p.display().to_string(), Layer::File(p)));
                 }
             }
@@ -744,11 +774,6 @@ fn load_inner(
             entries.push((false, path.display().to_string(), Layer::File(path.clone())));
         }
     }
-
-    // Warnings raised before the `Config` exists (the flavor pre-pass
-    // below); they become the head of `cfg.load_warnings`, ahead of the
-    // ones `finalize` records, preserving emission order.
-    let mut early_warnings: Vec<String> = Vec::new();
 
     // The vendored distro config is part of autoloading: it is the distro
     // package's XDG config shipped in the binary. `load_bundled` and
@@ -1593,13 +1618,77 @@ mod tests {
     }
 
     #[test]
+    fn xdg_scoring_tables_are_not_autoloaded() {
+        // The shipped configs carry no [Scoring] table (issue #699):
+        // severity is decided at the emission sites, so
+        // summary-not-capitalized and spurious-executable-perm print
+        // as warnings. A co-installed rpmlint leaves its scoring.toml
+        // in the XDG config dir, and autoloading it would silently
+        // re-promote those calibrated warnings to errors in an OBS
+        // build root (issue #1830). The upstream scoring files are
+        // therefore skipped on the autoload path; an explicit
+        // -c/--config naming one still loads it, and a [Scoring]
+        // table in any other autoloaded file still applies.
+        let tmp = tempfile::tempdir().unwrap();
+        let rpmlint_dir = tmp.path().join("xdg").join("rpmlint");
+        std::fs::create_dir_all(&rpmlint_dir).unwrap();
+        std::fs::write(
+            rpmlint_dir.join("scoring.toml"),
+            "[Scoring]\nsummary-not-capitalized = 20\nspurious-executable-perm = 50",
+        )
+        .unwrap();
+        std::fs::write(
+            rpmlint_dir.join("scoring-strict.override.toml"),
+            "[Scoring]\nsummary-ended-with-dot = 20",
+        )
+        .unwrap();
+        let cfg = load_inner(&[], &[tmp.path().join("xdg")], true).unwrap();
+        assert!(
+            cfg.scoring.is_empty(),
+            "autoloaded scoring tables must not promote findings: {:?}",
+            cfg.scoring
+        );
+        assert!(
+            cfg.conf_files
+                .iter()
+                .all(|f| !f.ends_with("scoring.toml")
+                    && !f.ends_with("scoring-strict.override.toml")),
+            "skipped scoring files are not loaded configs: {:?}",
+            cfg.conf_files
+        );
+        assert!(
+            cfg.load_warnings.iter().any(|w| w.contains("scoring.toml")),
+            "the skip is announced, not silent: {:?}",
+            cfg.load_warnings
+        );
+
+        // Explicit -c is the operator asking for the table by name.
+        // Autoload stays on, as in the real CLI run the warning above
+        // points at: the XDG copy is skipped with its warning, and the
+        // explicitly named copy still applies.
+        let explicit = rpmlint_dir.join("scoring.toml");
+        let cfg = load_inner(&[explicit], &[tmp.path().join("xdg")], true).unwrap();
+        assert_eq!(
+            cfg.scoring.get("summary-not-capitalized"),
+            Some(&toml::Value::Integer(20))
+        );
+        assert!(
+            cfg.load_warnings
+                .iter()
+                .any(|w| w.contains("scoring-strict.override.toml")),
+            "the strict file's skip is announced too: {:?}",
+            cfg.load_warnings
+        );
+    }
+
+    #[test]
     fn override_config_replaces_checks_list() {
         let tmp = tempfile::tempdir().unwrap();
         let rpmlint_dir = tmp.path().join("xdg").join("rpmlint");
         std::fs::create_dir_all(&rpmlint_dir).unwrap();
         std::fs::write(rpmlint_dir.join("opensuse.toml"), "Checks = [\"A\", \"B\"]").unwrap();
         std::fs::write(
-            rpmlint_dir.join("scoring-strict.override.toml"),
+            rpmlint_dir.join("checks.override.toml"),
             "Checks = [\"Only\"]",
         )
         .unwrap();

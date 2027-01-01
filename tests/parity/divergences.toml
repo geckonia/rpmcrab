@@ -5667,6 +5667,14 @@ since = "0.4.1"
 
 [[divergence]]
 case = "global"
+check = "config"
+kind = "behaviour"
+reason = "Upstream rpmlint's scoring files (scoring.toml, scoring-strict.override.toml) are skipped on the XDG autoload path, with a stderr warning naming the file; the reference autoloads them like any other config. Shipped rpmcrab configs carry no [Scoring] table (issue #699), so severity is decided at the emission sites: summary-not-capitalized and spurious-executable-perm emit at W. In the full Tumbleweed audit (issue #1830) both printed as E on 163 and 550 source packages respectively only because the audit container had rpmlint's /etc/xdg/rpmlint/scoring.toml installed and rpmcrab autoloaded it (summary-not-capitalized = 20, spurious-executable-perm = 50 promote W to E); with the file skipped they stay warnings, which is the calibrated default. An explicit -c/--config naming a scoring file still loads it, and a [Scoring] table in any other autoloaded file still applies, so the promotion override remains available to an operator who asks for it by name. Pinned by xdg_scoring_tables_are_not_autoloaded in config.rs."
+since = "0.4.9"
+upstream = "https://github.com/geckonia/rpmcrab/issues/1830"
+
+[[divergence]]
+case = "global"
 check = "finding-line"
 kind = "behaviour"
 reason = "Deliberate output-contract break (issue #699, superseding the #289 D7 / #595 decision): the text renderer shows no (Badness: N) column at all, because rpmcrab no longer computes a badness number. #595 had shown the column whenever badness > 0 (the reference shows it only when N > 1, filter.py); #699 removed the value itself -- it is not stored on findings, not rendered, not totalled, and the JSON finding carries no badness field. The filter-match string (DESIGN §4.2) is unchanged: it never carried the column on either side."
