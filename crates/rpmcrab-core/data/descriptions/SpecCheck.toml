@@ -258,11 +258,15 @@ against an SLE release. Such guards need a human audit: check whether
 the guarded code is still needed and whether the version is still right.
 """
 suse-version-gt-guard="""
-A bare `>` comparison against `%suse_version`, `%sle_version` or
-`%sles_version` silently excludes the named release itself: `%if
-%{suse_version} > 1600` is false on openSUSE 16.0, so the guarded
-code never applies there. Use `>=` when the named release should be
-included.
+A bare `>` comparison against the current `%suse_version` series,
+`%sle_version` or `%sles_version` silently excludes the named
+release itself: `%if %{suse_version} > 1600` is false on openSUSE
+16.0, so the guarded code never applies there. Use `>=` when the
+named release should be included. For `%suse_version` only
+thresholds in 1600-1699 warn: `> 1500` is the legitimate SLE 15
+split while SLE 15 is still supported, and 1501-1599 stay quiet
+too. `%sle_version` and `%sles_version` have no such exception:
+`%{sle_version} > 15` still warns.
 """
 parse-time-construct-in-tag="""
 A preamble tag value contains a parse-time construct -- `%(...)`,

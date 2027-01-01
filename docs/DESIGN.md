@@ -159,7 +159,9 @@ case or an explicit ledger entry):
   and new `W: dead-configure-flag` from known-dead `%configure` flags,
   and new `W: obsolete-scriptlet-macro` from obsolete desktop/mime/icon-cache
   scriptlet macros, and new `W: suse-version-gt-guard` from bare `>`
-  guards on `%suse_version` / `%sle_version` / `%sles_version`, and new
+  guards on the current `%suse_version` series (1600-1699) and on
+  `%sle_version` / `%sles_version` (the SLE 15 `> 1500` split stays
+  quiet while SLE 15 is supported), and new
   `W: parse-time-construct-in-tag` from parse-time constructs in preamble
   tag values and `%include` directives, and new `E: buildroot-write-in-check`
   from buildroot mutations in `%check`, and new `W:

@@ -46,7 +46,8 @@
 //! `dead-configure-flag` for known-dead `%configure` flags,
 //! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
 //! scriptlet macros, `suse-version-gt-guard` for bare `>`
-//! guards on `%suse_version` / `%sle_version` / `%sles_version`,
+//! guards on the current `%suse_version` series and on
+//! `%sle_version` / `%sles_version`,
 //! and `parse-time-construct-in-tag` for parse-time constructs in
 //! preamble tag values, and `buildroot-write-in-check` for
 //! buildroot mutations in `%check`, and
@@ -5773,21 +5774,39 @@ impl SpecCheck {
                 &[&detail],
             );
         }
-        // A bare `>` guard excludes the named release itself:
-        // `%if %{suse_version} > 1600` is false on 16.0, so the guarded
-        // code never applies there. A commented-out guard is not a guard.
-        if !line.trim_start().starts_with('#') && caps.name("op").map(|m| m.as_str()) == Some(">") {
-            let gt_detail = format!(
-                "> {}",
-                caps.name("version").map(|m| m.as_str()).unwrap_or("")
-            );
-            self.info(
-                out,
-                pkg,
-                Level::Warning,
-                "suse-version-gt-guard",
-                &[&gt_detail],
-            );
+        // A bare `>` guard against the current series excludes the
+        // named release itself: `%if %{suse_version} > 1600` is false
+        // on 16.0, so the guarded code never applies there. Thresholds
+        // at or below the SLE 15 boundary stay quiet: `> 1500` is the
+        // legitimate SLE 15 split while SLE 15 is still supported, and
+        // ancient thresholds are the obsolete check above. A
+        // commented-out guard is not a guard. A compound line fires
+        // once, naming the first suspect comparison.
+        if !line.trim_start().starts_with('#') {
+            let suspect = self
+                .suse_version_re
+                .captures_iter(line)
+                .filter_map(Result::ok)
+                .find(|caps| {
+                    caps.name("op").map(|m| m.as_str()) == Some(">")
+                        && caps
+                            .name("version")
+                            .and_then(|m| m.as_str().parse::<i64>().ok())
+                            .is_some_and(|v| (1600..=1699).contains(&v))
+                });
+            if let Some(caps) = suspect {
+                let gt_detail = format!(
+                    "> {}",
+                    caps.name("version").map(|m| m.as_str()).unwrap_or("")
+                );
+                self.info(
+                    out,
+                    pkg,
+                    Level::Warning,
+                    "suse-version-gt-guard",
+                    &[&gt_detail],
+                );
+            }
         }
     }
 
@@ -16785,9 +16804,10 @@ exit 1"#,
         );
         let found = lines_for(&results, "suse-version-gt-guard");
         assert_eq!(found.len(), 2, "results: {results:?}");
-        // A same-macro compound fires once: only the first comparison
-        // on the line is seen, for `%suse_version` and for the
-        // `%sle_version` / `%sles_version` family alike.
+        // A same-macro compound fires once: the first suspect
+        // `%suse_version` comparison is named, and the
+        // `%sle_version` / `%sles_version` family sees its first
+        // comparison.
         let results = run_mini(
             "Name: foo\n%if %{suse_version} > 1500 && %{suse_version} > 1600\nBuildRequires: bar\n%endif\n",
         );
@@ -16817,6 +16837,54 @@ exit 1"#,
                 "must stay silent for {spec:?}: {results:?}"
             );
         }
+    }
+
+    #[test]
+    fn suse_version_gt_guard_sle15_boundary_quiet() {
+        // `> 1500` is the legitimate SLE 15 boundary: SLE 15 is still
+        // supported and shares the 1500 number, so the guard must not
+        // fire. The same holds for the SLE 12 boundary and for
+        // thresholds between the supported releases; only a bare `>`
+        // against the current 16xx series silently excludes the named
+        // release itself.
+        for spec in [
+            "Name: foo\n%if 0%{?suse_version} > 1500\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1500\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1315\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1501\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1599\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%elif %{suse_version} > 1500\nBuildRequires: bar\n%endif\n",
+        ] {
+            let results = run_mini(spec);
+            assert!(
+                !has(&results, "suse-version-gt-guard"),
+                "must stay silent for {spec:?}: {results:?}"
+            );
+        }
+        // Ancient thresholds are the obsolete check's job, not this
+        // warning's.
+        let results =
+            run_mini("Name: foo\n%if %{suse_version} > 1314\nBuildRequires: bar\n%endif\n");
+        assert!(has(&results, "obsolete-suse-version-check"), "{results:?}");
+        assert!(!has(&results, "suse-version-gt-guard"), "{results:?}");
+        // The current series still fires, including `%elif` and the
+        // top of the 16xx range.
+        for spec in [
+            "Name: foo\n%elif %{suse_version} > 1600\nBuildRequires: bar\n%endif\n",
+            "Name: foo\n%if %{suse_version} > 1699\nBuildRequires: bar\n%endif\n",
+        ] {
+            let results = run_mini(spec);
+            let found = lines_for(&results, "suse-version-gt-guard");
+            assert_eq!(found.len(), 1, "must fire for {spec:?}: {results:?}");
+        }
+        // A compound line mixing a quiet SLE boundary with a suspect
+        // current-series guard fires once, naming the suspect.
+        let results = run_mini(
+            "Name: foo\n%if %{suse_version} > 1500 && %{suse_version} > 1600\nBuildRequires: bar\n%endif\n",
+        );
+        let found = lines_for(&results, "suse-version-gt-guard");
+        assert_eq!(found.len(), 1, "results: {results:?}");
+        assert!(found[0].contains("> 1600"), "line: {}", found[0]);
     }
 
     #[test]
