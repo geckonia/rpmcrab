@@ -5443,6 +5443,20 @@ upstream = "https://github.com/plusky/rpmcrab/issues/1224"
 
 [[divergence]]
 case = "global"
+check = "suse-zypp-packageand"
+kind = "severity"
+reason = "Deliberate severity recalibration (issue #1830): the port reports W where the reference reports E. The full Tumbleweed audit (17,449 source groups, errors only) found suse-zypp-packageand on 132 source packages and suse-zypp-otherproviders on 63, largely in macro-generated Supplements (branding and kmp packages), so the population is not fixable package by package. The syntax is obsolete but libzypp still parses it, and the reference never enforced the class: neither finding has a [Scoring] entry, so its E carries only the default badness 1, never approaching the threshold that fails a build; under rpmcrab any printed E exits 64, so warning emission restores the never-blocking behaviour. As a warning the migration to boolean dependencies stays visible without blocking builds on syntax that still works. Pinned by check_binary_entry_point_reports_packageand in zypp_syntax.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "suse-zypp-otherproviders"
+kind = "severity"
+reason = "Deliberate severity recalibration (issue #1830): the port reports W where the reference reports E. The full Tumbleweed audit (17,449 source groups, errors only) found suse-zypp-packageand on 132 source packages and suse-zypp-otherproviders on 63, largely in macro-generated Supplements (branding and kmp packages), so the population is not fixable package by package. The syntax is obsolete but libzypp still parses it, and the reference never enforced the class: neither finding has a [Scoring] entry, so its E carries only the default badness 1, never approaching the threshold that fails a build; under rpmcrab any printed E exits 64, so warning emission restores the never-blocking behaviour. As a warning the migration to boolean dependencies stays visible without blocking builds on syntax that still works. Pinned by check_binary_entry_point_reports_packageand in zypp_syntax.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
 check = "after_checks"
 kind = "behaviour"
 reason = "after_checks sees the merged state of ALL packages in the batch (export/import). The pinned reference reset checks after each package, so after_checks only ever saw the last package's state."

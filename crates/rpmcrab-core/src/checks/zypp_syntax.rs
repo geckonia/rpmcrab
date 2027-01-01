@@ -50,9 +50,14 @@ impl Check for ZyppSyntaxCheck {
         "ZyppSyntaxCheck"
     }
 
+    /// Both findings are warnings, so `--errors-only` skips this check.
+    fn max_severity(&self) -> Level {
+        Level::Warning
+    }
+
     fn check_binary(&mut self, pkg: &Pkg, _config: &Config, out: &mut Filter) {
         for (finding, keyword) in Self::obsolete_syntax(Self::dep_names(pkg).into_iter()) {
-            add_info(out, Level::Error, pkg, finding, &[&keyword]);
+            add_info(out, Level::Warning, pkg, finding, &[&keyword]);
         }
     }
 }
@@ -108,13 +113,22 @@ mod tests {
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/parity/pkg/inputs/fcprobe-1-1.noarch.rpm");
         let mut pkg = Pkg::open(&rpm, &std::env::temp_dir(), true).expect("open fixture pkg");
-        pkg.requires = vec![DepInfo {
-            name: "packageand(a:b)".to_string(),
-            flags: 0,
-            epoch: None,
-            version: None,
-            release: None,
-        }];
+        pkg.requires = vec![
+            DepInfo {
+                name: "packageand(a:b)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+            DepInfo {
+                name: "otherproviders(sym)".to_string(),
+                flags: 0,
+                epoch: None,
+                version: None,
+                release: None,
+            },
+        ];
         let config = Config::default();
         let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
         let mut check = ZyppSyntaxCheck::new(&config);
@@ -123,6 +137,16 @@ mod tests {
         assert!(
             names.contains(&"suse-zypp-packageand"),
             "expected suse-zypp-packageand in {names:?}"
+        );
+        assert!(
+            names.contains(&"suse-zypp-otherproviders"),
+            "expected suse-zypp-otherproviders in {names:?}"
+        );
+        // Obsolete but still supported syntax warns, never errors.
+        assert!(
+            out.results().iter().all(|(_, line)| line.contains(": W: ")),
+            "zypp syntax findings must warn: {:?}",
+            out.results()
         );
     }
 }

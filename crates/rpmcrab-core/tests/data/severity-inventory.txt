@@ -559,4 +559,4 @@ suid_permissions.rs: add_info( out, level, pkg, "permissions-incorr
 tags.rs: add_info( out, Level::Warning, pkg,
 world_writable.rs: add_info(out, level, pkg, check, &refs)
 zip.rs: add_info(out, level, pkg, check, &detail_refs)
-zypp_syntax.rs: add_info(out, Level::Error, pkg, finding, &[&keyword])
+zypp_syntax.rs: add_info(out, Level::Warning, pkg, finding, &[&keyword])
