@@ -2761,5 +2761,141 @@ def test_main_check_scans_shipped_sync_managed_files():
             assert "/srv/" in err, err
 
 
+def _run_main_refresh(return_value, distro, generated_rs):
+    """Run main() --refresh with generate()/upstream stubbed.
+
+    Returns (rc, stdout, rewrite_pins mock, write_all mock)."""
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    rewrite = mock.MagicMock()
+    write = mock.MagicMock()
+    with mock.patch.object(sys, "argv",
+                           ["generate-distro-configs.py", "--refresh"]), \
+            mock.patch.object(gen, "latest_upstream_sha",
+                              return_value=("f" * 40, "2027-01-01")), \
+            mock.patch.object(gen, "generate", return_value=return_value), \
+            mock.patch.object(gen, "DISTRO_DIR", distro), \
+            mock.patch.object(gen, "GENERATED_RS", generated_rs), \
+            mock.patch.object(gen, "rewrite_pins", rewrite), \
+            mock.patch.object(gen, "write_all", write), \
+            contextlib.redirect_stderr(io.StringIO()), \
+            contextlib.redirect_stdout(out):
+        rc = gen.main()
+    return rc, out.getvalue(), rewrite, write
+
+
+def _refresh_tree(tmp):
+    """A checked-in tree matching _generate_return at the old pins."""
+    from pathlib import Path
+
+    provenance = (gen.DISTRO_DIR / "PROVENANCE").read_text(encoding="utf-8")
+    ret = _generate_return(provenance)
+    distro = Path(tmp) / "distro"
+    flavor_dir = distro / "opensuse"
+    flavor_dir.mkdir(parents=True)
+    for name, text in ret[0]["opensuse"]["files"].items():
+        (flavor_dir / name).write_text(text, encoding="utf-8")
+    (distro / "PROVENANCE").write_text(provenance, encoding="utf-8")
+    generated_rs = Path(tmp) / "distro_files_generated.rs"
+    generated_rs.write_text(gen.emit_rs(ret[5]), encoding="utf-8")
+    return provenance, ret, distro, generated_rs
+
+
+def _advance_provenance_pins(provenance):
+    import re
+
+    advanced, n = re.subn(
+        r"(@ )[0-9a-f]{40} \(\d{4}-\d{2}-\d{2}\)",
+        r"\g<1>" + "f" * 40 + " (2027-01-01)",
+        provenance,
+    )
+    assert n >= 1, provenance[:400]
+    return advanced
+
+
+def test_main_refresh_pin_only_move_writes_nothing():
+    """Upstream moved but the generated configs are identical: the
+    refresh must not advance the pins. A pin/date-only diff is a
+    pointless PR; the old pins still describe the checked-in
+    content exactly, and a later refresh with real content change
+    advances them then."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        provenance, ret, distro, generated_rs = _refresh_tree(tmp)
+        ret = list(ret)
+        ret[1] = _advance_provenance_pins(provenance)
+        rc, out, rewrite, write = _run_main_refresh(
+            tuple(ret), distro, generated_rs)
+        assert rc == 0, (rc, out)
+        assert not rewrite.called, "pin-only refresh rewrote PINS"
+        assert not write.called, "pin-only refresh rewrote vendored files"
+        assert (distro / "PROVENANCE").read_text(
+            encoding="utf-8") == provenance
+
+
+def test_main_refresh_content_change_still_writes():
+    """A generated config differing from the checked-in copy is a
+    real refresh: pins advance and files are written, exactly as
+    before."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        provenance, ret, distro, generated_rs = _refresh_tree(tmp)
+        ret = list(ret)
+        ret[1] = _advance_provenance_pins(provenance)
+        files = dict(ret[0]["opensuse"]["files"])
+        files["opensuse.toml"] += "\n# upstream change\n"
+        ret[0] = {"opensuse": {"files": files}}
+        rc, out, rewrite, write = _run_main_refresh(
+            tuple(ret), distro, generated_rs)
+        assert rc == 0, (rc, out)
+        assert rewrite.called, "content refresh did not advance PINS"
+        assert write.called, "content refresh did not write files"
+
+
+def test_main_refresh_provenance_body_change_still_writes():
+    """Provenance differing beyond the pin lines (e.g. a new prune
+    record) is substantive even when the configs match: write it."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        provenance, ret, distro, generated_rs = _refresh_tree(tmp)
+        ret = list(ret)
+        ret[1] = _advance_provenance_pins(provenance) + "# new prune record\n"
+        rc, out, rewrite, write = _run_main_refresh(
+            tuple(ret), distro, generated_rs)
+        assert rc == 0, (rc, out)
+        assert rewrite.called, "provenance refresh did not advance PINS"
+        assert write.called, "provenance refresh did not write files"
+
+
+
+def test_main_refresh_stale_or_missing_file_still_writes():
+    """A stale vendored file the refresh would delete, or a missing
+    one it would recreate, is a real change even when every
+    generated config matches: write, never no-op."""
+    import tempfile
+    from pathlib import Path
+
+    for mutate in ("stale", "missing"):
+        with tempfile.TemporaryDirectory() as tmp:
+            provenance, ret, distro, generated_rs = _refresh_tree(tmp)
+            ret = list(ret)
+            ret[1] = _advance_provenance_pins(provenance)
+            if mutate == "stale":
+                (distro / "opensuse" / "stale.toml").write_text(
+                    "# stale\n", encoding="utf-8")
+            else:
+                (distro / "opensuse" / "opensuse.toml").unlink()
+            rc, out, rewrite, write = _run_main_refresh(
+                tuple(ret), distro, generated_rs)
+            assert rc == 0, (mutate, rc, out)
+            assert rewrite.called, mutate
+            assert write.called, mutate
+
+
 if __name__ == "__main__":
     sys.exit(main())
