@@ -2056,47 +2056,12 @@ def test_extra_filters_carry_their_provenance_reasons():
     assert mingw_reasons == ["mingw -filesystem packages' rpmlintrc"] * 2, mingw_reasons
 
 
-def test_apply_digest_adjudications_rewrites_cups_record():
-    """The Factory-adjudicated cups.conf record replaces the stale hash.
-
-    Pins the vendored stanza shape the function walks:
-    [[FileDigestGroup.digests]] sub-tables with path/hash lines.
-    """
-    text = (
-        '[[FileDigestGroup]]\n'
-        'package = "cups"\n'
-        'type = "dbus"\n'
-        '[[FileDigestGroup.digests]]\n'
-        'path = "/usr/share/dbus-1/system.d/cups.conf"\n'
-        'hash = "013f81b330170be3629bae66b26828beb6a6e7885c0f00e50c971acc1816a0d7"\n'
-        'digester = "xml"\n'
-        '\n'
-        '[[FileDigestGroup]]\n'
-        'package = "upower"\n'
-        'type = "dbus"\n'
-        '[[FileDigestGroup.digests]]\n'
-        'path = "/usr/share/dbus-1/system.d/org.freedesktop.UPower.conf"\n'
-        'hash = "aaaa"\n'
-        'digester = "xml"\n'
-    )
-    out, log = gen.apply_digest_adjudications(text, "dbus-services.toml")
-    assert "1bbed8c1ecac00e546a3659235855aa2e88ec1142b3908b3d662e68ad4e664fe" in out, out
-    assert "013f81b330170be3" not in out, out
-    assert 'hash = "aaaa"' in out, out  # other records untouched
-    assert len(log) == 1 and "cups" in log[0], log
-    # Idempotent, and a no-op for files without adjudicated records.
-    out2, log2 = gen.apply_digest_adjudications(out, "dbus-services.toml")
-    assert out2 == out and log2 == [], (out2, log2)
-    out3, log3 = gen.apply_digest_adjudications(text, "sysctl-whitelist.toml")
-    assert out3 == text and log3 == [], (out3, log3)
-
-
-def test_apply_digest_adjudications_adds_arch_exclusion():
+def test_apply_digest_arch_exclusions_adds_arch_exclusion():
     """The aaa_base 50-pid-max.conf record gains exclude_arches (#1524).
 
     The file ships only on 64-bit (%ifnarch %{ix86} %{arm}); the check
     cannot see that intent, so the record is scoped to ix86/arm here —
-    in the adjudication machinery, not by hand, so the daily sync keeps it.
+    in the generator, not by hand, so the daily sync keeps it.
     """
     text = (
         '[[FileDigestGroup]]\n'
@@ -2115,7 +2080,7 @@ def test_apply_digest_adjudications_adds_arch_exclusion():
         'digester = "shell"\n'
         'hash = "4292c83e211bc30c928712a25708edf1cbeb94cf39d4d17b6594ad5559eef2e0"\n'
     )
-    out, log = gen.apply_digest_adjudications(text, "sysctl-whitelist.toml")
+    out, log = gen.apply_digest_arch_exclusions(text, "sysctl-whitelist.toml")
     assert 'exclude_arches = ["ix86", "arm"]' in out, out
     # Only the 50-pid-max.conf entry is scoped; the siblings are untouched.
     assert out.count('exclude_arches = ["ix86", "arm"]') == 1, out
@@ -2128,9 +2093,9 @@ def test_apply_digest_adjudications_adds_arch_exclusion():
         in out
     ), out
     # Idempotent, and a no-op for other files.
-    out2, log2 = gen.apply_digest_adjudications(out, "sysctl-whitelist.toml")
+    out2, log2 = gen.apply_digest_arch_exclusions(out, "sysctl-whitelist.toml")
     assert out2 == out and log2 == [], (out2, log2)
-    out3, log3 = gen.apply_digest_adjudications(text, "dbus-services.toml")
+    out3, log3 = gen.apply_digest_arch_exclusions(text, "dbus-services.toml")
     assert out3 == text and log3 == [], (out3, log3)
 
 
