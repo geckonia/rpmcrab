@@ -120,7 +120,9 @@ The spec file unnecessarily contains more than one %changelog section.
 """
 "superfluous-%clean-section"="""
 The spec section %clean should not be used any longer.
-RPM provides its own clean logic.
+RPM provides its own clean logic. A %clean body that removes
+files beside the buildroot does work RPM does not and is not
+reported.
 """
 prereq-use="""
 The use of PreReq is deprecated. In the majority of cases, a plain Requires

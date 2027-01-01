@@ -4618,6 +4618,20 @@ since = "0.4.7"
 
 [[divergence]]
 case = "global"
+check = "superfluous-%clean-section"
+kind = "behaviour"
+reason = "Fix-and-diverge (issue #1830): superfluous-%clean-section fires only when the %clean body does nothing beyond removing the buildroot (empty, comments and conditional directives aside, every command an rm whose operands are only the buildroot, in its plain and conditional-macro spellings); the reference fires on any %clean section. A body removing files beside the buildroot does work RPM's own clean logic does not -- systemd removes its generated .lang and debug list files there, kept until rpm#3658 is solved -- so reporting it tells the maintainer to delete a load-bearing section. The full Tumbleweed audit (17,449 source groups, errors only) found the finding on 188 source packages including systemd and systemd-mini. Anything the scan cannot read as plain buildroot removal counts as work and stays quiet. Pinned by superfluous_clean_only_when_body_is_buildroot_removal in spec.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "superfluous-%clean-section"
+kind = "detail"
+reason = "The staged `--explain` text for `superfluous-%clean-section` adds that a `%clean` body removing files beside the buildroot does work RPM does not and is not reported; the reference text says only that RPM provides its own clean logic. The added sentence is visible also for an empty `%clean`, where both implementations fire, so the text change is recorded separately from the behaviour entry above. Provenance: `crates/rpmcrab-core/data/descriptions/README.md`."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
 check = "SysVInitOnSystemdCheck"
 kind = "behaviour"
 reason = "The reference accumulates basenames in sets (SysVInitOnSystemdCheck.py:11-13), so a basename reachable by two init scripts yields one finding; the port sorts and dedups explicitly, giving the same single finding in sorted order rather than set order."

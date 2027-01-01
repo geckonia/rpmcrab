@@ -538,3 +538,17 @@ check = "invalid-url"
 kind = "behaviour"
 reason = "The spec URL rule judges the WHATWG parse (UrlShape in checks/shared.rs), not the reference's text netloc (SpecCheck.py::_check_invalid_url): an authority with no host warns even when the old text netloc was non-empty (`http://:80/`, `http://@/`, `http://user@:80/`), and a leading slash after `://` warns even when the parse fails for another reason (`http:///127.0.0.999/foo.tar.gz`, where WHATWG fails reading the first path segment as IPv4). A malformed authority with a non-empty text netloc stays silent (`http://example.com:99999/`, `http://[::1/`), matching the reference. Pinned by invalid_url_only_fires_for_malformed_urls."
 since = "0.4.7"
+
+[[divergence]]
+case = "global"
+check = "superfluous-%clean-section"
+kind = "behaviour"
+reason = "Fix-and-diverge (issue #1830): superfluous-%clean-section fires only when the %clean body does nothing beyond removing the buildroot (empty, comments and conditional directives aside, every command an rm whose operands are only the buildroot, in its plain and conditional-macro spellings); the reference fires on any %clean section. A body removing files beside the buildroot does work RPM's own clean logic does not -- systemd removes its generated .lang and debug list files there, kept until rpm#3658 is solved -- so reporting it tells the maintainer to delete a load-bearing section. The full Tumbleweed audit (17,449 source groups, errors only) found the finding on 188 source packages including systemd and systemd-mini. Anything the scan cannot read as plain buildroot removal counts as work and stays quiet. Pinned by superfluous_clean_only_when_body_is_buildroot_removal in spec.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "superfluous-%clean-section"
+kind = "detail"
+reason = "The staged `--explain` text for `superfluous-%clean-section` adds that a `%clean` body removing files beside the buildroot does work RPM does not and is not reported; the reference text says only that RPM provides its own clean logic. The added sentence is visible also for an empty `%clean`, where both implementations fire, so the text change is recorded separately from the behaviour entry above. Provenance: `crates/rpmcrab-core/data/descriptions/README.md`."
+since = "0.4.9"

@@ -111,7 +111,9 @@ Provenance, verified against the pinned reference (`84848c0`):
   `unversioned-explicit-obsoletes`, `setup-not-quiet`,
   `lib-package-without-%mklibname`, `configure-without-libdir-spec`,
   `use-of-RPM_SOURCE_DIR`, `hardcoded-library-path`,
-  `mixed-use-of-spaces-and-tabs`).
+  `mixed-use-of-spaces-and-tabs`); plus the reworded
+  `superfluous-%clean-section` entry, which adds that a `%clean`
+  body removing files beside the buildroot is not reported.
   Ledgered in `tests/parity/divergences.toml`.
 - `AlternativesCheck.toml` (besides its one port-only entry above),
   `FileDigestCheck.toml`, `FilelistCheck.toml`

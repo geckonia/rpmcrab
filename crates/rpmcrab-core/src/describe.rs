@@ -460,7 +460,7 @@ mod tests {
             ),
             (
                 "SpecCheck.toml",
-                "00780a64a96353ef2b89a35d5cba017dee7380af772469ecd5bcaa9d615de44b",
+                "6fa1a82a238b21d481afcb050c207c35ab6e4221a7b18e64fe61e843a9ef85e0",
             ),
             (
                 "SysVInitOnSystemdCheck.toml",
