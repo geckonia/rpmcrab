@@ -2702,6 +2702,41 @@ fn go_toolchain_below_floor(version: GoVersion, floor: &[(GoVersion, GoVersion)]
         .is_some_and(|lowest| line < lowest)
 }
 
+/// The ELF identity a provider must share with its consumer for
+/// the loader to bind the two: `e_machine`, ELF class and data
+/// encoding. Package architecture does not decide this -- a
+/// baselibs package carries the 64-bit package architecture while
+/// shipping 32-bit objects, and a system library for another
+/// machine shares the consumer's class -- so provider candidates
+/// are filtered on the objects' own headers, and a candidate for
+/// another identity is not a provider at all. The `e_flags` ABI
+/// variants (MIPS, ARM and RISC-V float ABIs) are not
+/// distinguished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ElfIdentity {
+    machine: u16,
+    is_64: bool,
+    little_endian: bool,
+}
+
+impl ElfIdentity {
+    const fn new(machine: u16, is_64: bool, little_endian: bool) -> Self {
+        ElfIdentity {
+            machine,
+            is_64,
+            little_endian,
+        }
+    }
+
+    /// Whether a provider with this identity can serve a consumer
+    /// with `consumer` identity. An unknown consumer identity (a
+    /// capture whose header was not parsed) accepts any provider,
+    /// as the class-only matching did before it.
+    fn matches_consumer(self, consumer: Option<ElfIdentity>) -> bool {
+        consumer.is_none_or(|consumer| self == consumer)
+    }
+}
+
 struct LddInfo {
     dependencies: Vec<String>,
     unused_dependencies: Vec<String>,
@@ -2721,10 +2756,10 @@ struct LddInfo {
     /// Symbols this file defines in `.dynsym`; the provider side of
     /// the DT_NEEDED closure resolution in `resolve_undefined_symbols`.
     defined_symbols: Vec<String>,
-    /// ELF class of the file (`Some(true)` = 64-bit), once parsed;
-    /// system-library providers are matched against it so a 32-bit
-    /// consumer never resolves against a 64-bit library or vice versa.
-    is_64: Option<bool>,
+    /// ELF identity of the file, once parsed; provider candidates
+    /// are matched against it so a consumer never resolves against
+    /// a library built for another machine, class or data encoding.
+    identity: Option<ElfIdentity>,
     /// DT_RPATH entries, colon-split, in order. The loader honours
     /// these only when the file carries no DT_RUNPATH at all.
     rpath: Vec<String>,
@@ -2747,7 +2782,7 @@ impl LddInfo {
             undefined_symbols: Vec::new(),
             weak_undefined_symbols: Vec::new(),
             defined_symbols: Vec::new(),
-            is_64: None,
+            identity: None,
             rpath: Vec::new(),
             runpath: Vec::new(),
             has_runpath: false,
@@ -2772,7 +2807,11 @@ impl LddInfo {
                 return info;
             }
         };
-        info.is_64 = Some(elf.is_64);
+        info.identity = Some(ElfIdentity::new(
+            elf.header.e_machine,
+            elf.is_64,
+            elf.little_endian,
+        ));
 
         // Dependencies from DT_NEEDED; search paths from DT_RPATH /
         // DT_RUNPATH, which locate the providers of those
@@ -2940,6 +2979,9 @@ struct SymbolProvider {
     /// this path's prefix; merged duplicates keep the first file's
     /// path, like its search paths.
     path: PathBuf,
+    /// The providing object's ELF identity: candidates are
+    /// filtered on it against the consumer's identity.
+    identity: ElfIdentity,
     defined: ProviderSymbols,
     needs: Vec<String>,
     /// The directory the providing object is installed in: the
@@ -2953,13 +2995,13 @@ struct SymbolProvider {
     has_runpath: bool,
 }
 
-/// Lookup key for symbol providers: a SONAME plus the ELF class
-/// of the consumer asking (`None` when the class is unknown).
-type ProviderKey = (String, Option<bool>);
+/// Lookup key for symbol providers: a SONAME plus the ELF
+/// identity of the consumer asking (`None` when unknown).
+type ProviderKey = (String, Option<ElfIdentity>);
 
 /// Lookup key for directory-scoped provider lookups: the SONAME,
-/// the consumer's ELF class, and the directory list searched.
-type DirProviderKey = (String, Option<bool>, Vec<PathBuf>);
+/// the consumer's ELF identity, and the directory list searched.
+type DirProviderKey = (String, Option<ElfIdentity>, Vec<PathBuf>);
 
 /// Symbol providers from the system rpmcrab runs on: the fallback
 /// half of undefined-symbol resolution. The reference resolves with
@@ -2980,10 +3022,10 @@ struct SystemLibraries {
     cache_path: Option<PathBuf>,
     /// Lazily parsed cache: SONAME -> candidate paths, in cache order.
     cache: Mutex<Option<HashMap<String, Vec<PathBuf>>>>,
-    /// Memoised lookups per (SONAME, ELF class): the located,
+    /// Memoised lookups per (SONAME, ELF identity): the located,
     /// parsed provider, or `None` when no candidate parses.
     providers: Mutex<HashMap<ProviderKey, Option<Arc<SymbolProvider>>>>,
-    /// Memoised lookups per (SONAME, ELF class, directory list)
+    /// Memoised lookups per (SONAME, ELF identity, directory list)
     /// for `provider_in_dirs`.
     dir_providers: Mutex<HashMap<DirProviderKey, Option<Arc<SymbolProvider>>>>,
 }
@@ -3039,34 +3081,35 @@ impl SystemLibraries {
 
     /// The provider for `soname` on this system, if any: the first
     /// located candidate that parses as an ELF library of the
-    /// requested class (`is_64` = the consumer's class, when known).
-    fn provider(&self, soname: &str, is_64: Option<bool>) -> Option<Arc<SymbolProvider>> {
-        let key = (soname.to_string(), is_64);
+    /// consumer's identity (when known). A candidate for another
+    /// machine, class or data encoding is skipped, not judged.
+    fn provider(&self, soname: &str, identity: Option<ElfIdentity>) -> Option<Arc<SymbolProvider>> {
+        let key = (soname.to_string(), identity);
         if let Some(hit) = self.providers.lock().unwrap().get(&key) {
             return hit.clone();
         }
         let found = self
             .locate(soname)
             .into_iter()
-            .find_map(|path| Self::parse_provider(&path, is_64));
+            .find_map(|path| Self::parse_provider(&path, identity));
         self.providers.lock().unwrap().insert(key, found.clone());
         found
     }
 
     /// Parse a located candidate file into a provider, when it is
-    /// an ELF library of the consumer's class (`is_64`, when known).
-    fn parse_provider(path: &Path, is_64: Option<bool>) -> Option<Arc<SymbolProvider>> {
+    /// an ELF library of the consumer's identity (when known).
+    fn parse_provider(path: &Path, identity: Option<ElfIdentity>) -> Option<Arc<SymbolProvider>> {
         let ldd = LddInfo::parse(path.to_str()?, true);
         if ldd.failed.is_some() {
             return None;
         }
-        if let (Some(want), Some(got)) = (is_64, ldd.is_64)
-            && want != got
-        {
+        let provider_identity = ldd.identity?;
+        if !provider_identity.matches_consumer(identity) {
             return None;
         }
         Some(Arc::new(SymbolProvider {
             path: path.to_path_buf(),
+            identity: provider_identity,
             defined: ldd.defined_symbols.iter().cloned().collect(),
             needs: ldd.dependencies.clone(),
             origin: path
@@ -3090,20 +3133,20 @@ impl SystemLibraries {
     fn provider_in_dirs(
         &self,
         soname: &str,
-        is_64: Option<bool>,
+        identity: Option<ElfIdentity>,
         dirs: &[PathBuf],
     ) -> Option<Arc<SymbolProvider>> {
         if soname.contains('/') || dirs.is_empty() {
             return None;
         }
-        let key: DirProviderKey = (soname.to_string(), is_64, dirs.to_vec());
+        let key: DirProviderKey = (soname.to_string(), identity, dirs.to_vec());
         if let Some(hit) = self.dir_providers.lock().unwrap().get(&key) {
             return hit.clone();
         }
         let found = dirs.iter().find_map(|dir| {
             let candidate = dir.join(soname);
             if candidate.is_file() {
-                Self::parse_provider(&candidate, is_64)
+                Self::parse_provider(&candidate, identity)
             } else {
                 None
             }
@@ -3239,12 +3282,12 @@ fn parse_ld_so_cache(data: &[u8]) -> Option<HashMap<String, Vec<PathBuf>>> {
 }
 
 /// Memoisation key for DT_NEEDED closures: a file's direct
-/// dependency list, its ELF class, its search context, and the
-/// package the file belongs to (system candidates are
-/// class-matched, the provided set depends on the directories
+/// dependency list, its ELF identity, its search context, and the
+/// package the file belongs to (provider candidates are
+/// identity-matched, the provided set depends on the directories
 /// the file's own entries are searched in, and the walk sees the
 /// file's own package's providers first).
-type ClosureKey = (Vec<String>, Option<bool>, SearchContext, PackageId);
+type ClosureKey = (Vec<String>, Option<ElfIdentity>, SearchContext, PackageId);
 
 /// The directory the loader treats an object as installed in:
 /// the parent of its package path, made absolute. This is the
@@ -3343,18 +3386,22 @@ impl SearchContext {
 /// Duplicate providers under one key (e.g. /lib64 and /usr/lib64
 /// copies of one library) merge, keeping the first file's search
 /// paths: the copies are the same library, and their defined
-/// symbols and DT_NEEDED entries merge regardless.
-fn package_providers(
-    analyses: &[Option<ElfAnalysis>],
-    files: &[PkgFile],
-) -> HashMap<String, SymbolProvider> {
-    let mut providers: HashMap<String, SymbolProvider> = HashMap::new();
+/// symbols and DT_NEEDED entries merge regardless. Copies of
+/// different ELF identities under one SONAME (a package shipping
+/// both the 32-bit and the 64-bit library) stay separate
+/// candidates: merging them would invent a provider that exists
+/// for no consumer.
+fn package_providers(analyses: &[Option<ElfAnalysis>], files: &[PkgFile]) -> ProviderCandidates {
+    let mut providers: ProviderCandidates = HashMap::new();
     for (analysis, pkgfile) in analyses.iter().zip(files.iter()) {
         let Some(analysis) = analysis else { continue };
         let Some(ldd) = &analysis.ldd else { continue };
         if ldd.failed.is_some() {
             continue;
         }
+        let Some(identity) = ldd.identity else {
+            continue;
+        };
         let mut keys = vec![basename(&pkgfile.name).to_string()];
         if let Some(soname) = &analysis.info.soname {
             if !keys.contains(soname) {
@@ -3362,15 +3409,24 @@ fn package_providers(
             }
         }
         for key in keys {
-            let entry = providers.entry(key).or_insert_with(|| SymbolProvider {
-                path: PathBuf::from(&pkgfile.name),
-                defined: ProviderSymbols::default(),
-                needs: Vec::new(),
-                origin: installed_dir(&pkgfile.name),
-                rpath: ldd.rpath.clone(),
-                runpath: ldd.runpath.clone(),
-                has_runpath: ldd.has_runpath,
-            });
+            let candidates = providers.entry(key).or_default();
+            let entry = match candidates.iter().position(|c| c.identity == identity) {
+                Some(at) => &mut candidates[at],
+                None => {
+                    candidates.push(SymbolProvider {
+                        path: PathBuf::from(&pkgfile.name),
+                        identity,
+                        defined: ProviderSymbols::default(),
+                        needs: Vec::new(),
+                        origin: installed_dir(&pkgfile.name),
+                        rpath: ldd.rpath.clone(),
+                        runpath: ldd.runpath.clone(),
+                        has_runpath: ldd.has_runpath,
+                    });
+                    let last = candidates.len() - 1;
+                    &mut candidates[last]
+                }
+            };
             entry.defined.extend(ldd.defined_symbols.iter().cloned());
             for need in &ldd.dependencies {
                 if !entry.needs.contains(need) {
@@ -3395,8 +3451,17 @@ struct PackageProviders {
     pkg_name: String,
     pkg_arch: String,
     pkg_filename: String,
-    providers: HashMap<String, SymbolProvider>,
+    providers: ProviderCandidates,
 }
+
+/// One package's provider candidates by SONAME: every ELF
+/// identity shipped under that name, one merged candidate per
+/// identity.
+type ProviderCandidates = HashMap<String, Vec<SymbolProvider>>;
+
+/// The same candidates shared: the provider index's per-package
+/// sets.
+type ProviderSet = HashMap<String, Vec<Arc<SymbolProvider>>>;
 
 /// Identity of the package a resolution request originates from:
 /// its name, architecture and package file. Two versions of one
@@ -3412,12 +3477,16 @@ type PackageId = (String, String, String);
 /// packages with the object's own base architecture (a hwcaps
 /// subarch such as `x86_64_v3` counts as its base arch), in check
 /// order, and returns the first provider found for the SONAME
-/// (exact spelling first, then the entry's basename). Sets of a
-/// different architecture are never consulted: the loader does
-/// not bind a consumer to a library built for another
-/// architecture.
+/// (exact spelling first, then the entry's basename) whose ELF
+/// identity matches the consumer's. Sets of a different
+/// architecture are never consulted, and neither is a candidate
+/// of a different identity inside a consulted set -- a 32-bit
+/// baselibs consumer is judged against the 32-bit provider even
+/// when the 64-bit package carrying the same SONAME comes first
+/// in check order: the loader does not bind a consumer to a
+/// library built for another machine or class.
 struct ProviderIndex {
-    sets: Vec<(PackageId, HashMap<String, Arc<SymbolProvider>>)>,
+    sets: Vec<(PackageId, ProviderSet)>,
 }
 
 impl ProviderIndex {
@@ -3430,7 +3499,7 @@ impl ProviderIndex {
                         (set.pkg_name, set.pkg_arch, set.pkg_filename),
                         set.providers
                             .into_iter()
-                            .map(|(k, v)| (k, Arc::new(v)))
+                            .map(|(k, v)| (k, v.into_iter().map(Arc::new).collect()))
                             .collect(),
                     )
                 })
@@ -3439,50 +3508,67 @@ impl ProviderIndex {
     }
 
     /// The provider for `soname` as seen by a needing object owned
-    /// by `owner`, together with the identity of the package that
-    /// ships it: the walk continues from that package's point of
-    /// view for the provider's own DT_NEEDED entries.
-    /// The set a lookup consults, in lookup order: the owner's own
-    /// set first, then same-base-arch sets in check order.
-    fn find_set(
-        &self,
-        soname: &str,
-        owner: &PackageId,
-    ) -> Option<(&PackageId, &HashMap<String, Arc<SymbolProvider>>)> {
-        let base = basename(soname);
-        for (id, map) in &self.sets {
-            if id == owner && (map.contains_key(soname) || map.contains_key(base)) {
-                return Some((id, map));
-            }
-        }
-        for (id, map) in &self.sets {
-            if id != owner
-                && base_arch(&id.1) == base_arch(&owner.1)
-                && (map.contains_key(soname) || map.contains_key(base))
-            {
-                return Some((id, map));
-            }
-        }
-        None
-    }
-
+    /// by `owner` with ELF identity `identity`, together with the
+    /// identity of the package that ships it: the walk continues
+    /// from that package's point of view for the provider's own
+    /// DT_NEEDED entries. Candidates whose identity does not match
+    /// the consumer's are skipped and the search continues past
+    /// them, in the same set and in later sets.
     /// Unlike `lookup_provider`, this returns the provider package's
     /// identity owned: the closure walk carries the owner with each
     /// stack entry, so the clone is load-bearing, not incidental.
-    fn lookup(&self, soname: &str, owner: &PackageId) -> Option<(PackageId, Arc<SymbolProvider>)> {
-        let base = basename(soname);
-        let (id, map) = self.find_set(soname, owner)?;
-        let provider = map.get(soname).or_else(|| map.get(base))?;
+    fn lookup(
+        &self,
+        soname: &str,
+        owner: &PackageId,
+        identity: Option<ElfIdentity>,
+    ) -> Option<(PackageId, Arc<SymbolProvider>)> {
+        let (id, provider) = self.find(soname, owner, identity)?;
         Some((id.clone(), provider.clone()))
     }
 
     /// Like `lookup` but without the provider package's identity:
     /// callers that only need the provider itself (the linked-against
     /// path) must not pay a `PackageId` clone per hit.
-    fn lookup_provider(&self, soname: &str, owner: &PackageId) -> Option<Arc<SymbolProvider>> {
+    fn lookup_provider(
+        &self,
+        soname: &str,
+        owner: &PackageId,
+        identity: Option<ElfIdentity>,
+    ) -> Option<Arc<SymbolProvider>> {
+        Some(self.find(soname, owner, identity)?.1.clone())
+    }
+
+    /// The set order a lookup consults: the owner's own set first,
+    /// then same-base-arch sets in check order. Within a set the
+    /// exact spelling is tried before the entry's basename.
+    fn find(
+        &self,
+        soname: &str,
+        owner: &PackageId,
+        identity: Option<ElfIdentity>,
+    ) -> Option<(&PackageId, &Arc<SymbolProvider>)> {
         let base = basename(soname);
-        let (_, map) = self.find_set(soname, owner)?;
-        Some(map.get(soname).or_else(|| map.get(base))?.clone())
+        let ordered = self.sets.iter().filter(|(id, _)| id == owner).chain(
+            self.sets
+                .iter()
+                .filter(|(id, _)| id != owner && base_arch(&id.1) == base_arch(&owner.1)),
+        );
+        for (id, map) in ordered {
+            for key in [Some(soname), (base != soname).then_some(base)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(candidates) = map.get(key)
+                    && let Some(provider) = candidates
+                        .iter()
+                        .find(|provider| provider.identity.matches_consumer(identity))
+                {
+                    return Some((id, provider));
+                }
+            }
+        }
+        None
     }
 
     /// A view over a subset of this index's sets, sharing the
@@ -3522,9 +3608,9 @@ struct ConsumerFile {
     defined_symbols: HashSet<String>,
     /// The file's DT_NEEDED entries: the closure walk's roots.
     dependencies: Vec<String>,
-    /// ELF class of the file (`Some(true)` = 64-bit); system
-    /// candidates are matched against it.
-    is_64: Option<bool>,
+    /// ELF identity of the file; provider candidates are matched
+    /// against it.
+    identity: Option<ElfIdentity>,
     /// DT_RPATH entries, colon-split, in order.
     rpath: Vec<String>,
     /// DT_RUNPATH entries, colon-split, in order.
@@ -3701,20 +3787,20 @@ fn direct_provider(
     providers: &ProviderIndex,
     system: &SystemLibraries,
     soname: &str,
-    is_64: Option<bool>,
+    identity: Option<ElfIdentity>,
     chain_dirs: &[PathBuf],
     runpath_dirs: &[PathBuf],
     owner: &PackageId,
 ) -> Option<Arc<SymbolProvider>> {
-    if let Some(provider) = providers.lookup_provider(soname, owner) {
+    if let Some(provider) = providers.lookup_provider(soname, owner, identity) {
         return Some(provider);
     }
     // The caller flattens the RPATH chain once per consumer file;
     // flattening here would repeat it for every direct dependency.
     system
-        .provider_in_dirs(soname, is_64, chain_dirs)
-        .or_else(|| system.provider_in_dirs(soname, is_64, runpath_dirs))
-        .or_else(|| system.provider(soname, is_64))
+        .provider_in_dirs(soname, identity, chain_dirs)
+        .or_else(|| system.provider_in_dirs(soname, identity, runpath_dirs))
+        .or_else(|| system.provider(soname, identity))
 }
 
 /// The set of symbols one file's DT_NEEDED closure provides: walk
@@ -3726,30 +3812,38 @@ fn direct_provider(
 /// libraries join the closure with their own DT_NEEDED entries in
 /// turn. Most libraries share the same direct dependencies and
 /// search paths, so the provided set is memoised on the
-/// direct-dependency list, the file's ELF class (system candidates
-/// are class-matched), the file's search context, and the
-/// package the file belongs to.
+/// direct-dependency list, the file's ELF identity (provider
+/// candidates are identity-matched), the file's search context,
+/// and the package the file belongs to. Each located provider's
+/// own entries are resolved against that provider's identity,
+/// the identity of the object issuing them.
 fn provided_by_closure(
     providers: &ProviderIndex,
     system: &SystemLibraries,
     closures: &mut HashMap<ClosureKey, Rc<HashSet<String>>>,
     direct: &[String],
-    is_64: Option<bool>,
+    identity: Option<ElfIdentity>,
     root_ctx: &SearchContext,
     root_owner: &PackageId,
 ) -> Rc<HashSet<String>> {
     closures
-        .entry((direct.to_vec(), is_64, root_ctx.clone(), root_owner.clone()))
+        .entry((
+            direct.to_vec(),
+            identity,
+            root_ctx.clone(),
+            root_owner.clone(),
+        ))
         .or_insert_with(|| {
             let mut provided: HashSet<String> = HashSet::new();
-            let mut visited: HashSet<(String, SearchContext, PackageId)> = HashSet::new();
-            let mut stack: Vec<(String, SearchContext, PackageId)> = direct
+            let mut visited: HashSet<(String, SearchContext, PackageId, Option<ElfIdentity>)> =
+                HashSet::new();
+            let mut stack: Vec<(String, SearchContext, PackageId, Option<ElfIdentity>)> = direct
                 .iter()
                 .cloned()
-                .map(|need| (need, root_ctx.clone(), root_owner.clone()))
+                .map(|need| (need, root_ctx.clone(), root_owner.clone(), identity))
                 .collect();
-            while let Some((soname, ctx, owner)) = stack.pop() {
-                if !visited.insert((soname.clone(), ctx.clone(), owner.clone())) {
+            while let Some((soname, ctx, owner, identity)) = stack.pop() {
+                if !visited.insert((soname.clone(), ctx.clone(), owner.clone(), identity)) {
                     continue;
                 }
                 // The provider's owning package travels with the
@@ -3757,10 +3851,11 @@ fn provided_by_closure(
                 // looked up from its package's point of view, so a
                 // closure is built from the providers of the
                 // packages that actually ship each library in it.
-                let (package_provider, provider_owner) = match providers.lookup(&soname, &owner) {
-                    Some((id, provider)) => (Some(provider), id),
-                    None => (None, owner.clone()),
-                };
+                let (package_provider, provider_owner) =
+                    match providers.lookup(&soname, &owner, identity) {
+                        Some((id, provider)) => (Some(provider), id),
+                        None => (None, owner.clone()),
+                    };
                 let provider = package_provider
                     .or_else(|| {
                         // The loader's order: the RPATH chain
@@ -3772,10 +3867,12 @@ fn provided_by_closure(
                         let chain_dirs: Vec<PathBuf> =
                             ctx.rpath_chain.iter().flatten().cloned().collect();
                         system
-                            .provider_in_dirs(&soname, is_64, &chain_dirs)
-                            .or_else(|| system.provider_in_dirs(&soname, is_64, &ctx.runpath_dirs))
+                            .provider_in_dirs(&soname, identity, &chain_dirs)
+                            .or_else(|| {
+                                system.provider_in_dirs(&soname, identity, &ctx.runpath_dirs)
+                            })
                     })
-                    .or_else(|| system.provider(&soname, is_64));
+                    .or_else(|| system.provider(&soname, identity));
                 if let Some(provider) = provider {
                     provided.extend(provider.defined.exact.iter().cloned());
                     let child_ctx = SearchContext::for_object(
@@ -3785,13 +3882,14 @@ fn provided_by_closure(
                         &provider.origin,
                         &ctx.rpath_chain,
                     );
-                    stack.extend(
-                        provider
-                            .needs
-                            .iter()
-                            .cloned()
-                            .map(|need| (need, child_ctx.clone(), provider_owner.clone())),
-                    );
+                    stack.extend(provider.needs.iter().cloned().map(|need| {
+                        (
+                            need,
+                            child_ctx.clone(),
+                            provider_owner.clone(),
+                            Some(provider.identity),
+                        )
+                    }));
                 }
             }
             Rc::new(provided)
@@ -3866,7 +3964,7 @@ fn resolve_dependency_path(
     providers: &ProviderIndex,
     system: &SystemLibraries,
     soname: &str,
-    is_64: Option<bool>,
+    identity: Option<ElfIdentity>,
     root_ctx: &SearchContext,
     rpath_chain_dirs: &[PathBuf],
     root_owner: &PackageId,
@@ -3874,17 +3972,17 @@ fn resolve_dependency_path(
     if soname.contains('/') {
         return Some(PathBuf::from(soname));
     }
-    if let Some(provider) = providers.lookup_provider(soname, root_owner) {
+    if let Some(provider) = providers.lookup_provider(soname, root_owner, identity) {
         return Some(provider.path.clone());
     }
-    if let Some(provider) = system.provider_in_dirs(soname, is_64, rpath_chain_dirs) {
+    if let Some(provider) = system.provider_in_dirs(soname, identity, rpath_chain_dirs) {
         return Some(provider.path.clone());
     }
-    if let Some(provider) = system.provider_in_dirs(soname, is_64, &root_ctx.runpath_dirs) {
+    if let Some(provider) = system.provider_in_dirs(soname, identity, &root_ctx.runpath_dirs) {
         return Some(provider.path.clone());
     }
     system
-        .provider(soname, is_64)
+        .provider(soname, identity)
         .map(|provider| provider.path.clone())
 }
 
@@ -3906,7 +4004,7 @@ fn resolve_dependency_path(
 struct LinkedAgainstInput<'a> {
     file_name: &'a str,
     dependencies: &'a [String],
-    is_64: Option<bool>,
+    identity: Option<ElfIdentity>,
     rpath: &'a [String],
     runpath: &'a [String],
     has_runpath: bool,
@@ -3948,7 +4046,7 @@ fn linked_against_findings(
             providers,
             system,
             dep,
-            input.is_64,
+            input.identity,
             &root_ctx,
             &rpath_chain_dirs,
             owner,
@@ -4117,7 +4215,7 @@ fn resolve_undefined_symbols(
                     &providers,
                     system,
                     dep,
-                    ldd.is_64,
+                    ldd.identity,
                     &chain_dirs,
                     &root_ctx.runpath_dirs,
                     owner,
@@ -4142,13 +4240,13 @@ fn resolve_undefined_symbols(
             continue;
         }
         let direct = ldd.dependencies.clone();
-        let is_64 = ldd.is_64;
+        let identity = ldd.identity;
         let provided = provided_by_closure(
             &providers,
             system,
             &mut closures,
             &direct,
-            is_64,
+            identity,
             &root_ctx,
             owner,
         );
@@ -7998,7 +8096,7 @@ impl BinariesCheck {
                         weak_undefined_symbols: ldd.weak_undefined_symbols.clone(),
                         defined_symbols: HashSet::new(),
                         dependencies: ldd.dependencies.clone(),
-                        is_64: ldd.is_64,
+                        identity: ldd.identity,
                         rpath: ldd.rpath.clone(),
                         runpath: ldd.runpath.clone(),
                         has_runpath: ldd.has_runpath,
@@ -8011,7 +8109,7 @@ impl BinariesCheck {
                 let input = LinkedAgainstInput {
                     file_name: &pkgfile.name,
                     dependencies: &ldd.dependencies,
-                    is_64: ldd.is_64,
+                    identity: ldd.identity,
                     rpath: &ldd.rpath,
                     runpath: &ldd.runpath,
                     has_runpath: ldd.has_runpath,
@@ -8098,7 +8196,7 @@ impl BinariesCheck {
                                     .collect()
                             },
                             dependencies: ldd.dependencies.clone(),
-                            is_64: ldd.is_64,
+                            identity: ldd.identity,
                             rpath: ldd.rpath.clone(),
                             runpath: ldd.runpath.clone(),
                             has_runpath: ldd.has_runpath,
@@ -8170,7 +8268,7 @@ impl BinariesCheck {
                     // definition first.
                     defined_symbols: ldd.defined_symbols.iter().cloned().collect(),
                     dependencies: ldd.dependencies.clone(),
-                    is_64: ldd.is_64,
+                    identity: ldd.identity,
                     rpath: ldd.rpath.clone(),
                     runpath: ldd.runpath.clone(),
                     has_runpath: ldd.has_runpath,
@@ -9625,7 +9723,7 @@ impl Check for BinariesCheck {
                     system,
                     &mut closures,
                     &consumer.dependencies,
-                    consumer.is_64,
+                    consumer.identity,
                     &root_ctx,
                     &owner,
                 );
@@ -9701,7 +9799,7 @@ impl Check for BinariesCheck {
                         &providers,
                         system,
                         dep,
-                        consumer.is_64,
+                        consumer.identity,
                         &chain_dirs,
                         &root_ctx.runpath_dirs,
                         &owner,
@@ -9743,7 +9841,7 @@ impl Check for BinariesCheck {
                 let input = LinkedAgainstInput {
                     file_name: &consumer.file_name,
                     dependencies: &consumer.dependencies,
-                    is_64: consumer.is_64,
+                    identity: consumer.identity,
                     rpath: &consumer.rpath,
                     runpath: &consumer.runpath,
                     has_runpath: consumer.has_runpath,
@@ -14835,7 +14933,7 @@ description = "explicit priority string bypasses the system crypto policy"
             undefined_symbols: Vec::new(),
             weak_undefined_symbols: Vec::new(),
             defined_symbols: Vec::new(),
-            is_64: None,
+            identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
             rpath: Vec::new(),
             runpath: Vec::new(),
             has_runpath: false,
@@ -15106,7 +15204,8 @@ description = "explicit priority string bypasses the system crypto policy"
         let mut providers = HashMap::new();
         providers.insert(
             "libfoo.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libfoo.so.1"),
                 defined: ["other_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15114,11 +15213,12 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         providers.insert(
             "libbar.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libbar.so.1"),
                 defined: ["bar_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15126,7 +15226,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         let state = BinariesState {
             provider_sets: vec![PackageProviders {
@@ -15146,7 +15246,7 @@ description = "explicit priority string bypasses the system crypto policy"
                     weak_undefined_symbols: Vec::new(),
                     defined_symbols: HashSet::new(),
                     dependencies: vec!["libfoo.so.1".to_string(), "libbar.so.1".to_string()],
-                    is_64: Some(true),
+                    identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
@@ -15198,7 +15298,8 @@ description = "explicit priority string bypasses the system crypto policy"
         let mut providers = HashMap::new();
         providers.insert(
             "libfoo.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libfoo.so.1"),
                 defined: ["other_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15206,11 +15307,12 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         providers.insert(
             "libbar.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libbar.so.1"),
                 defined: ["bar_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15218,7 +15320,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         let state = BinariesState {
             provider_sets: vec![PackageProviders {
@@ -15238,7 +15340,7 @@ description = "explicit priority string bypasses the system crypto policy"
                     weak_undefined_symbols: Vec::new(),
                     defined_symbols: ["bar_sym".to_string()].into_iter().collect(),
                     dependencies: vec!["libfoo.so.1".to_string(), "libbar.so.1".to_string()],
-                    is_64: Some(true),
+                    identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
@@ -15278,7 +15380,8 @@ description = "explicit priority string bypasses the system crypto policy"
         let mut providers = HashMap::new();
         providers.insert(
             "libfoo.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libfoo.so.1"),
                 defined: ["other_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15286,11 +15389,12 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         providers.insert(
             "libbar.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libbar.so.1"),
                 defined: ["bar_sym".to_string()].into_iter().collect(),
                 needs: Vec::new(),
@@ -15298,7 +15402,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         let state = BinariesState {
             provider_sets: vec![PackageProviders {
@@ -15318,7 +15422,7 @@ description = "explicit priority string bypasses the system crypto policy"
                     weak_undefined_symbols: vec!["bar_sym".to_string()],
                     defined_symbols: HashSet::new(),
                     dependencies: vec!["libfoo.so.1".to_string(), "libbar.so.1".to_string()],
-                    is_64: Some(true),
+                    identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
@@ -15434,7 +15538,8 @@ description = "explicit priority string bypasses the system crypto policy"
             let mut providers = HashMap::new();
             providers.insert(
                 "libHSbase.so".to_string(),
-                SymbolProvider {
+                vec![SymbolProvider {
+                    identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                     path: PathBuf::from("/usr/lib64/ghc-9.14.2/lib/libHSbase.so"),
                     defined: ["word8_sym".to_string()].into_iter().collect(),
                     needs: Vec::new(),
@@ -15442,11 +15547,12 @@ description = "explicit priority string bypasses the system crypto policy"
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
-                },
+                }],
             );
             providers.insert(
                 "libm.so.6".to_string(),
-                SymbolProvider {
+                vec![SymbolProvider {
+                    identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                     path: PathBuf::from("/usr/lib64/libm.so.6"),
                     defined: ["m_sym".to_string()].into_iter().collect(),
                     needs: Vec::new(),
@@ -15454,7 +15560,7 @@ description = "explicit priority string bypasses the system crypto policy"
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
-                },
+                }],
             );
             providers
         };
@@ -15493,7 +15599,7 @@ description = "explicit priority string bypasses the system crypto policy"
             let mut ldd = syn_ldd();
             ldd.dependencies = dependencies.clone();
             ldd.undefined_symbols = vec!["word8_sym".to_string()];
-            ldd.is_64 = Some(true);
+            ldd.identity = Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true));
             check.check_dependency(&pkg, &pkgfile, &info, &ldd, &mut out);
         }
         assert!(
@@ -15538,7 +15644,7 @@ description = "explicit priority string bypasses the system crypto policy"
             weak_undefined_symbols: Vec::new(),
             defined_symbols: HashSet::new(),
             dependencies: dependencies.clone(),
-            is_64: Some(true),
+            identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
             rpath: Vec::new(),
             runpath: Vec::new(),
             has_runpath: false,
@@ -15610,7 +15716,8 @@ description = "explicit priority string bypasses the system crypto policy"
         let mut providers = HashMap::new();
         providers.insert(
             "libfoo.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/opt/lib/libfoo.so.1"),
                 defined: ProviderSymbols::default(),
                 needs: Vec::new(),
@@ -15618,7 +15725,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         let state = BinariesState {
             provider_sets: vec![PackageProviders {
@@ -15639,7 +15746,7 @@ description = "explicit priority string bypasses the system crypto policy"
                     weak_undefined_symbols: Vec::new(),
                     defined_symbols: HashSet::new(),
                     dependencies: vec!["libfoo.so.1".to_string()],
-                    is_64: Some(true),
+                    identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                     rpath: Vec::new(),
                     runpath: Vec::new(),
                     has_runpath: false,
@@ -23001,6 +23108,163 @@ description = "explicit priority string bypasses the system crypto policy"
     }
 
     #[test]
+    fn same_arch_package_provider_for_another_machine_does_not_resolve() {
+        // A baselibs-shaped invocation: every package carries the
+        // x86_64 package architecture, but the first provider of
+        // libfoo.so.1 is an AArch64 object and the second is the
+        // x86-64 object the consumer can actually load. Provider
+        // identity is the ELF machine and class, not the package
+        // architecture: the foreign provider must be skipped for
+        // the matching one, and with no matching provider the
+        // dependency is unlocatable (unused stays silent) while
+        // the undefined symbol still fires.
+        let dir = tempfile::TempDir::new().expect("tmpdir");
+        let foreign_dir = dir.path().join("foreign");
+        let matching_dir = dir.path().join("matching");
+        std::fs::create_dir(&foreign_dir).expect("mkdir foreign");
+        std::fs::create_dir(&matching_dir).expect("mkdir matching");
+        let mut foreign_provider =
+            craft_shlib_elf(false, None, Some("libfoo.so.1"), &[("other_sym", 1, 0, 1)]);
+        foreign_provider[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        let matching_provider =
+            craft_shlib_elf(false, None, Some("libfoo.so.1"), &[("foo_sym", 1, 0, 1)]);
+        let consumer = craft_shlib_elf(
+            false,
+            Some("libfoo.so.1"),
+            Some("libbar.so.1"),
+            &[("foo_sym", 1, 0, 0)],
+        );
+        let foreign_pkg = synthetic_pkg(
+            "libfoo-foreign",
+            "x86_64",
+            vec![shlib_pkgfile(
+                &foreign_dir,
+                "libfoo.so.1",
+                &foreign_provider,
+            )],
+        );
+        let matching_pkg = synthetic_pkg(
+            "libfoo",
+            "x86_64",
+            vec![shlib_pkgfile(
+                &matching_dir,
+                "libfoo.so.1",
+                &matching_provider,
+            )],
+        );
+        let consumer_pkg = synthetic_pkg(
+            "consumerpkg",
+            "x86_64",
+            vec![shlib_pkgfile(dir.path(), "libbar.so.1", &consumer)],
+        );
+        let config = test_config();
+
+        let mut check = BinariesCheck::with_tool_dir(&config, None);
+        check.system_libraries = SystemLibraries::empty();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        run_invocation(
+            &mut check,
+            &[&foreign_pkg, &matching_pkg, &consumer_pkg],
+            &config,
+            &mut out,
+        );
+        let results = out.results().to_vec();
+        assert!(
+            lines_for(&results, "unused-direct-shlib-dependency").is_empty(),
+            "the matching provider defines the used symbol: {results:?}"
+        );
+        assert!(
+            lines_for(&results, "undefined-non-weak-symbol").is_empty(),
+            "the matching provider resolves the symbol: {results:?}"
+        );
+
+        let mut check = BinariesCheck::with_tool_dir(&config, None);
+        check.system_libraries = SystemLibraries::empty();
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        run_invocation(
+            &mut check,
+            &[&foreign_pkg, &consumer_pkg],
+            &config,
+            &mut out,
+        );
+        let results = out.results().to_vec();
+        assert!(
+            lines_for(&results, "unused-direct-shlib-dependency").is_empty(),
+            "a provider for another machine is unlocatable, so unused stays silent: {results:?}"
+        );
+        let undefined = lines_for(&results, "undefined-non-weak-symbol");
+        assert_eq!(
+            undefined.len(),
+            1,
+            "the foreign provider resolves nothing: {results:?}"
+        );
+        assert!(
+            undefined[0].contains("foo_sym"),
+            "the residue names the symbol: {undefined:?}"
+        );
+    }
+
+    #[test]
+    fn system_provider_for_another_machine_is_not_a_provider() {
+        // The system fallback is matched by ELF machine and class:
+        // an AArch64 libfoo on the system rpmcrab runs on is not a
+        // provider for an x86-64 consumer (the cross-arch audit
+        // shape), so the dependency is unlocatable and unused
+        // stays silent while the undefined symbol fires. A
+        // matching candidate later in the search order is used.
+        let dir = tempfile::TempDir::new().expect("tmpdir");
+        let foreign_root = dir.path().join("foreign");
+        let matching_root = dir.path().join("matching");
+        std::fs::create_dir(&foreign_root).expect("mkdir foreign");
+        std::fs::create_dir(&matching_root).expect("mkdir matching");
+        let mut foreign =
+            craft_shlib_elf(false, None, Some("libfoo.so.1"), &[("other_sym", 1, 0, 1)]);
+        foreign[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        write_system_lib(&foreign_root, "libfoo.so.1", &foreign);
+        let matching = craft_shlib_elf(false, None, Some("libfoo.so.1"), &[("foo_sym", 1, 0, 1)]);
+        write_system_lib(&matching_root, "libfoo.so.1", &matching);
+        let consumer = craft_shlib_elf(
+            false,
+            Some("libfoo.so.1"),
+            Some("libbar.so.1"),
+            &[("foo_sym", 1, 0, 0)],
+        );
+        let pkg = synthetic_pkg(
+            "testpkg",
+            "x86_64",
+            vec![shlib_pkgfile(dir.path(), "libbar.so.1", &consumer)],
+        );
+
+        let system = SystemLibraries::with_roots(vec![foreign_root.clone()], None);
+        let results = driver_results_with_system(&pkg, &test_config(), system);
+        assert!(
+            lines_for(&results, "unused-direct-shlib-dependency").is_empty(),
+            "a foreign-machine system provider is unlocatable, so unused stays silent: {results:?}"
+        );
+        let undefined = lines_for(&results, "undefined-non-weak-symbol");
+        assert_eq!(
+            undefined.len(),
+            1,
+            "the foreign provider resolves nothing: {results:?}"
+        );
+        assert!(
+            undefined[0].contains("foo_sym"),
+            "the residue names the symbol: {undefined:?}"
+        );
+
+        let system = SystemLibraries::with_roots(vec![foreign_root, matching_root], None);
+        let results = driver_results_with_system(&pkg, &test_config(), system);
+        assert!(
+            lines_for(&results, "unused-direct-shlib-dependency").is_empty(),
+            "the matching system provider defines the used symbol: {results:?}"
+        );
+        assert!(
+            lines_for(&results, "undefined-non-weak-symbol").is_empty(),
+            "the matching system provider resolves the symbol: {results:?}"
+        );
+    }
+
+    #[test]
     fn same_name_arch_packages_with_distinct_files_both_count_as_contributors() {
         // #735: contributor dedup keyed on
         // (name, arch) collapses two distinct packages that share
@@ -24046,7 +24310,7 @@ description = "explicit priority string bypasses the system crypto policy"
     #[test]
     fn dir_provider_searches_only_the_given_dirs() {
         // `provider_in_dirs` is scoped to its directory list and
-        // class-matches like the system lookup; slash-carrying
+        // identity-matches like the system lookup; slash-carrying
         // names are direct paths and never directory-searched.
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let privdir = dir.path().join("private");
@@ -24056,31 +24320,51 @@ description = "explicit priority string bypasses the system crypto policy"
         let system = SystemLibraries::empty();
         assert!(
             system
-                .provider_in_dirs("libpriv.so.1", Some(true), std::slice::from_ref(&privdir))
+                .provider_in_dirs(
+                    "libpriv.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
+                    std::slice::from_ref(&privdir)
+                )
                 .is_some(),
             "provider found in the given dir"
         );
         assert!(
             system
-                .provider_in_dirs("libpriv.so.1", Some(false), std::slice::from_ref(&privdir))
+                .provider_in_dirs(
+                    "libpriv.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_386, false, true)),
+                    std::slice::from_ref(&privdir)
+                )
                 .is_none(),
             "32-bit consumer must not resolve against the 64-bit library"
         );
         assert!(
             system
-                .provider_in_dirs("libpriv.so.1", Some(true), &[dir.path().join("elsewhere")])
+                .provider_in_dirs(
+                    "libpriv.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
+                    &[dir.path().join("elsewhere")]
+                )
                 .is_none(),
             "no provider outside the given dirs"
         );
         assert!(
             system
-                .provider_in_dirs("libabsent.so.9", Some(true), std::slice::from_ref(&privdir))
+                .provider_in_dirs(
+                    "libabsent.so.9",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
+                    std::slice::from_ref(&privdir)
+                )
                 .is_none(),
             "absent SONAME has no provider"
         );
         assert!(
             system
-                .provider_in_dirs("/abs/libpriv.so.1", Some(true), &[privdir])
+                .provider_in_dirs(
+                    "/abs/libpriv.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
+                    &[privdir]
+                )
                 .is_none(),
             "slash names are not directory-searched"
         );
@@ -24103,36 +24387,73 @@ description = "explicit priority string bypasses the system crypto policy"
             .into_owned();
         let system = SystemLibraries::with_roots(Vec::new(), None);
         assert!(
-            system.provider(&need, Some(true)).is_some(),
+            system
+                .provider(
+                    &need,
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
+                .is_some(),
             "direct path resolves with no search roots"
         );
         assert!(
             system
-                .provider("/nonexistent/libsys.so.1", Some(true))
+                .provider(
+                    "/nonexistent/libsys.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
                 .is_none(),
             "a direct path naming no file has no provider"
         );
     }
 
     #[test]
-    fn system_provider_matches_elf_class() {
-        // A provider of the wrong ELF class is not a provider: the
-        // loader would not load it for this consumer either.
+    fn system_provider_matches_elf_identity() {
+        // A provider of the wrong ELF identity -- class or machine
+        // -- is not a provider: the loader would not load it for
+        // this consumer either.
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let syslib = craft_shlib_elf(false, None, Some("libsys.so.1"), &[("sys_sym", 1, 0, 1)]);
         write_system_lib(dir.path(), "libsys.so.1", &syslib);
         let system = SystemLibraries::with_roots(vec![dir.path().to_path_buf()], None);
         // The crafted libraries are 64-bit.
         assert!(
-            system.provider("libsys.so.1", Some(true)).is_some(),
+            system
+                .provider(
+                    "libsys.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
+                .is_some(),
             "64-bit consumer finds the 64-bit provider"
         );
         assert!(
-            system.provider("libsys.so.1", Some(false)).is_none(),
+            system
+                .provider(
+                    "libsys.so.1",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_386, false, true)),
+                )
+                .is_none(),
             "32-bit consumer must not resolve against the 64-bit library"
         );
         assert!(
-            system.provider("libabsent.so.9", Some(true)).is_none(),
+            system
+                .provider(
+                    "libsys.so.1",
+                    Some(ElfIdentity::new(
+                        goblin::elf::header::EM_AARCH64,
+                        true,
+                        true
+                    )),
+                )
+                .is_none(),
+            "AArch64 consumer must not resolve against the x86-64 library"
+        );
+        assert!(
+            system
+                .provider(
+                    "libabsent.so.9",
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
+                .is_none(),
             "absent SONAME has no provider"
         );
     }
@@ -24576,7 +24897,8 @@ description = "explicit priority string bypasses the system crypto policy"
         let mut providers_map = HashMap::new();
         providers_map.insert(
             "libfoo.so.1".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/opt/lib/libfoo.so.1"),
                 defined: ProviderSymbols::default(),
                 needs: Vec::new(),
@@ -24584,12 +24906,13 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         // glibc under /usr/lib64 for the usr cases.
         providers_map.insert(
             "libc.so.6".to_string(),
-            SymbolProvider {
+            vec![SymbolProvider {
+                identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
                 path: PathBuf::from("/usr/lib64/libc.so.6"),
                 defined: ProviderSymbols::default(),
                 needs: Vec::new(),
@@ -24597,7 +24920,7 @@ description = "explicit priority string bypasses the system crypto policy"
                 rpath: Vec::new(),
                 runpath: Vec::new(),
                 has_runpath: false,
-            },
+            }],
         );
         let providers = ProviderIndex::new(vec![PackageProviders {
             pkg_name: "testpkg".to_string(),
@@ -24617,7 +24940,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &LinkedAgainstInput {
                 file_name: "/usr/bin/foo",
                 dependencies: &["libfoo.so.1".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -24632,12 +24955,36 @@ description = "explicit priority string bypasses the system crypto policy"
         assert_eq!(findings.opt.as_ref().unwrap().0, "/usr/bin/foo");
         assert_eq!(findings.opt.as_ref().unwrap().1, "/opt/lib/libfoo.so.1");
 
+        // A provider for another machine is not this consumer's
+        // provider, so its /opt/ path charges nothing.
+        let findings = linked_against_findings(
+            &LinkedAgainstInput {
+                file_name: "/usr/bin/foo",
+                dependencies: &["libfoo.so.1".to_string()],
+                identity: Some(ElfIdentity::new(
+                    goblin::elf::header::EM_AARCH64,
+                    true,
+                    true,
+                )),
+                rpath: &[],
+                runpath: &[],
+                has_runpath: false,
+            },
+            &providers,
+            &system,
+            &owner,
+        );
+        assert!(
+            findings.opt.is_none() && findings.usr.is_none(),
+            "foreign-machine provider stays silent: {findings:?}"
+        );
+
         // Usr arm moot: /lib64 consumer maps to /usr/lib64.
         let findings = linked_against_findings(
             &LinkedAgainstInput {
                 file_name: "/lib64/libbar.so.1",
                 dependencies: &["libc.so.6".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -24657,7 +25004,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &LinkedAgainstInput {
                 file_name: "/libfoo/bar",
                 dependencies: &["libc.so.6".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -24677,7 +25024,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &LinkedAgainstInput {
                 file_name: "/usr/bin/foo",
                 dependencies: &["libc.so.6".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -24698,7 +25045,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &LinkedAgainstInput {
                 file_name: "/opt/foo/bar",
                 dependencies: &["libc.so.6".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -24718,7 +25065,7 @@ description = "explicit priority string bypasses the system crypto policy"
             &LinkedAgainstInput {
                 file_name: "/libfoo/bar",
                 dependencies: &["libmissing.so.1".to_string(), "/opt/libfoo.so".to_string()],
-                is_64: Some(true),
+                identity: Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
                 rpath: &[],
                 runpath: &[],
                 has_runpath: false,
@@ -30408,6 +30755,7 @@ description = "explicit priority string bypasses the system crypto policy"
             "provider.rpm".to_string(),
         );
         let provider = Arc::new(SymbolProvider {
+            identity: ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
             path: std::path::PathBuf::from("/usr/lib64/libfoo.so"),
             defined: ["foo_sym".to_string()].into_iter().collect(),
             needs: Vec::new(),
@@ -30417,12 +30765,262 @@ description = "explicit priority string bypasses the system crypto policy"
             has_runpath: false,
         });
         let mut map = std::collections::HashMap::new();
-        map.insert("libfoo.so".to_string(), provider);
+        map.insert("libfoo.so".to_string(), vec![provider]);
         let index = ProviderIndex {
             sets: vec![(provider_id, map)],
         };
-        assert!(index.find_set("sub/libfoo.so", &owner).is_some());
-        assert!(index.find_set("sub/other.so", &owner).is_none());
+        assert!(
+            index
+                .lookup_provider(
+                    "sub/libfoo.so",
+                    &owner,
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
+                .is_some()
+        );
+        assert!(
+            index
+                .lookup_provider(
+                    "sub/other.so",
+                    &owner,
+                    Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true))
+                )
+                .is_none()
+        );
+        assert!(
+            index
+                .lookup_provider(
+                    "sub/libfoo.so",
+                    &owner,
+                    Some(ElfIdentity::new(
+                        goblin::elf::header::EM_AARCH64,
+                        true,
+                        true
+                    )),
+                )
+                .is_none(),
+            "a provider for another machine does not satisfy the lookup"
+        );
+    }
+
+    #[test]
+    fn elf_identity_matches_only_same_machine_class_and_data() {
+        let x86_64 = ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true);
+        assert!(x86_64.matches_consumer(Some(x86_64)));
+        assert!(
+            x86_64.matches_consumer(None),
+            "an unknown consumer identity accepts any provider"
+        );
+        assert!(
+            !x86_64.matches_consumer(Some(ElfIdentity::new(
+                goblin::elf::header::EM_AARCH64,
+                true,
+                true
+            ))),
+            "same class, another machine"
+        );
+        assert!(
+            !x86_64.matches_consumer(Some(ElfIdentity::new(
+                goblin::elf::header::EM_386,
+                false,
+                true
+            ))),
+            "the 32-bit sibling identity"
+        );
+        let ppc64_be = ElfIdentity::new(goblin::elf::header::EM_PPC64, true, false);
+        assert!(
+            !ppc64_be.matches_consumer(Some(ElfIdentity::new(
+                goblin::elf::header::EM_PPC64,
+                true,
+                true
+            ))),
+            "same machine and class, another data encoding"
+        );
+    }
+
+    #[test]
+    fn provider_index_skips_mismatched_identity_candidates() {
+        // The baselibs shape at the index level: the 64-bit
+        // provider package comes first in check order, the 32-bit
+        // one second, and both packages carry the x86_64 package
+        // architecture. A 32-bit consumer is judged against the
+        // 32-bit provider; a consumer no candidate matches gets
+        // no provider at all.
+        let provider = |identity: ElfIdentity, sym: &str| SymbolProvider {
+            identity,
+            path: PathBuf::from("/usr/lib64/libfoo.so.1"),
+            defined: [sym.to_string()].into_iter().collect(),
+            needs: Vec::new(),
+            origin: PathBuf::from("/usr/lib64"),
+            rpath: Vec::new(),
+            runpath: Vec::new(),
+            has_runpath: false,
+        };
+        let set = |name: &str, provider: SymbolProvider| PackageProviders {
+            pkg_name: name.to_string(),
+            pkg_arch: "x86_64".to_string(),
+            pkg_filename: format!("{name}.rpm"),
+            providers: HashMap::from([("libfoo.so.1".to_string(), vec![provider])]),
+        };
+        let index = ProviderIndex::new(vec![
+            set(
+                "libfoo",
+                provider(
+                    ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true),
+                    "sym64",
+                ),
+            ),
+            set(
+                "libfoo-32bit",
+                provider(
+                    ElfIdentity::new(goblin::elf::header::EM_386, false, true),
+                    "sym32",
+                ),
+            ),
+        ]);
+        let owner = (
+            "consumer".to_string(),
+            "x86_64".to_string(),
+            "consumer.rpm".to_string(),
+        );
+        let found = index
+            .lookup_provider(
+                "libfoo.so.1",
+                &owner,
+                Some(ElfIdentity::new(goblin::elf::header::EM_386, false, true)),
+            )
+            .expect("32-bit provider found past the 64-bit candidate");
+        assert!(
+            found.defined.exact.contains("sym32") && !found.defined.exact.contains("sym64"),
+            "the 32-bit provider's symbols, not the 64-bit one's"
+        );
+        let found = index
+            .lookup_provider(
+                "libfoo.so.1",
+                &owner,
+                Some(ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true)),
+            )
+            .expect("64-bit provider found");
+        assert!(found.defined.exact.contains("sym64"));
+        assert!(
+            index
+                .lookup_provider(
+                    "libfoo.so.1",
+                    &owner,
+                    Some(ElfIdentity::new(
+                        goblin::elf::header::EM_AARCH64,
+                        true,
+                        true
+                    )),
+                )
+                .is_none(),
+            "no candidate for this machine means no provider"
+        );
+    }
+
+    #[test]
+    fn package_providers_keeps_same_soname_identities_separate() {
+        // One package shipping both identities of one SONAME: the
+        // candidates stay separate, so neither consumer is judged
+        // against the union of both symbol sets.
+        let files = [
+            syn_file("/usr/lib64/libfoo.so.1", "ELF 64-bit shared object"),
+            syn_file("/usr/lib/libfoo.so.1", "ELF 32-bit shared object"),
+        ];
+        let mut lib64 = syn_ldd();
+        lib64.defined_symbols = vec!["sym64".to_string()];
+        let mut lib32 = syn_ldd();
+        lib32.identity = Some(ElfIdentity::new(goblin::elf::header::EM_386, false, true));
+        lib32.defined_symbols = vec!["sym32".to_string()];
+        let analyses = [lib64, lib32].map(|ldd| {
+            Some(ElfAnalysis {
+                info: syn_info(),
+                ldd: Some(ldd),
+            })
+        });
+        let providers = package_providers(&analyses, &files);
+        let candidates = providers
+            .get("libfoo.so.1")
+            .expect("candidates under the SONAME");
+        assert_eq!(candidates.len(), 2, "one candidate per identity");
+        for candidate in candidates {
+            let (own, other) = if candidate.identity.is_64 {
+                ("sym64", "sym32")
+            } else {
+                ("sym32", "sym64")
+            };
+            assert!(
+                candidate.defined.exact.contains(own) && !candidate.defined.exact.contains(other),
+                "candidate defines only its own identity's symbols"
+            );
+        }
+    }
+
+    #[test]
+    fn closure_resolves_provider_needs_against_provider_identity() {
+        // The root consumer's identity is unknown, so its direct
+        // entry accepts the first candidate; that provider's own
+        // DT_NEEDED entry is issued by an x86-64 object and must
+        // skip the AArch64 candidate of the same SONAME that
+        // comes first in check order.
+        let provider = |identity: ElfIdentity, sym: &str, needs: Vec<String>| SymbolProvider {
+            identity,
+            path: PathBuf::from("/usr/lib64/libx.so.1"),
+            defined: [sym.to_string()].into_iter().collect(),
+            needs,
+            origin: PathBuf::from("/usr/lib64"),
+            rpath: Vec::new(),
+            runpath: Vec::new(),
+            has_runpath: false,
+        };
+        let set = |name: &str, soname: &str, provider: SymbolProvider| PackageProviders {
+            pkg_name: name.to_string(),
+            pkg_arch: "x86_64".to_string(),
+            pkg_filename: format!("{name}.rpm"),
+            providers: HashMap::from([(soname.to_string(), vec![provider])]),
+        };
+        let x86_64 = ElfIdentity::new(goblin::elf::header::EM_X86_64, true, true);
+        let index = ProviderIndex::new(vec![
+            set(
+                "libdeep-foreign",
+                "libdeep.so.1",
+                provider(
+                    ElfIdentity::new(goblin::elf::header::EM_AARCH64, true, true),
+                    "other_sym",
+                    Vec::new(),
+                ),
+            ),
+            set(
+                "libdeep",
+                "libdeep.so.1",
+                provider(x86_64, "deep_sym", Vec::new()),
+            ),
+            set(
+                "libmid",
+                "libmid.so.1",
+                provider(x86_64, "mid_sym", vec!["libdeep.so.1".to_string()]),
+            ),
+        ]);
+        let owner = (
+            "consumer".to_string(),
+            "x86_64".to_string(),
+            "consumer.rpm".to_string(),
+        );
+        let ctx = SearchContext::for_object(&[], &[], false, Path::new("/usr/lib64"), &[]);
+        let mut closures = HashMap::new();
+        let provided = provided_by_closure(
+            &index,
+            &SystemLibraries::empty(),
+            &mut closures,
+            &["libmid.so.1".to_string()],
+            None,
+            &ctx,
+            &owner,
+        );
+        assert!(
+            provided.contains("deep_sym") && !provided.contains("other_sym"),
+            "the provider's needs resolve against its own identity: {provided:?}"
+        );
     }
 
     #[test]
