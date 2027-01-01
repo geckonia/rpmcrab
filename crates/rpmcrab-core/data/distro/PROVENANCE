@@ -2,7 +2,7 @@
 # Upstream owns these configs until rpmlint is fully superseded;
 # the monthly distro-config-sync CI job refreshes them.
 # upstream_repo = https://github.com/rpm-software-management/rpmlint
-# opensuse: opensuse @ a3213a188d1183d77d0bcc4b4ea940e22cef67ff (2026-11-26)
+# opensuse: opensuse @ 28905a97dd1cc6085a41fe4b66eda2440f73a9d6 (2026-12-22)
 # opensuse-whitelists: opensuse @ 28905a97dd1cc6085a41fe4b66eda2440f73a9d6 (2026-12-22)
 #
 # Extra Filters appended (not from upstream; see EXTRA_FILTERS):
