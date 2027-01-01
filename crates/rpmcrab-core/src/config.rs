@@ -745,17 +745,37 @@ fn load_inner(
     let mut early_warnings: Vec<String> = Vec::new();
 
     if autoload {
+        // Scoring files the operator also named explicitly with
+        // -c/--config (a file, or a directory holding it) do apply, so
+        // warning that the autoloaded copy is ignored and advising -c
+        // would mislead on the exact remediation path. Canonicalised
+        // so a symlinked or relative spelling still matches.
+        let explicit: Vec<PathBuf> = extra
+            .iter()
+            .flat_map(|path| {
+                if path.is_dir() {
+                    glob_toml(path, false, false)
+                } else {
+                    vec![path.clone()]
+                }
+            })
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect();
         // reversed(xdg_config_dirs): least-preferred first.
         for dir in xdg_dirs.iter().rev() {
             let confdir = dir.join("rpmlint");
             if confdir.is_dir() {
                 for p in glob_toml(&confdir, true, true) {
                     if is_autoload_skipped_scoring_file(&p) {
-                        early_warnings.push(format!(
-                            "warning: ignoring autoloaded scoring config {}; \
-                             pass it with -c/--config to apply it",
-                            p.display()
-                        ));
+                        let named_explicitly = std::fs::canonicalize(&p)
+                            .is_ok_and(|canonical| explicit.contains(&canonical));
+                        if !named_explicitly {
+                            early_warnings.push(format!(
+                                "warning: ignoring autoloaded scoring config {}; \
+                                 pass it with -c/--config to apply it",
+                                p.display()
+                            ));
+                        }
                         continue;
                     }
                     entries.push((false, p.display().to_string(), Layer::File(p)));
@@ -1664,8 +1684,10 @@ mod tests {
 
         // Explicit -c is the operator asking for the table by name.
         // Autoload stays on, as in the real CLI run the warning above
-        // points at: the XDG copy is skipped with its warning, and the
-        // explicitly named copy still applies.
+        // points at: the explicitly named copy applies, so no skip
+        // warning fires for it -- advising -c for a file already
+        // passed with -c would mislead. The strict file, not named
+        // explicitly, still warns.
         let explicit = rpmlint_dir.join("scoring.toml");
         let cfg = load_inner(&[explicit], &[tmp.path().join("xdg")], true).unwrap();
         assert_eq!(
@@ -1673,10 +1695,85 @@ mod tests {
             Some(&toml::Value::Integer(20))
         );
         assert!(
+            !cfg.load_warnings
+                .iter()
+                .any(|w| w.contains(&rpmlint_dir.join("scoring.toml").display().to_string())),
+            "no skip warning for the explicitly named file: {:?}",
+            cfg.load_warnings
+        );
+        assert!(
             cfg.load_warnings
                 .iter()
                 .any(|w| w.contains("scoring-strict.override.toml")),
             "the strict file's skip is announced too: {:?}",
+            cfg.load_warnings
+        );
+
+        // A different directory's scoring.toml passed with -c is not
+        // the XDG copy: its values apply, but the XDG copy is still
+        // skipped and still warns. This distinguishes file identity
+        // from basename matching, which would silence that warning.
+        // Naming that other directory with -c behaves the same.
+        let other_dir = tmp.path().join("other");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let other_scoring = other_dir.join("scoring.toml");
+        std::fs::write(&other_scoring, "[Scoring]\nsummary-not-capitalized = 99").unwrap();
+        let xdg_scoring = rpmlint_dir.join("scoring.toml");
+        let xdg_scoring_warning = xdg_scoring.display().to_string();
+        for explicit_other in [other_scoring, other_dir] {
+            let cfg = load_inner(&[explicit_other], &[tmp.path().join("xdg")], true).unwrap();
+            assert_eq!(
+                cfg.scoring.get("summary-not-capitalized"),
+                Some(&toml::Value::Integer(99))
+            );
+            assert!(
+                cfg.load_warnings
+                    .iter()
+                    .any(|w| w.contains(&xdg_scoring_warning)),
+                "the XDG copy still warns when a different scoring.toml \
+                 is passed with -c: {:?}",
+                cfg.load_warnings
+            );
+        }
+
+        // A symlink to the XDG copy, under a different name, is the
+        // same file: canonicalisation matches it, so no skip warning
+        // fires for it. The strict file still warns.
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("linked-scoring.toml");
+            std::os::unix::fs::symlink(&xdg_scoring, &link).unwrap();
+            let cfg = load_inner(&[link], &[tmp.path().join("xdg")], true).unwrap();
+            assert_eq!(
+                cfg.scoring.get("summary-not-capitalized"),
+                Some(&toml::Value::Integer(20))
+            );
+            assert!(
+                !cfg.load_warnings
+                    .iter()
+                    .any(|w| w.contains(&xdg_scoring_warning)),
+                "no skip warning for a symlink to the XDG copy: {:?}",
+                cfg.load_warnings
+            );
+            assert!(
+                cfg.load_warnings
+                    .iter()
+                    .any(|w| w.contains("scoring-strict.override.toml")),
+                "the strict file's skip is announced too: {:?}",
+                cfg.load_warnings
+            );
+        }
+
+        // Naming the directory with -c applies both scoring files in
+        // it, so neither skip warning fires.
+        let cfg = load_inner(&[rpmlint_dir], &[tmp.path().join("xdg")], true).unwrap();
+        assert_eq!(
+            cfg.scoring.get("summary-not-capitalized"),
+            Some(&toml::Value::Integer(20))
+        );
+        assert!(
+            cfg.load_warnings.is_empty(),
+            "no skip warnings when -c names the directory: {:?}",
             cfg.load_warnings
         );
     }
