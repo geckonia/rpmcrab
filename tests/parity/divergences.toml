@@ -4550,7 +4550,7 @@ since = "0.4.5"
 case = "global"
 check = "suse-version-gt-guard"
 kind = "behaviour"
-reason = "A new `suse-version-gt-guard` warning fires on a bare `>` comparison against `%suse_version`, `%sle_version` or `%sles_version` in the preamble: `> 1600` silently excludes 16.0 itself, where `>=` is almost always what was intended. Like `sle-version-check` it is an audit flag on the same comparisons, fires once per line for each macro family (a compound guard mixing `%suse_version` with `%sle_version` / `%sles_version` flags each, while a same-macro compound fires once), and stays quiet for `>=`, `<`, `==`, `!=` and commented-out guards. The frozen 2.10.0 reference has no such check."
+reason = "A new `suse-version-gt-guard` warning fires on a bare `>` comparison against the current `%suse_version` series (1600-1699), `%sle_version` or `%sles_version` in the preamble: `> 1600` silently excludes 16.0 itself, where `>=` is almost always what was intended. Only `%suse_version` thresholds in 1600-1699 warn: `> 1500` is the legitimate SLE 15 split while SLE 15 is still supported and 1501-1599 stay quiet too, while bare `>` comparisons against `%sle_version` / `%sles_version` warn at any threshold. Like `sle-version-check` it is an audit flag on the same comparisons, fires once per line for each macro family (a compound guard mixing `%suse_version` with `%sle_version` / `%sles_version` flags each, while a same-macro compound fires once), and stays quiet for `>=`, `<`, `==`, `!=` and commented-out guards. The frozen 2.10.0 reference has no such check."
 since = "0.4.5"
 
 [[divergence]]
