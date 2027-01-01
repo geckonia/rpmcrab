@@ -304,7 +304,7 @@ mod tests {
         let pinned: &[(&str, &str)] = &[
             (
                 "AlternativesCheck.toml",
-                "bda9033310f59a0a62ea98938a5f8c0f866d2c4657ddccff0b617afca74d1cae",
+                "df16a1074ebda2044db5204104946aa14d238de014ec64e483b656e7ab2222e5",
             ),
             (
                 "AppDataCheck.toml",
