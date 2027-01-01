@@ -1749,6 +1749,35 @@ fn section_range(sh: &goblin::elf::SectionHeader) -> Option<(usize, usize)> {
     Some((start, start.saturating_add(size)))
 }
 
+/// Whether `path` is a GHC library: a `libHS*.so` directly under
+/// the GHC libdir (`/usr/lib/ghc-<version>/lib/` or the lib64
+/// spelling). GHC links its libraries with `--no-as-needed` so
+/// every library on the link line keeps a DT_NEEDED entry, for
+/// Template Haskell's runtime linker; Cabal propagates the full
+/// dependency closure plus the base layer's system libraries
+/// (libm, libgmp) into each `libHS*.so`. An unused entry there is
+/// the toolchain's linking model, not a package defect, and
+/// removing it per package would fight that model. Scoped to the
+/// libdir shape: a `libHS*` file anywhere else, and every other
+/// consumer, keeps firing.
+fn is_ghc_library_path(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let (Some("usr"), Some(libdir), Some(ghc), Some("lib"), Some(file), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    (libdir == "lib" || libdir == "lib64")
+        && ghc.starts_with("ghc-")
+        && file.starts_with("libHS")
+        && file.ends_with(".so")
+}
+
 /// Whether `.comment` section bytes carry a `GHC <version>` string:
 /// the NUL-separated compiler stamps GHC writes into every output
 /// file read `GHC ` directly followed by the version digits (a real
@@ -8109,7 +8138,10 @@ impl BinariesCheck {
         // ldd -u covers them. Kept in a separate list so an
         // executable-only package does not become an invocation
         // contributor (that registration reads `packages` alone).
-        if self.defer_undefined && !ldd.dependencies.is_empty() {
+        if self.defer_undefined
+            && !ldd.dependencies.is_empty()
+            && !is_ghc_library_path(&pkgfile.name)
+        {
             let state = self
                 .pending_state
                 .get_or_insert_with(BinariesState::default);
@@ -8153,6 +8185,9 @@ impl BinariesCheck {
             Level::Warning
         };
         for dep in &ldd.unused_dependencies {
+            if is_ghc_library_path(&pkgfile.name) {
+                break;
+            }
             add_info(
                 out,
                 info_type,
@@ -9633,6 +9668,9 @@ impl Check for BinariesCheck {
                 package.pkg_filename.clone(),
             );
             for consumer in &package.files {
+                if is_ghc_library_path(&consumer.file_name) {
+                    continue;
+                }
                 let root_ctx = SearchContext::for_object(
                     &consumer.rpath,
                     &consumer.runpath,
@@ -15329,6 +15367,206 @@ description = "explicit priority string bypasses the system crypto policy"
             "library unused dep is Error: {}",
             unused[0]
         );
+    }
+
+    #[test]
+    fn ghc_library_unused_dependencies_are_quiet() {
+        // GHC links libHS*.so with --no-as-needed for Template
+        // Haskell, so unused DT_NEEDED entries there are the
+        // toolchain model, not a package defect. The exemption is
+        // scoped to the GHC libdir shape: the same library name
+        // outside it still fires.
+        assert!(is_ghc_library_path(
+            "/usr/lib64/ghc-9.14.2/lib/libHSword8-0.1.4-ghc9.14.2.so"
+        ));
+        assert!(is_ghc_library_path(
+            "/usr/lib/ghc-9.14.2/lib/libHSbase-4.21.0.0-ghc9.14.2.so"
+        ));
+        assert!(!is_ghc_library_path("/usr/lib64/libHSword8.so"));
+        assert!(!is_ghc_library_path(
+            "/usr/lib64/ghc-9.14.2/lib/libword8.so"
+        ));
+        assert!(!is_ghc_library_path(
+            "/usr/lib64/ghc-9.14.2/lib/sub/libHSword8.so"
+        ));
+
+        let config = test_config();
+        let mut check = BinariesCheck::new(&config);
+        check.is_dynamically_linked = true;
+        let pkg = synthetic_pkg("ghc-word8", "x86_64", vec![]);
+        let pkgfile = syn_file(
+            "/usr/lib64/ghc-9.14.2/lib/libHSword8-0.1.4-ghc9.14.2.so",
+            "ELF 64-bit LSB shared object",
+        );
+        let mut ldd = syn_ldd();
+        ldd.unused_dependencies = vec!["libm.so.6".to_string(), "libgmp.so.10".to_string()];
+        let mut info = syn_info();
+        info.is_shlib = true;
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        check.check_dependency(&pkg, &pkgfile, &info, &ldd, &mut out);
+        assert!(
+            lines_for(out.results(), "unused-direct-shlib-dependency").is_empty(),
+            "GHC library unused deps stay quiet: {:?}",
+            out.results()
+        );
+    }
+
+    #[test]
+    fn ghc_library_deferred_unused_dependencies_are_quiet() {
+        // The non-installed RPM path defers: `check_binary` sets
+        // `defer_undefined`, `check_dependency` captures
+        // `ldd.dependencies`, and `after_checks` reports after the
+        // batch. Both deferred guards are pinned independently
+        // below, so removing either one fails this test: the
+        // capture guard keeps the GHC consumer out of
+        // `unused_packages`, and the `after_checks` guard keeps a
+        // GHC consumer already present in the batch state quiet.
+        // The consumer outside the GHC directory is otherwise
+        // identical and is the only one that reports.
+        let config = test_config();
+        let ghc_path = "/usr/lib64/ghc-9.14.2/lib/libHSword8-0.1.4-ghc9.14.2.so";
+        let outside_path = "/usr/lib64/libHSword8-0.1.4-ghc9.14.2.so";
+        // `libHSbase.so` is used (it defines the consumer's only
+        // undefined symbol); `libm.so.6` is the unused entry GHC's
+        // --no-as-needed link line propagates.
+        let dependencies = vec!["libHSbase.so".to_string(), "libm.so.6".to_string()];
+        let providers = || {
+            let mut providers = HashMap::new();
+            providers.insert(
+                "libHSbase.so".to_string(),
+                SymbolProvider {
+                    path: PathBuf::from("/usr/lib64/ghc-9.14.2/lib/libHSbase.so"),
+                    defined: ["word8_sym".to_string()].into_iter().collect(),
+                    needs: Vec::new(),
+                    origin: PathBuf::from("/usr/lib64/ghc-9.14.2/lib"),
+                    rpath: Vec::new(),
+                    runpath: Vec::new(),
+                    has_runpath: false,
+                },
+            );
+            providers.insert(
+                "libm.so.6".to_string(),
+                SymbolProvider {
+                    path: PathBuf::from("/usr/lib64/libm.so.6"),
+                    defined: ["m_sym".to_string()].into_iter().collect(),
+                    needs: Vec::new(),
+                    origin: PathBuf::from("/usr/lib64"),
+                    rpath: Vec::new(),
+                    runpath: Vec::new(),
+                    has_runpath: false,
+                },
+            );
+            providers
+        };
+        let assert_only_outside_reports = |out: &Filter| {
+            let results = out.results().to_vec();
+            let unused = lines_for(&results, "unused-direct-shlib-dependency");
+            assert_eq!(
+                unused.len(),
+                1,
+                "only the consumer outside the GHC directory reports: {results:?}"
+            );
+            assert!(
+                unused[0].contains(outside_path) && unused[0].contains("libm.so.6"),
+                "the report names the outside consumer and its unused dep: {}",
+                unused[0]
+            );
+            assert!(
+                unused[0].contains(" E: "),
+                "library unused dep is Error: {}",
+                unused[0]
+            );
+        };
+
+        // Capture through the deferred `check_dependency` path,
+        // then resolve the batch in `after_checks`.
+        let pkg = synthetic_pkg("ghc-word8", "x86_64", vec![]);
+        let pkg_id = (pkg.name.clone(), pkg.arch.clone(), pkg.filename.clone());
+        let mut check = BinariesCheck::new(&config);
+        check.is_dynamically_linked = true;
+        check.defer_undefined = true;
+        let mut info = syn_info();
+        info.is_shlib = true;
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        for path in [ghc_path, outside_path] {
+            let pkgfile = syn_file(path, "ELF 64-bit LSB shared object");
+            let mut ldd = syn_ldd();
+            ldd.dependencies = dependencies.clone();
+            ldd.undefined_symbols = vec!["word8_sym".to_string()];
+            ldd.is_64 = Some(true);
+            check.check_dependency(&pkg, &pkgfile, &info, &ldd, &mut out);
+        }
+        assert!(
+            lines_for(out.results(), "unused-direct-shlib-dependency").is_empty(),
+            "deferred capture reports nothing yet: {:?}",
+            out.results()
+        );
+        let mut state = check.pending_state.take().expect("capture recorded");
+        let captured: Vec<&str> = state
+            .unused_packages
+            .iter()
+            .flat_map(|package| package.files.iter())
+            .map(|consumer| consumer.file_name.as_str())
+            .collect();
+        assert_eq!(
+            captured,
+            [outside_path],
+            "capture guard keeps the GHC consumer out of unused_packages"
+        );
+        // The provider set and contributor `check_binary` records
+        // alongside the capture.
+        state.provider_sets = vec![PackageProviders {
+            pkg_name: pkg_id.0.clone(),
+            pkg_arch: pkg_id.1.clone(),
+            pkg_filename: pkg_id.2.clone(),
+            providers: providers(),
+        }];
+        state.contributors = vec![pkg_id.clone()];
+        let mut batch = BinariesCheck::new(&config);
+        batch.import_state(Box::new(state));
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        batch.after_checks(&config, &mut out);
+        assert_only_outside_reports(&out);
+
+        // A GHC consumer already present in the batch state (the
+        // capture guard bypassed) stays quiet in `after_checks`
+        // while its identical twin outside the GHC directory
+        // reports.
+        let consumer = |file_name: &str| ConsumerFile {
+            file_name: file_name.to_string(),
+            undefined_symbols: vec!["word8_sym".to_string()],
+            weak_undefined_symbols: Vec::new(),
+            defined_symbols: HashSet::new(),
+            dependencies: dependencies.clone(),
+            is_64: Some(true),
+            rpath: Vec::new(),
+            runpath: Vec::new(),
+            has_runpath: false,
+            is_shlib: true,
+            copy_symbols: Vec::new(),
+        };
+        let state = BinariesState {
+            provider_sets: vec![PackageProviders {
+                pkg_name: pkg_id.0.clone(),
+                pkg_arch: pkg_id.1.clone(),
+                pkg_filename: pkg_id.2.clone(),
+                providers: providers(),
+            }],
+            packages: Vec::new(),
+            unused_packages: vec![PackageConsumers {
+                pkg_name: pkg_id.0.clone(),
+                pkg_arch: pkg_id.1.clone(),
+                pkg_filename: pkg_id.2.clone(),
+                files: vec![consumer(ghc_path), consumer(outside_path)],
+            }],
+            linked_packages: Vec::new(),
+            contributors: vec![pkg_id],
+        };
+        let mut batch = BinariesCheck::new(&config);
+        batch.import_state(Box::new(state));
+        let mut out = Filter::new(&config, Color::for_tty(false)).unwrap();
+        batch.after_checks(&config, &mut out);
+        assert_only_outside_reports(&out);
     }
 
     #[test]
