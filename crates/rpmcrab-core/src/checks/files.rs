@@ -9530,7 +9530,18 @@ impl FilesCheck {
                     add_info(out, Level::Error, pkg, "postin-without-ldconfig", &[fname]);
                 }
             }
-            if !is_ldconfig(&st.postun, &postun_prog) {
+            // Generated baselibs packages (-32bit/-64bit) carry a
+            // %post ldconfig and no %postun at all: baselibs
+            // generation never emits one, so the postun demand has
+            // no maintainer action behind it there. The full
+            // Tumbleweed audit (issue #1830) measured 1,034 of the
+            // 1,068 library-without-ldconfig-postun findings in
+            // -32bit packages, 453 of 479 source packages firing
+            // only there. Neither postun shape fires on a baselibs
+            // package; the postin side above still does, and native
+            // packages keep firing both postun shapes at Error.
+            let baselibs = pkg.name.ends_with("-32bit") || pkg.name.ends_with("-64bit");
+            if !baselibs && !is_ldconfig(&st.postun, &postun_prog) {
                 if st.postun.is_empty() {
                     if !self.file_granted(&pkg.name, fname, "library-without-ldconfig-postun") {
                         add_info(
@@ -18624,6 +18635,53 @@ print("hi")
         // ldconfig present: silence.
         let results = run("/sbin/ldconfig", "/sbin/ldconfig");
         assert!(results.is_empty(), "unexpected findings: {results:?}");
+    }
+
+    #[test]
+    fn ldconfig_baselibs_postun_is_quiet() {
+        // Generated baselibs packages (-32bit/-64bit) carry a %post
+        // ldconfig and no %postun at all, so the postun demand has no
+        // maintainer action behind it there and must not fire in
+        // either shape. The postin side still fires: a baselibs
+        // package missing its %post ldconfig is a genuine miss.
+        let config = test_config();
+        for name in ["libcups2-32bit", "libcups2-64bit"] {
+            for postun in ["", "echo hi"] {
+                let results = run_ldconfig(
+                    &config,
+                    name,
+                    "/usr/lib/libcups.so.2",
+                    "/sbin/ldconfig",
+                    postun,
+                );
+                assert!(
+                    results.is_empty(),
+                    "baselibs {name} postun={postun:?} must stay quiet: {results:?}"
+                );
+            }
+            let results = run_ldconfig(&config, name, "/usr/lib/libcups.so.2", "", "");
+            let names: Vec<&str> = results.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(
+                names,
+                ["library-without-ldconfig-postin"],
+                "baselibs {name} without %post ldconfig fires postin only: {results:?}"
+            );
+        }
+        // The native package keeps firing the postun side at Error.
+        let results = run_ldconfig(
+            &config,
+            "libcups2",
+            "/usr/lib64/libcups.so.2",
+            "/sbin/ldconfig",
+            "",
+        );
+        assert_eq!(results.len(), 1, "native postun must fire: {results:?}");
+        assert_eq!(results[0].0, "library-without-ldconfig-postun");
+        assert!(
+            results[0].1.contains(": E: "),
+            "must be Error: {:?}",
+            results[0].1
+        );
     }
 
     #[test]

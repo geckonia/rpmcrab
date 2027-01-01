@@ -1150,3 +1150,17 @@ check = "private-js-in-nodejs-sitelib"
 kind = "behaviour"
 reason = "A new `private-js-in-nodejs-sitelib` warning fires on JavaScript files (`.js`, `.mjs`, `.cjs`) under `%{nodejs_sitelib}` (`/usr/lib/node_modules/`, `/usr/lib64/node_modules/`) that are not the package's own shared module: an application's private JS dependency does not belong in the global module tree. Only JavaScript files are the module's dependency payload (issue #1683): a vendored README, LICENSE, `package.json` or data file inside a private module is not JS and draws nothing, and a module with no JS files at all stays quiet. The module is the first path component under the sitelib root (`@scope/name` for scoped modules). A package installing its own module stays quiet — the package name with a leading `nodejs` (optionally versioned) prefix stripped, the `-` separator required, `/` read as `-` for scoped modules — as does the node runtime itself (`nodejs`, `nodejs20`, ...), which owns the tree. The frozen 2.10.0 reference has no such check. Pinned by private_js_in_nodejs_sitelib_fires in files.rs."
 since = "0.4.5"
+
+[[divergence]]
+case = "global"
+check = "library-without-ldconfig-postun"
+kind = "behaviour"
+reason = "Baselibs exemption (issue #1830): neither postun shape fires on a generated baselibs package (name ending -32bit or -64bit), where the reference fires. Baselibs generation gives those packages a %post ldconfig and no %postun at all (verified on libcups2-32bit), so no maintainer action fixes the population package by package. The full Tumbleweed audit (17,449 source groups, errors only) found library-without-ldconfig-postun on 479 source packages, but 1,034 of its 1,068 findings sit in -32bit packages under /usr/lib and 453 of the 479 source packages fire only there. Native packages keep firing at E, and the postin side still fires on baselibs packages missing their %post ldconfig. Pinned by ldconfig_baselibs_postun_is_quiet in files.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "postun-without-ldconfig"
+kind = "behaviour"
+reason = "Baselibs exemption (issue #1830): the ldconfig-less-scriptlet postun shape is exempt on generated baselibs packages (name ending -32bit or -64bit) alongside the missing-scriptlet shape, where the reference fires. Baselibs generation emits no %postun at all for those packages, so a present-but-ldconfig-less %postun there is equally outside maintainer control; the audit measured this shape only on native packages (6 findings, none -32bit), which keep firing at E. Pinned by ldconfig_baselibs_postun_is_quiet in files.rs."
+since = "0.4.9"

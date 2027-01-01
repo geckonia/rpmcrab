@@ -2880,6 +2880,20 @@ since = "0.4.5"
 
 [[divergence]]
 case = "global"
+check = "library-without-ldconfig-postun"
+kind = "behaviour"
+reason = "Baselibs exemption (issue #1830): neither postun shape fires on a generated baselibs package (name ending -32bit or -64bit), where the reference fires. Baselibs generation gives those packages a %post ldconfig and no %postun at all (verified on libcups2-32bit), so no maintainer action fixes the population package by package. The full Tumbleweed audit (17,449 source groups, errors only) found library-without-ldconfig-postun on 479 source packages, but 1,034 of its 1,068 findings sit in -32bit packages under /usr/lib and 453 of the 479 source packages fire only there. Native packages keep firing at E, and the postin side still fires on baselibs packages missing their %post ldconfig. Pinned by ldconfig_baselibs_postun_is_quiet in files.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
+check = "postun-without-ldconfig"
+kind = "behaviour"
+reason = "Baselibs exemption (issue #1830): the ldconfig-less-scriptlet postun shape is exempt on generated baselibs packages (name ending -32bit or -64bit) alongside the missing-scriptlet shape, where the reference fires. Baselibs generation emits no %postun at all for those packages, so a present-but-ldconfig-less %postun there is equally outside maintainer control; the audit measured this shape only on native packages (6 findings, none -32bit), which keep firing at E. Pinned by ldconfig_baselibs_postun_is_quiet in files.rs."
+since = "0.4.9"
+
+[[divergence]]
+case = "global"
 check = "I18NCheck"
 kind = "detail"
 reason = "Port-only in-code `--explain` descriptions for the dynamic `incorrect-i18n-tag-*` and `incorrect-locale-*` findings (one per `INCORRECT_LOCALES` entry): the reference emits these findings but ships no descriptions. Registered in code at check time."
