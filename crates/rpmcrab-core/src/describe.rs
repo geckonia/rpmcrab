@@ -444,7 +444,7 @@ mod tests {
             ),
             (
                 "SharedLibraryPolicyCheck.toml",
-                "54f902f6eb95e9d24c6d47d2632f793699a8eef3275ba2d5beda4c486b80dbca",
+                "f51207f0ba8c86cba9b594fa42a19200b582841ae5e183acb1e897abc11521e0",
             ),
             (
                 "ShellSyntaxCheck.toml",

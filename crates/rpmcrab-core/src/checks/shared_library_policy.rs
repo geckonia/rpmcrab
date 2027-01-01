@@ -42,26 +42,21 @@
 //!
 //! One more finding has no reference counterpart:
 //! `shlib-policy-wrong-library-version` (Error). A versioned shared
-//! library package's own library files must be versioned, and their
-//! version must be the package's SONAME generation: a library file
+//! library package's own library files must be versioned and carry
+//! a DT_SONAME: a bare `.so` regular ELF file, or a versioned file
 //! with no DT_SONAME (the libiio.so.0 shape: built NO_SONAME and
-//! shipped in libiio1), a bare `.so` regular ELF file, or a plain
-//! dotted-digit filename version whose leading component differs from
-//! the package number all fire. A decorated file name stays quiet
-//! only when it equals the full SONAME, or when it starts with
-//! the SONAME plus a `.` or `-` separator and its leading numeric
-//! version matches the package number; a decorated name for another
-//! generation fires even when it starts with the SONAME, and any
-//! other decorated name fires.
-//! A symlink name is
-//! judged on the name alone: a link name whose leading numeric
-//! version differs from the package number fires. The scan is
-//! deliberately narrow: only scheme-named library packages, only
-//! files whose library stem equals the package stem, and only the
-//! shapes above — SONAME mismatches stay with
-//! `shlib-policy-name-error`, dangling links stay with the
-//! dangling-symlink checks, and %ghost entries and debug paths
-//! stay quiet.
+//! shipped in libiio1), fires. The filename version is not compared
+//! against the package number: the real file is commonly named for
+//! the release version while the SONAME carries the generation
+//! (libFcitx5Config.so.5.1.23 under SONAME libFcitx5Config.so.6 in
+//! libFcitx5Config6, libdolphinvcs.so.26.12.0 in libdolphinvcs6,
+//! libHYPRE.so.3.1.0 in libHYPRE301), and the package number itself
+//! may encode a product version rather than the SONAME generation.
+//! A SONAME that mismatches the package name stays with
+//! `shlib-policy-name-error`. The scan is deliberately narrow: only
+//! scheme-named library packages, only files whose library stem
+//! equals the package stem, and %ghost entries and debug paths stay
+//! quiet.
 //!
 //! `shlib-fixed-dependency` is likewise deferred: a versioned library
 //! package pinning a dependency at `=` is version lockstep, not a policy
@@ -460,50 +455,39 @@ impl SharedLibraryPolicyCheck {
     }
 
     /// The `shlib-policy-wrong-library-version` scan: a versioned
-    /// shared library package's own library files must be versioned,
-    /// and their version must be the package's SONAME generation.
+    /// shared library package's own library files must be versioned
+    /// and carry a DT_SONAME.
     ///
-    /// A file fires when its library stem equals the package stem and
-    /// it is a bare `.so` regular file, carries no DT_SONAME under a
-    /// bare or plain dotted-digit name, or carries a plain
-    /// dotted-digit filename version whose leading component differs
-    /// from the package number (leading zeroes normalised away, so
-    /// `.so.01` in `libfoo1` stays quiet). The motivating shape is
-    /// `libiio.so.0` built NO_SONAME and shipped in `libiio1`: no
-    /// SONAME and version 0 against generation 1.
+    /// A file fires when its library stem equals the package stem
+    /// and it is a bare `.so` regular file or carries no DT_SONAME.
+    /// The motivating shape is `libiio.so.0` built NO_SONAME and
+    /// shipped in `libiio1`.
     ///
-    /// Deliberately narrow: only scheme-named packages (the
-    /// `soname_package_parts` number is the generation to compare
-    /// against); only files whose library stem equals the package
-    /// stem (a plugin or secondary library keeps its own
-    /// versioning); only regular ELF files the walk read, plus
-    /// symlink names judged on the name alone (below); %ghost
-    /// entries never join the scan set, and debug paths stay quiet.
-    /// Plain dotted-digit filename versions compare by leading
-    /// component; a decorated tail (such as `23.11-1`, `suse0` or
-    /// `0d`) stays quiet only when the file name starts with the
-    /// full SONAME plus a `.` or `-` separator and its leading
-    /// numeric version matches the package number — a decorated
-    /// name that does not start with the SONAME, a decorated name
-    /// without a SONAME, or a decorated name for another generation
-    /// fires here. A file named exactly its SONAME carries no
-    /// decorated tail beyond the SONAME and stays with the SONAME
-    /// arms. A SONAME that mismatches the
-    /// package name stays with `shlib-policy-name-error`; a file
-    /// whose filename version mismatches fires here even when its
-    /// SONAME matches, because the file name itself is wrong.
-    /// Symlink names carry no SONAME, so they are judged on the
-    /// name alone: a link name whose leading numeric version
-    /// differs from the package number fires; matching names, word
-    /// tails, and bare `.so` links stay quiet, and dangling links
-    /// stay with the dangling-symlink checks.
+    /// The filename version is deliberately not compared against
+    /// the package number. The real file is commonly named for the
+    /// release version while the SONAME symlink carries the
+    /// generation (`libFcitx5Config.so.5.1.23` under SONAME
+    /// `libFcitx5Config.so.6`, `libdolphinvcs.so.26.12.0` in
+    /// `libdolphinvcs6`, `libmapserver.so.8.6.6` in
+    /// `libmapserver2`), and the package number may itself encode a
+    /// product version (`libHYPRE301` shipping `libHYPRE.so.3.1.0`).
+    /// A SONAME that mismatches the package name stays with
+    /// `shlib-policy-name-error`; symlink names are not judged here
+    /// either, as a link name alone does not show which generation
+    /// the package ships.
+    ///
+    /// Deliberately narrow: only scheme-named packages; only files
+    /// whose library stem equals the package stem (a plugin or
+    /// secondary library keeps its own versioning); only regular
+    /// ELF files the walk read; %ghost entries never join the scan
+    /// set, and debug paths stay quiet.
     fn check_library_file_versions(
         &self,
         pkg: &Pkg,
         lib_file_sonames: &[(&str, Option<String>)],
         out: &mut Filter,
     ) {
-        let Some((stem, number)) = soname_package_parts(&self.re_soname_pkg, &pkg.name) else {
+        let Some((stem, _number)) = soname_package_parts(&self.re_soname_pkg, &pkg.name) else {
             return;
         };
         for (fname, soname) in lib_file_sonames {
@@ -517,129 +501,26 @@ impl SharedLibraryPolicyCheck {
             if lib_stem != stem.as_str() {
                 continue;
             }
-            let mut reasons: Vec<String> = Vec::new();
-            match base.split_once(".so.") {
-                None => reasons.push("unversioned file name".to_string()),
-                Some((_, tail)) => {
-                    if !is_dotted_digits(tail) {
-                        // Decorated tail: fine only when the file
-                        // name starts with the full SONAME plus a
-                        // '.' or '-' separator and the leading
-                        // numeric version matches the package
-                        // number, as the dotted arm already
-                        // requires — so `libfoo.so.1-suse0` under
-                        // SONAME `libfoo.so.1` stays quiet while
-                        // `libfoo.so.0-suse0` (or any decorated
-                        // name without a SONAME) fires. A file
-                        // named exactly its SONAME carries no
-                        // decorated tail beyond the SONAME, so
-                        // the SONAME arms own it; a word tail
-                        // carries no version to judge and stays
-                        // quiet, as for links.
-                        let starts_with_soname = match soname {
-                            Some(s) => {
-                                base.starts_with(s.as_str())
-                                    && (base.len() == s.len()
-                                        || matches!(
-                                            base.as_bytes().get(s.len()),
-                                            Some(b'.') | Some(b'-')
-                                        ))
-                            }
-                            None => false,
-                        };
-                        if starts_with_soname {
-                            let exact = matches!(soname, Some(s) if base.len() == s.len());
-                            if !exact {
-                                let lead: String =
-                                    tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-                                if !lead.is_empty() {
-                                    let first = lead.trim_start_matches('0');
-                                    let first = if first.is_empty() { "0" } else { first };
-                                    if first != number {
-                                        reasons.push(format!("version {first}, expected {number}"));
-                                    }
-                                }
-                            }
-                        } else {
-                            reasons.push(match soname {
-                                Some(s) => {
-                                    format!("decorated file name does not start with SONAME {s}")
-                                }
-                                None => "decorated file name without SONAME".to_string(),
-                            });
-                        }
-                    } else {
-                        if soname.is_none() {
-                            reasons.push("no SONAME".to_string());
-                        }
-                        let first = tail.split('.').next().unwrap_or("");
-                        let first = first.trim_start_matches('0');
-                        let first = if first.is_empty() { "0" } else { first };
-                        if first != number {
-                            reasons.push(format!("version {first}, expected {number}"));
-                        }
-                    }
-                }
-            }
-            if reasons.is_empty() {
+            let versioned = base
+                .split_once(".so.")
+                .is_some_and(|(_, tail)| !tail.is_empty());
+            let reason = if !versioned {
+                Some("unversioned file name")
+            } else if soname.is_none() {
+                Some("no SONAME")
+            } else {
+                None
+            };
+            let Some(reason) = reason else {
                 continue;
-            }
+            };
             add_info(
                 out,
                 Level::Error,
                 pkg,
                 "shlib-policy-wrong-library-version",
-                &[&format!("{fname} ({})", reasons.join("; "))],
+                &[&format!("{fname} ({reason})")],
             );
-        }
-    }
-
-    /// The `shlib-policy-wrong-library-version` link scan: a symlink
-    /// name in a versioned shared library package must not carry a
-    /// version for another SONAME generation. A link carries no
-    /// SONAME, so the name alone is judged: the leading numeric
-    /// component of the tail (before the first `.` or non-digit)
-    /// must equal the package number (leading zeroes normalised
-    /// away). Matching names, word tails (no numeric version to
-    /// judge), and bare `.so` links stay quiet — a bare link name
-    /// carries no version at all — as do %ghost entries (never in
-    /// the scan set), debug paths, and dangling links, which stay
-    /// with the dangling-symlink checks.
-    fn check_library_link_versions(&self, pkg: &Pkg, links: &[&str], out: &mut Filter) {
-        let Some((stem, number)) = soname_package_parts(&self.re_soname_pkg, &pkg.name) else {
-            return;
-        };
-        for fname in links {
-            if fname.starts_with("/usr/lib/debug/") {
-                continue;
-            }
-            let base = fname.rsplit('/').next().unwrap_or(fname);
-            let Some(lib_stem) = base.split_once(".so").map(|(s, _)| s) else {
-                continue;
-            };
-            if lib_stem != stem.as_str() {
-                continue;
-            }
-            let Some((_, tail)) = base.split_once(".so.") else {
-                continue;
-            };
-            let lead: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if lead.is_empty() {
-                continue;
-            }
-            let first = lead.trim_start_matches('0');
-            let first = if first.is_empty() { "0" } else { first };
-            if first != number {
-                add_info(
-                    out,
-                    Level::Error,
-                    pkg,
-                    "shlib-policy-wrong-library-version",
-                    &[&format!(
-                        "{fname} (symlink version {first}, expected {number})"
-                    )],
-                );
-            }
         }
     }
 
@@ -942,10 +823,6 @@ impl Check for SharedLibraryPolicyCheck {
         // `shlib-policy-wrong-library-version` scan below: %ghost
         // entries are not shipped payload and never join.
         let mut lib_file_sonames: Vec<(&str, Option<String>)> = Vec::new();
-        // Symlink names for the link-name scan below: a
-        // wrong-versioned link name is judged on the name alone
-        // (a link carries no SONAME). %ghost entries never join.
-        let mut lib_link_names: Vec<&str> = Vec::new();
         // DT_NEEDED of every ELF file in the package, library-named or
         // not: the link-time consumer set for the same credit. The
         // reference never computes this - it only walks library-named
@@ -974,12 +851,6 @@ impl Check for SharedLibraryPolicyCheck {
         let mut readelf_failed: Option<(&str, String)> = None;
         for file in &pkg.files {
             let fname = file.name.as_str();
-            if is_symlink(file.mode)
-                && !file.is_ghost()
-                && (fname.contains(".so.") || fname.ends_with(".so"))
-            {
-                lib_link_names.push(fname);
-            }
             if file.mode & S_IFMT != S_IFREG {
                 continue;
             }
@@ -1023,13 +894,9 @@ impl Check for SharedLibraryPolicyCheck {
             }
         }
 
-        // A library file in a versioned package that is unversioned or
-        // versioned for another SONAME generation (see
-        // `check_library_file_versions`), and a link name in such a
-        // package that is versioned for another generation (see
-        // `check_library_link_versions`).
+        // A library file in a versioned package that is unversioned
+        // or carries no DT_SONAME (see `check_library_file_versions`).
         self.check_library_file_versions(pkg, &lib_file_sonames, out);
-        self.check_library_link_versions(pkg, &lib_link_names, out);
 
         // A policy-named package with no library files at all. The
         // one credited exception is the KDE categories-only split,
@@ -4597,8 +4464,8 @@ mod tests {
         }
     }
 
-    fn wrongver_ghost(tag: &str, key: &str, name: &str, soname: &str) -> PkgFile {
-        let mut file = wrongver_elf(tag, key, name, soname);
+    fn wrongver_ghost(tag: &str, key: &str, name: &str) -> PkgFile {
+        let mut file = wrongver_elf_no_soname(tag, key, name);
         file.flags = crate::pkg::pkgfile::RPMFILE_GHOST;
         file
     }
@@ -4627,8 +4494,7 @@ mod tests {
     #[test]
     fn wrong_library_version_libiio_shape_fires() {
         // The motivating case: libiio.so.0 built NO_SONAME and
-        // shipped in libiio1 — no SONAME and version 0 against
-        // generation 1.
+        // shipped in libiio1.
         let lines = wrong_version_details(
             "libiio",
             "libiio1",
@@ -4641,33 +4507,57 @@ mod tests {
         assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
         assert!(lines[0].contains(" E: "), "Error level: {}", lines[0]);
         assert!(
-            lines[0].contains("/usr/lib64/libiio.so.0 (no SONAME; version 0, expected 1)"),
+            lines[0].contains("/usr/lib64/libiio.so.0 (no SONAME)"),
             "detail: {}",
             lines[0]
         );
     }
 
     #[test]
-    fn wrong_library_version_filename_mismatch_fires() {
-        // The file's own SONAME matches its name, but the name is
-        // versioned for another generation than the package.
-        let lines = wrong_version_details(
-            "mismatch",
-            "libfoo1",
-            vec![wrongver_elf(
+    fn wrong_library_version_release_version_filename_stays_quiet() {
+        // The real file is commonly named for the release version
+        // while the SONAME carries the generation, and the package
+        // number may encode a product version: none of these
+        // filename versions equals the package number, and none
+        // fires. A SONAME mismatching the package name stays with
+        // shlib-policy-name-error.
+        let cases: Vec<(&str, &str, &str, &str)> = vec![
+            (
+                "fcitx5",
+                "libFcitx5Config6",
+                "/usr/lib64/libFcitx5Config.so.5.1.23",
+                "libFcitx5Config.so.6",
+            ),
+            (
+                "dolphin",
+                "libdolphinvcs6",
+                "/usr/lib64/libdolphinvcs.so.26.12.0",
+                "libdolphinvcs.so.6",
+            ),
+            (
+                "hypre",
+                "libHYPRE301",
+                "/usr/lib64/libHYPRE.so.3.1.0",
+                "libHYPRE.so.3",
+            ),
+            (
+                "mapserver",
+                "libmapserver2",
+                "/usr/lib64/libmapserver.so.8.6.6",
+                "libmapserver.so.2",
+            ),
+            (
                 "mismatch",
-                "lib",
+                "libfoo1",
                 "/usr/lib64/libfoo.so.2",
                 "libfoo.so.2",
-            )],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(lines[0].contains(" E: "), "Error level: {}", lines[0]);
-        assert!(
-            lines[0].contains("/usr/lib64/libfoo.so.2 (version 2, expected 1)"),
-            "detail: {}",
-            lines[0]
-        );
+            ),
+        ];
+        for (tag, name, file, soname) in cases {
+            let lines =
+                wrong_version_details(tag, name, vec![wrongver_elf(tag, "lib", file, soname)]);
+            assert!(lines.is_empty(), "{tag}: no findings: {lines:?}");
+        }
     }
 
     #[test]
@@ -4691,6 +4581,26 @@ mod tests {
             "detail: {}",
             lines[0]
         );
+        // An empty tail is not a version, and a bare name with no
+        // SONAME reports the unversioned name alone.
+        for (tag, file) in [
+            (
+                "emptytail",
+                wrongver_elf("emptytail", "lib", "/usr/lib64/libfoo.so.", "libfoo.so.1"),
+            ),
+            (
+                "barenosoname",
+                wrongver_elf_no_soname("barenosoname", "lib", "/usr/lib64/libfoo.so"),
+            ),
+        ] {
+            let lines = wrong_version_details(tag, "libfoo1", vec![file]);
+            assert_eq!(lines.len(), 1, "{tag}: exactly one finding: {lines:?}");
+            assert!(
+                lines[0].contains("(unversioned file name)"),
+                "{tag} detail: {}",
+                lines[0]
+            );
+        }
     }
 
     #[test]
@@ -4712,75 +4622,32 @@ mod tests {
     }
 
     #[test]
-    fn wrong_library_version_wrong_version_link_fires() {
-        // A link name versioned for another generation fires on the
-        // name alone, even though the link carries no SONAME.
-        let lines = wrong_version_details(
-            "badlink",
-            "libfoo1",
-            vec![wrongver_link("/usr/lib64/libfoo.so.0", "libfoo.so.1")],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(lines[0].contains(" E: "), "Error level: {}", lines[0]);
-        assert!(
-            lines[0].contains("/usr/lib64/libfoo.so.0 (symlink version 0, expected 1)"),
-            "detail: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn wrong_library_version_decorated_link_mismatch_fires() {
-        // A decorated link name whose leading version differs from
-        // the package number fires on the name alone.
-        let lines = wrong_version_details(
-            "baddeclink",
-            "libfoo1",
-            vec![wrongver_link("/usr/lib64/libfoo.so.0-suse0", "libfoo.so.1")],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(
-            lines[0].contains("/usr/lib64/libfoo.so.0-suse0 (symlink version 0, expected 1)"),
-            "detail: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn wrong_library_version_link_shapes_stay_quiet() {
-        // Link names judged on the name alone: a matching name, a
-        // decorated name with a matching leading version, a word
-        // tail, and a bare `.so` link (no version to judge) all
-        // stay quiet, as do non-stem names and %ghost links.
-        let mut ghost_link = wrongver_link("/usr/lib64/libfoo.so.0", "libfoo.so.1");
-        ghost_link.flags = crate::pkg::pkgfile::RPMFILE_GHOST;
+    fn wrong_library_version_link_names_stay_quiet() {
+        // Symlink names are not judged: a link name alone does not
+        // show which generation the package ships (compat links and
+        // release-version names both occur), and the SONAME of the
+        // file it points at stays with shlib-policy-name-error.
         let cases: Vec<(&str, &str, PkgFile)> = vec![
+            (
+                "linkother",
+                "libfoo1",
+                wrongver_link("/usr/lib64/libfoo.so.0", "libfoo.so.1"),
+            ),
+            (
+                "linkdecorated",
+                "libfoo1",
+                wrongver_link("/usr/lib64/libfoo.so.0-suse0", "libfoo.so.1"),
+            ),
             (
                 "linkmatch",
                 "libfoo1",
                 wrongver_link("/usr/lib64/libfoo.so.1", "libfoo.so.1.0.0"),
             ),
             (
-                "linkdecorated",
-                "libfoo1",
-                wrongver_link("/usr/lib64/libfoo.so.1-suse0", "libfoo.so.1"),
-            ),
-            (
-                "linkword",
-                "libfoo1",
-                wrongver_link("/usr/lib64/libfoo.so.beta", "libfoo.so.1"),
-            ),
-            (
                 "linkbare",
                 "libfoo1",
                 wrongver_link("/usr/lib64/libfoo.so", "libfoo.so.1"),
             ),
-            (
-                "linkstem",
-                "libfoo1",
-                wrongver_link("/usr/lib64/libbar.so.0", "libbar.so.1"),
-            ),
-            ("linkghost", "libfoo1", ghost_link),
         ];
         for (tag, name, file) in cases {
             let lines = wrong_version_details(tag, name, vec![file]);
@@ -4790,34 +4657,16 @@ mod tests {
 
     #[test]
     fn wrong_library_version_debug_paths_stay_quiet() {
-        // Both version arms skip /usr/lib/debug/: a wrong-version
-        // file and a wrong-version link under a debug path stay
-        // quiet, as debuginfo payload is not the shipped library.
+        // The scan skips /usr/lib/debug/: a no-SONAME file under a
+        // debug path stays quiet, as debuginfo payload is not the
+        // shipped library.
         let lines = wrong_version_details(
             "debugpath",
             "libfoo1",
             vec![
-                wrongver_elf(
-                    "debugpath",
-                    "lib",
-                    "/usr/lib/debug/usr/lib64/libfoo.so.0",
-                    "libfoo.so.0",
-                ),
+                wrongver_elf_no_soname("debugpath", "lib", "/usr/lib/debug/usr/lib64/libfoo.so.0"),
                 wrongver_link("/usr/lib/debug/usr/lib64/libfoo.so.0", "libfoo.so.1"),
             ],
-        );
-        assert!(lines.is_empty(), "no findings: {lines:?}");
-    }
-
-    #[test]
-    fn wrong_library_version_link_leading_zero_stays_quiet() {
-        // The link arm normalises leading zeroes, as the file arm
-        // does: libfoo.so.01 in libfoo1 is generation 1, not a
-        // wrong-version name.
-        let lines = wrong_version_details(
-            "linkzero",
-            "libfoo1",
-            vec![wrongver_link("/usr/lib64/libfoo.so.01", "libfoo.so.1")],
         );
         assert!(lines.is_empty(), "no findings: {lines:?}");
     }
@@ -4848,17 +4697,17 @@ mod tests {
     #[test]
     fn wrong_library_version_quiet_shapes() {
         // Each shape stays quiet for a distinct reason: a plugin or
-        // secondary library keeps its own versioning; a decorated
-        // tail that starts with the full SONAME stays with the
-        // SONAME arms; a non-scheme name has no generation to
-        // compare against; -devel and -lang packages never enter
-        // the policy scan; %ghost entries are not shipped payload;
-        // leading zeroes normalise away.
+        // secondary library is not the package's own library, even
+        // with no SONAME; a decorated or word tail is a versioned
+        // name; a non-scheme name is out of scope; -devel and -lang
+        // packages never enter the policy scan; %ghost entries are
+        // not shipped payload, even with no SONAME; a leading-zero
+        // filename version is still a versioned name.
         let cases: Vec<(&str, &str, PkgFile)> = vec![
             (
                 "plugin",
                 "libfoo1",
-                wrongver_elf("plugin", "lib", "/usr/lib64/libbar.so.0", "libbar.so.0"),
+                wrongver_elf_no_soname("plugin", "lib", "/usr/lib64/libbar.so.0"),
             ),
             (
                 "decorated",
@@ -4868,6 +4717,16 @@ mod tests {
                     "lib",
                     "/usr/lib64/libfoo.so.23.11-1",
                     "libfoo.so.23.11-1",
+                ),
+            ),
+            (
+                "wordtail",
+                "libfoo1",
+                wrongver_elf(
+                    "wordtail",
+                    "lib",
+                    "/usr/lib64/libfoo.so.beta",
+                    "libfoo.so.beta",
                 ),
             ),
             (
@@ -4888,7 +4747,7 @@ mod tests {
             (
                 "ghost",
                 "libfoo1",
-                wrongver_ghost("ghost", "lib", "/usr/lib64/libfoo.so.0", "libfoo.so.1"),
+                wrongver_ghost("ghost", "lib", "/usr/lib64/libfoo.so.0"),
             ),
             (
                 "leadingzero",
@@ -4909,8 +4768,9 @@ mod tests {
 
     #[test]
     fn wrong_library_version_decorated_soname_prefix_stays_quiet() {
-        // A decorated tail stays quiet when the file name starts
-        // with the full SONAME plus a separator.
+        // A decorated tail starting with the full SONAME plus a
+        // separator is a versioned name and stays quiet, as the
+        // release-version decorated shapes do.
         let lines = wrong_version_details(
             "decprefix",
             "libfoo1",
@@ -4933,62 +4793,30 @@ mod tests {
     }
 
     #[test]
-    fn wrong_library_version_decorated_generation_mismatch_fires() {
-        // A decorated tail starting with the full SONAME still
-        // fires when its leading numeric version is another
-        // generation than the package: libfoo.so.0-suse0 with
-        // SONAME libfoo.so.0 in libfoo1. The package still errors
-        // via shlib-policy-name-error for the SONAME mismatch; this
-        // is tag precision, not a newly caught error.
-        let lines = wrong_version_details(
-            "decgeneration",
-            "libfoo1",
-            vec![wrongver_elf(
+    fn wrong_library_version_decorated_release_version_stays_quiet() {
+        // A decorated filename version is not compared against the
+        // package number or required to start with the SONAME: the
+        // release-version naming above occurs decorated too.
+        let cases: Vec<(&str, &str, &str)> = vec![
+            (
                 "decgeneration",
-                "lib",
                 "/usr/lib64/libfoo.so.0-suse0",
                 "libfoo.so.0",
-            )],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(lines[0].contains(" E: "), "Error level: {}", lines[0]);
-        assert!(
-            lines[0].contains("/usr/lib64/libfoo.so.0-suse0 (version 0, expected 1)"),
-            "detail: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn wrong_library_version_decorated_soname_mismatch_fires() {
-        // A decorated tail that does not start with the SONAME
-        // fires, even though SONAME-prefixed decorated tails stay
-        // with the SONAME arms.
-        let lines = wrong_version_details(
-            "decmismatch",
-            "libfoo1",
-            vec![wrongver_elf(
-                "decmismatch",
-                "lib",
-                "/usr/lib64/libfoo.so.0-suse0",
-                "libfoo.so.1",
-            )],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(lines[0].contains(" E: "), "Error level: {}", lines[0]);
-        assert!(
-            lines[0].contains(
-                "/usr/lib64/libfoo.so.0-suse0 (decorated file name does not start with SONAME libfoo.so.1)"
             ),
-            "detail: {}",
-            lines[0]
-        );
+            ("decmismatch", "/usr/lib64/libfoo.so.0-suse0", "libfoo.so.1"),
+            ("decnosep", "/usr/lib64/libfoo.so.1suse0", "libfoo.so.1"),
+        ];
+        for (tag, file, soname) in cases {
+            let lines =
+                wrong_version_details(tag, "libfoo1", vec![wrongver_elf(tag, "lib", file, soname)]);
+            assert!(lines.is_empty(), "{tag}: no findings: {lines:?}");
+        }
     }
 
     #[test]
     fn wrong_library_version_decorated_without_soname_fires() {
-        // A decorated name without any SONAME cannot start with the
-        // full SONAME, so it fires.
+        // A decorated name without any SONAME fires for the missing
+        // SONAME, as a plain dotted name does.
         let lines = wrong_version_details(
             "decnosoname",
             "libfoo1",
@@ -5000,32 +4828,7 @@ mod tests {
         );
         assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
         assert!(
-            lines[0].contains("/usr/lib64/libfoo.so.1-suse0 (decorated file name without SONAME)"),
-            "detail: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn wrong_library_version_decorated_no_separator_fires() {
-        // The SONAME as a bare string prefix is not enough: the
-        // next character must be a '.' or '-' separator, so
-        // `libfoo.so.1suse0` under SONAME `libfoo.so.1` fires.
-        let lines = wrong_version_details(
-            "decnosep",
-            "libfoo1",
-            vec![wrongver_elf(
-                "decnosep",
-                "lib",
-                "/usr/lib64/libfoo.so.1suse0",
-                "libfoo.so.1",
-            )],
-        );
-        assert_eq!(lines.len(), 1, "exactly one finding: {lines:?}");
-        assert!(
-            lines[0].contains(
-                "/usr/lib64/libfoo.so.1suse0 (decorated file name does not start with SONAME libfoo.so.1)"
-            ),
+            lines[0].contains("/usr/lib64/libfoo.so.1-suse0 (no SONAME)"),
             "detail: {}",
             lines[0]
         );

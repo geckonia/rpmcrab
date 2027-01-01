@@ -54,11 +54,9 @@ does not carry the SONAME generation.
 """
 shlib-policy-wrong-library-version = """
 A library file in this versioned shared library package is
-unversioned or versioned for a different SONAME generation: a bare
-`.so` regular file, a file with no DT_SONAME, or a plain
-dotted-digit filename version whose leading component differs from
-the SONAME generation number of the package. A decorated file name
-must equal the full DT_SONAME, or start with it plus a `.` or `-` separator and be versioned for the package's generation; a symlink name carrying a
-version for another generation fires on its name alone. Each library
-file belongs in the package named for its generation.
+unversioned or carries no DT_SONAME: a bare `.so` regular file, or
+a versioned file built without a SONAME. Give the library a
+DT_SONAME and install it under a versioned name. The filename
+version itself is not judged: the real file is commonly named for
+the release version while the SONAME carries the generation.
 """
