@@ -38,11 +38,10 @@ The set carries the generator's extras on top of upstream:
 `Filters` (the reference loads them from the mingw-filesystem
 packages' rpmlintrc files) and the 59 `BlockedFilters`. Its security
 data covers the varlink locations and `/usr/etc/sudoers.d`, and its
-digest records carry the hash sets Factory ships:
-`DIGEST_ADJUDICATIONS` in the generator holds the records adjudicated
-from Factory corpus content, applied at generation time and by the
-daily whitelist sync, so the vendored records carry the Factory
-hashes by construction.
+digest records are upstream's as vendored; the generator's
+`DIGEST_ARCH_EXCLUSIONS` scopes records whose file ships only on
+some arches, applied at generation time and by the daily whitelist
+sync.
 
 Three jobs keep the set current: `distro-config-sync` refreshes the
 vendored files from upstream monthly, with the `python-drift` job comparing

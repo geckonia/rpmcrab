@@ -16,8 +16,8 @@ Filters/Checks rpmcrab carries on top of upstream, removes the Checks
 the flavor deliberately does not run, strips the
 ``BadnessThreshold`` line from the flavor config (see
 strip_badness_threshold; upstream's ``scoring.toml`` is not vendored
-at all — issue #699), applies the Factory-adjudicated digest records
-(see DIGEST_ADJUDICATIONS), and stamps provenance.
+at all — issue #699), applies the digest arch exclusions
+(see DIGEST_ARCH_EXCLUSIONS), and stamps provenance.
 
 The checked-in files are the build's source of truth; this script runs by hand
 and in CI (drift check + monthly refresh), never at build time.
@@ -160,27 +160,6 @@ SYNC_MANAGED_FILES = [
     "zypper-plugins.toml",
 ]
 
-# Digest records adjudicated from Factory content (issue #760): for
-# these (file, stanza packages,
-# path) records the acceptable sha256 set is the set the Factory corpus
-# actually ships for the path, measured over the full corpus — not the
-# set either upstream branch recorded. Upstream's openSUSE branch records
-# a stale hash for cups' cups.conf (013f81b3…) while Factory ships the
-# file whose xml digest is 1bbed8c1…; the record below carries the
-# Factory hash so the shipped file verifies. Applied by generate() when
-# vendoring and by the daily sync's plan_merge to both sides of a merge,
-# so neither path can silently restore the stale record. Keys are
-# (filename, frozenset(packages), path); the value is the full
-# replacement hash list for that record.
-DIGEST_ADJUDICATIONS = {
-    (
-        "dbus-services.toml",
-        frozenset({"cups"}),
-        "/usr/share/dbus-1/system.d/cups.conf",
-    ): ["1bbed8c1ecac00e546a3659235855aa2e88ec1142b3908b3d662e68ad4e664fe"],
-}
-
-
 # Digest records whose whitelisted file is not shipped on some arches
 # (issue #1524): for these (file, stanza packages, path) records the
 # check must not report `{type}-whitelisted-file-missing` on the listed
@@ -192,7 +171,7 @@ DIGEST_ADJUDICATIONS = {
 # `arm`); a present file is still digest-verified on those arches, and
 # `check_for_unauthorized` is unaffected. Applied by generate() when
 # vendoring and by the daily sync's plan_merge to both sides of a merge,
-# like DIGEST_ADJUDICATIONS, so neither path can silently drop the scope.
+# so neither path can silently drop the scope.
 # Keys are (filename, frozenset(packages), path); the value is the
 # arch-exclusion list for that record.
 DIGEST_ARCH_EXCLUSIONS = {
@@ -205,7 +184,7 @@ DIGEST_ARCH_EXCLUSIONS = {
 
 
 def _segment_digest_entries(lines):
-    """Segment digest-entry text for adjudication.
+    """Segment digest-entry text for arch-exclusion scoping.
 
     Returns (segments, by_record): segments is a list of ("raw", lines)
     spans and ("entry", block, packages, path) digest-entry blocks, and
@@ -262,7 +241,7 @@ def _segment_digest_entries(lines):
     return segments, by_record
 
 
-def _apply_digest_arch_exclusions(text, filename):
+def apply_digest_arch_exclusions(text, filename):
     """Ensure `exclude_arches` lines for records in DIGEST_ARCH_EXCLUSIONS.
 
     Returns (text, log lines). An entry block for an excluded record
@@ -347,85 +326,6 @@ def _apply_digest_arch_exclusions(text, filename):
         else:
             out.extend(seg[1])
     return "".join(out), log
-
-
-def apply_digest_adjudications(text, filename):
-    """Rewrite digest records named in DIGEST_ADJUDICATIONS to the
-    adjudicated hash sets, and add `exclude_arches` lines for records
-    named in DIGEST_ARCH_EXCLUSIONS. Returns (text, log lines).
-
-    A record is identified by its file, the owning stanza's package
-    set and the digest entry's path. Digest entries are
-    ``[[<Group>.digests]]`` sub-tables carrying ``path =`` and
-    ``hash =`` lines; the entries for an adjudicated path are rebuilt
-    to carry exactly the adjudicated hashes. Text with no adjudicated
-    record in it passes through byte-identical.
-    """
-    log = []
-    targets = {}
-    for (fn, pkgs, path), hashes in DIGEST_ADJUDICATIONS.items():
-        if fn == filename:
-            targets.setdefault(pkgs, {})[path] = hashes
-    has_arch = any(fn == filename for (fn, _, _) in DIGEST_ARCH_EXCLUSIONS)
-    if not targets and not has_arch:
-        return text, log
-
-    segments, by_record = _segment_digest_entries(text.splitlines(keepends=True))
-
-    # Rebuild adjudicated entries.
-    drop = set()
-    replace = {}
-    for (pkgs, path), idxs in by_record.items():
-        hashes = targets.get(pkgs, {}).get(path)
-        if hashes is None:
-            continue
-        first = idxs[0]
-        block = segments[first][1]
-        hash_idx = next(
-            (j for j, l in enumerate(block) if re.match(r"\s*hash\s*=", l)),
-            None,
-        )
-        if hash_idx is None:
-            continue
-        rebuilt_first = list(block)
-        newline = "\n" if block[hash_idx].endswith("\n") else ""
-        indent = re.match(r"(\s*)hash\s*=", block[hash_idx]).group(1)
-        rebuilt_first[hash_idx] = f'{indent}hash = "{hashes[0]}"{newline}'
-        changed = rebuilt_first != block
-        replace[first] = rebuilt_first
-        # Extra hashes get cloned blocks right after the first entry.
-        clones = []
-        for h in hashes[1:]:
-            clone = list(block)
-            clone[hash_idx] = f'{indent}hash = "{h}"{newline}'
-            clones.append(clone)
-            changed = True
-        if clones:
-            replace[first] = rebuilt_first + [
-                line for clone in clones for line in clone
-            ]
-        for j in idxs[1:]:
-            drop.add(j)
-            changed = True
-        if changed:
-            log.append(
-                f"digest: adjudicated {filename} record for "
-                f"{', '.join(sorted(pkgs))} path {path} to the "
-                "Factory-shipped hash set (issue #760)"
-            )
-    out = []
-    for idx, seg in enumerate(segments):
-        if idx in drop:
-            continue
-        if idx in replace:
-            out.extend(replace[idx])
-        elif seg[0] == "entry":
-            out.extend(seg[1])
-        else:
-            out.extend(seg[1])
-    text, arch_log = _apply_digest_arch_exclusions("".join(out), filename)
-    log.extend(arch_log)
-    return text, log
 
 
 # PROVENANCE lines owned by the daily sync (the TIP it merged).
@@ -2326,7 +2226,6 @@ def _tw_binary_names():
     return _tw_binary_names_cache
 
 
-
 def package_present(pkg):
     """True if the package exists in the distro codebase.
 
@@ -3130,7 +3029,7 @@ def generate(ref_dir=None, pins=None):
     threshold_log = []
     changelog_log = []
     added_log = []
-    adjudicated_log = []
+    digest_log = []
     for flavor, data in result.items():
         for filename, text in data["files"].items():
             if filename == "python-stems.toml":
@@ -3164,8 +3063,8 @@ def generate(ref_dir=None, pins=None):
                 text = append_extra_atomic_allowed_dirs(
                     text, [d for d, _reason, _exit in EXTRA_ATOMIC_ALLOWED_DIRS]
                 )
-            text, adj_log = apply_digest_adjudications(text, filename)
-            adjudicated_log.extend(adj_log)
+            text, digest_entries = apply_digest_arch_exclusions(text, filename)
+            digest_log.extend(digest_entries)
             data["files"][filename] = text
 
     kept_log = assert_kept_filters(result["opensuse"]["files"]["opensuse.toml"])
@@ -3334,14 +3233,14 @@ def generate(ref_dir=None, pins=None):
             if entry not in seen_changelog:
                 seen_changelog.add(entry)
                 provenance.append(f"#   {entry}")
-    if adjudicated_log:
+    if digest_log:
         provenance.append("#")
-        provenance.append("# Adjudicated digest records (Factory content decides;")
-        provenance.append("# see DIGEST_ADJUDICATIONS):")
-        seen_adjudicated = set()
-        for entry in adjudicated_log:
-            if entry not in seen_adjudicated:
-                seen_adjudicated.add(entry)
+        provenance.append("# Digest records adjusted from upstream (Factory content decides;")
+        provenance.append("# see DIGEST_ARCH_EXCLUSIONS):")
+        seen_digest = set()
+        for entry in digest_log:
+            if entry not in seen_digest:
+                seen_digest.add(entry)
                 provenance.append(f"#   {entry}")
     provenance.append("#")
     provenance.append("# Kept Filters entries (whole-finding suppressions kept")
@@ -3363,7 +3262,7 @@ def generate(ref_dir=None, pins=None):
         threshold_log,
         changelog_log,
         added_log,
-        adjudicated_log,
+        digest_log,
     )
 
 
@@ -3503,7 +3402,7 @@ def main():
         pins[m.group(1)] = (m.group(2), m.group(3))
     ref_dir = Path(args.ref_dir) if args.ref_dir else None
     try:
-        result, provenance, pruned_log, pkg_pruned_log, pie_pruned_log, files_out, dropped_log, retargeted_log, scoped_log, deduped_filters_log, threshold_log, changelog_log, added_log, adjudicated_log = generate(
+        result, provenance, pruned_log, pkg_pruned_log, pie_pruned_log, files_out, dropped_log, retargeted_log, scoped_log, deduped_filters_log, threshold_log, changelog_log, added_log, digest_log = generate(
             ref_dir=ref_dir, pins=pins
         )
     except FetchExhausted as e:
@@ -3669,8 +3568,8 @@ def main():
         print(f"retargeted: {entry}")
     for entry in added_log:
         print(f"added: {entry}")
-    for entry in adjudicated_log:
-        print(f"adjudicated: {entry}")
+    for entry in digest_log:
+        print(f"digest: {entry}")
     for entry in deduped_filters_log:
         print(f"deduped: {entry}")
     for entry in threshold_log:

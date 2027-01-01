@@ -3,8 +3,7 @@
 
 Each test guards a failure mode from #417: the blocklist-
 bypassing regexes, silent upstream deletions, and the PROVENANCE pin
-handling; the digest-adjudication tests guard the #760 mechanism that
-keeps Factory-adjudicated records stable across syncs. Removing the loud
+handling. Removing the loud
 failure makes the test fail.
 
 Run:  python3 scripts/test_sync_upstream_whitelists.py
@@ -568,47 +567,6 @@ def test_check_rs_files_returns_regen_set():
     """--check compares the manifest against the regenerated file set."""
     got = gen.check_rs_files(["a.toml", "b.toml"])
     assert got == ["a.toml", "b.toml"]
-
-
-CUPS_STALE = (
-    '[[FileDigestGroup]]\n'
-    'package = "cups"\n'
-    'type = "dbus"\n'
-    '[[FileDigestGroup.digests]]\n'
-    'path = "/usr/share/dbus-1/system.d/cups.conf"\n'
-    'hash = "013f81b330170be3629bae66b26828beb6a6e7885c0f00e50c971acc1816a0d7"\n'
-    'digester = "xml"\n'
-)
-CUPS_ADJUDICATED = (
-    '[[FileDigestGroup]]\n'
-    'package = "cups"\n'
-    'type = "dbus"\n'
-    '[[FileDigestGroup.digests]]\n'
-    'path = "/usr/share/dbus-1/system.d/cups.conf"\n'
-    'hash = "1bbed8c1ecac00e546a3659235855aa2e88ec1142b3908b3d662e68ad4e664fe"\n'
-    'digester = "xml"\n'
-)
-DBUS_HEADER = "# dbus whitelist\n\n"
-
-
-def test_digest_adjudication_repairs_stale_local():
-    """A stale local record is rewritten to the adjudicated hash (#760)."""
-    changed, new, added, updated, removed, skipped = sync.plan_merge(
-        DBUS_HEADER + CUPS_STALE, DBUS_HEADER + CUPS_STALE, set(),
-        filename="dbus-services.toml", gen_mod=gen)
-    assert changed
-    assert "1bbed8c1ecac00e5" in new
-    assert "013f81b330170be3" not in new
-    assert added == 0 and updated == [] and removed == []
-
-
-def test_digest_adjudication_no_phantom_update():
-    """Adjudicated local vs stale upstream: no update, no change."""
-    changed, new, added, updated, removed, skipped = sync.plan_merge(
-        DBUS_HEADER + CUPS_ADJUDICATED, DBUS_HEADER + CUPS_STALE, set(),
-        filename="dbus-services.toml", gen_mod=gen)
-    assert not changed, (added, updated, removed)
-    assert new is None
 
 
 def _rpm_grant(findings):

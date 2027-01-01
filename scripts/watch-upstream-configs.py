@@ -7,7 +7,7 @@ scripts/generate-distro-configs.py (PINS). This watch resolves the
 current tip of each pinned upstream branch, regenerates the flavour at
 the tip through the generator's own pipeline, and diffs the result
 against the shipped tree. The generator's delta layer (the EXTRA, DROP,
-PRUNE and RETARGET tables plus the Factory digest adjudications) applies
+PRUNE and RETARGET tables plus the digest arch exclusions) applies
 to the regenerated tree exactly as it applies to the shipped one, so
 every reported difference originates upstream.
 
@@ -237,7 +237,7 @@ def compute_drift(ref_dir, tip_pins):
         _threshold_log,
         _changelog_log,
         _added_log,
-        _adjudicated_log,
+        _digest_log,
     ) = gen.generate(ref_dir=ref_dir, pins=tip_pins)
 
     drift = []
