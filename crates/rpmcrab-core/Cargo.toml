@@ -132,11 +132,14 @@ sequoia-openpgp = { version = "2.4.2", default-features = false, features = ["cr
 base64 = "0.23"
 
 # PEP 440 version parsing/comparison for PythonCheck (#1024, #1177, #1232):
-# the hand-rolled parser (~250 lines) is replaced by pep440_rs; the
+# uv-pep440 is Astral's maintained fork of pep440_rs; the
 # local-segment strip (#1024 ruling) and the `_` -> `.` normalisation
 # stay in pep440_parse, and rpm_to_pep440 keeps the RPM `~`/`^` glue.
-# Apache-2.0 OR BSD-2-Clause, both in deny.toml's allow list.
-pep440_rs = "0.7"
+# It is an internal uv component crate: the 0.0.x API is unstable,
+# and the used surface is only `Version` parsing, ordering and the
+# epoch/release/pre/post/dev accessors. Apache-2.0 OR BSD-2-Clause,
+# both in deny.toml's allow list.
+uv-pep440 = "0.0.110"
 
 # URL parsing for the `invalid-url` checks (`TagsCheck::check_url`,
 # `SpecCheck::check_invalid_url`) and the Source URL test
