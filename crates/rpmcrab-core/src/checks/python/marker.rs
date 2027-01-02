@@ -17,7 +17,7 @@
 //! Nesting past 128 is invalid. The `python_version` environment
 //! value parses leniently; quoted operands need strict PEP 440.
 
-use pep440_rs::Version as Pep440Version;
+use uv_pep440::Version as Pep440Version;
 
 use super::{
     compare_versions, compare_versions_with_local, decode_marker_string, pep440_parse,

@@ -31,8 +31,8 @@ use std::path::Path;
 
 use fancy_regex::Regex;
 use librpm::Tag;
-use pep440_rs::Version as Pep440Version;
 use std::sync::OnceLock;
+use uv_pep440::Version as Pep440Version;
 
 use crate::check::{Check, add_info, make_finding};
 use crate::checks::is_match;
@@ -1168,10 +1168,10 @@ impl PythonCheck {
     }
 }
 
-/// Rewrite two version strings so pep440_rs can parse them when
-/// a numeric component exceeds `u64`: `packaging` compares
-/// arbitrary-precision integers, pep440_rs rejects them. Every
-/// numeric component (epoch, release, pre/post/dev numbers, and
+/// Rewrite two version strings so uv-pep440 can parse them when
+/// a numeric component reaches `u64::MAX`: `packaging` compares
+/// arbitrary-precision integers, uv-pep440 rejects that value
+/// and anything above it. Every numeric component (epoch, release, pre/post/dev numbers, and
 /// all-digit local segments) is replaced by its rank among the
 /// distinct component values in the two strings, with zero
 /// keeping rank zero so release zero-padding still matches.
@@ -1209,7 +1209,7 @@ fn rank_normalize_versions(a: &str, b: &str) -> (String, String) {
     }
     fn overflows(run: &str) -> bool {
         let value = normalized(run);
-        value.len() > 20 || (value.len() == 20 && value > "18446744073709551615")
+        value.len() > 20 || (value.len() == 20 && value >= "18446744073709551615")
     }
     let all: Vec<String> = components(a).into_iter().chain(components(b)).collect();
     if !all.iter().any(|run| overflows(run)) {
@@ -1277,7 +1277,7 @@ fn rank_normalize_versions(a: &str, b: &str) -> (String, String) {
 }
 
 /// Compare dotted versions: -1, 0, 1; `None` when either side is
-/// not a PEP 440 version. Delegates to pep440_rs (the same parser the
+/// not a PEP 440 version. Delegates to uv-pep440 (the same parser the
 /// #1024 comparisons use); the hand-rolled segment splitter it
 /// replaces silently dropped non-numeric segments, so a malformed
 /// marker version compared as if its bad segments did not exist.
@@ -1497,11 +1497,11 @@ fn compare_versions_with_local(a: &str, b: &str) -> Option<i32> {
 }
 
 /// Parse a PEP 440 version string; `None` when it is not one.
-/// Delegates to pep440_rs; rpmcrab's own boundary stays here: the
+/// Delegates to uv-pep440; rpmcrab's own boundary stays here: the
 /// local segment is dropped for comparison (#1024 §3.2/§3.3 — a `+git`
 /// suffix on an equal base is quiet), and `_` separators are
 /// normalised to `.` first — PEP 440 treats them as equivalent, but
-/// pep440_rs rejects underscore-separated versions (`1.0_1` is real
+/// uv-pep440 rejects underscore-separated versions (`1.0_1` is real
 /// in the wild). The local segment is stripped before the
 /// normalisation so a `+local_1` suffix cannot leak into the public part.
 fn pep440_parse(text: &str) -> Option<Pep440Version> {
@@ -2848,7 +2848,10 @@ impl PythonCheck {
         let mut release: Vec<u64> = rel[..keep].to_vec();
         let last = release.last_mut()?;
         *last = last.checked_add(1)?;
-        Some(Pep440Version::new(release).with_epoch(base.epoch()))
+        // `only_release_at_precision` keeps the epoch and drops
+        // pre/post/dev/local; `with_release` then installs the
+        // bumped release on that stripped base.
+        Some(base.only_release_at_precision(keep)?.with_release(release))
     }
 
     /// The ceiling state of one RPM require leaf, the mirror of
@@ -9560,6 +9563,17 @@ mod tests {
     }
 
     #[test]
+    fn prefix_bump_preserves_epoch_and_drops_segments() {
+        let base = pep440_parse("2!1.2.3").unwrap();
+        let bumped = PythonCheck::prefix_bump(&base, false).unwrap();
+        assert_eq!(bumped.epoch(), 2);
+        assert_eq!(bumped.release().to_vec(), vec![1, 2, 4]);
+        let compatible = PythonCheck::prefix_bump(&base, true).unwrap();
+        assert_eq!(compatible.epoch(), 2);
+        assert_eq!(compatible.release().to_vec(), vec![1, 3]);
+    }
+
+    #[test]
     fn prefix_bump_overflow_degrades_to_no_ceiling() {
         // #1243 item 3: incrementing a u64::MAX segment must not
         // panic (debug) or wrap (release); it yields no ceiling.
@@ -10297,17 +10311,25 @@ mod tests {
 
     #[test]
     fn pep440_ordering_follows_the_spec() {
+        // The PEP 440 specification's ordering chain, with the
+        // local-segment links checked through the local-keeping
+        // comparison (`pep440_parse` strips locals).
         let chain = [
-            "1.0.dev1",
-            "1.0a1.dev1",
+            "1.0.dev456",
             "1.0a1",
-            "1.0a2",
-            "1.0b1",
+            "1.0a2.dev456",
+            "1.0a12.dev456",
+            "1.0a12",
+            "1.0b1.dev456",
+            "1.0b2",
+            "1.0b2.post345.dev456",
+            "1.0b2.post345",
+            "1.0rc1.dev456",
             "1.0rc1",
             "1.0",
-            "1.0.post1.dev1",
-            "1.0.post1",
-            "1.0.1",
+            "1.0.post456.dev34",
+            "1.0.post456",
+            "1.1.dev1",
         ];
         for w in chain.windows(2) {
             let (va, vb) = (pep440_parse(w[0]).unwrap(), pep440_parse(w[1]).unwrap());
@@ -10316,6 +10338,24 @@ mod tests {
         let epoch = pep440_parse("1!0.1").unwrap();
         let plain = pep440_parse("2.0").unwrap();
         assert_eq!(epoch.cmp(&plain), std::cmp::Ordering::Greater);
+        for w in ["1.0", "1.0+abc.5", "1.0+abc.7", "1.0+5"].windows(2) {
+            assert_eq!(
+                compare_versions_with_local(w[0], w[1]),
+                Some(-1),
+                "{} < {}",
+                w[0],
+                w[1]
+            );
+        }
+        // A component at `u64::MAX` ranks like any larger one.
+        assert_eq!(
+            compare_versions("18446744073709551615.0", "18446744073709551614.0"),
+            Some(1)
+        );
+        assert_eq!(
+            compare_versions("18446744073709551615.0", "18446744073709551615.0.0"),
+            Some(0)
+        );
     }
 
     #[test]
