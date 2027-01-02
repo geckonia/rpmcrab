@@ -1,59 +1,22 @@
-//! `LibraryDependencyCheck` — devel packages must require their libraries.
+//! `LibraryDependencyCheck` — devel packages must require their
+//! libraries. Ported from `LibraryDependencyCheck.py`:
+//! `no-library-dependency-for`, `no-library-dependency-on`.
+//! Cross-package: devel `.so` symlinks and non-devel `.so` files
+//! collect in `check_binary`, verify in `after_checks`.
 //!
-//! Ported from `rpmlint/checks/LibraryDependencyCheck.py`. Two findings:
-//! `no-library-dependency-for` and `no-library-dependency-on`.
+//! Divergences: maps keyed `(name, arch)`; symlink chains resolve
+//! inside the devel package, targets normalised (the reference
+//! keeps the one-hop target). The anchor chain credits: a devel
+//! package requiring a same-source sibling (same arch, or a
+//! `noarch` stand-in) pinned `=` to its version, whose
+//! requirements name the library or its
+//! provides, has the dependency through the sibling.
 //!
-//! This is a cross-package check: it collects `.so` symlinks from devel
-//! packages and `.so` files from non-devel packages during `check_binary`,
-//! then verifies the dependencies in `after_checks`.
-//!
-//! Deliberate divergence (plusky/rpmcrab#74): the per-package maps are keyed
-//! on `(name, arch)`; the rationale is in the doc comment on the
-//! `devel_order` field below.
-//!
-//! Deliberate divergence: symlink chains are resolved inside the
-//! devel package to the real file before recording (any intermediate,
-//! not just `.so` links), and joined targets are lexically normalised
-//! (`.`/`..` resolved); the reference keeps the unnormalised one-hop
-//! target.
-//!
-//! The dependency verdict also credits the anchor chain inside the
-//! scanned set (plusky/rpmcrab#863): when a devel package requires a
-//! package built from the same source for its own arch — a `noarch`
-//! sibling stands in when no same-arch build is in the run — pinned
-//! with `=` to that sibling's own version, and the sibling's own
-//! requirements name the
-//! library package or one of its provides, the dependency on the
-//! library exists through the sibling — installing the devel package
-//! guarantees the library. The reference credits only a direct
-//! requirement on the library package itself.
-//!
-//! The verdict also judges the linked file against every package of
-//! the run that ships it, not only the one owner a single-value file
-//! map names last: several packages in a run can ship the same
-//! library path (a full build beside its mini flavour, `libecpg6`
-//! beside `postgresql18-devel-mini`), and which of them such a map
-//! attributes the file to is lint order, not fact. The dependency is
-//! credited when it lands on any shipper of the file: a direct
-//! requirement naming any shipper (a shipper the devel-name test
-//! classifies as a devel package counts — `dapl-debug-devel`
-//! requires the `dapl-debug` build that ships its link target), a
-//! requirement naming an owner through one of the owner's own
-//! provides (the naming the anchor chain already accepts for the
-//! library), the anchor chain aimed at any owner, or the devel
-//! package shipping the resolved file itself
-//! (`glib2-stage1-devel`'s combined build). The reference attributes
-//! the file to a single package and credits only a direct requirement
-//! on that package. A finding that still fires names the last
-//! non-devel shipper, the owner the single-value map would have held.
-//!
-//! The ownerless branch applies the verdict's shipper-side arms:
-//! when no owner exists, a link the devel package ships itself, or
-//! requires a shipper of by name, is present on install, so
-//! `no-library-dependency-for` stays silent for it; the reference
-//! fires for every link absent from its non-devel-only map. Only
-//! the shipper-side arms can credit here — the provides and anchor
-//! arms are owners-only, and owners are empty by construction.
+//! The linked file is judged against every shipper in the run, not
+//! the last-named owner: credit lands on any shipper, by direct
+//! name, provides, anchor chain, or the devel package shipping the
+//! resolved file itself. A firing finding names the last non-devel
+//! shipper. Ownerless, only shipper-side arms credit.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -478,11 +441,9 @@ impl Check for LibraryDependencyCheck {
                 if is_symlink(pkgfile.mode) && pkgfile.name.ends_with(".so") {
                     let parent = Path::new(&pkgfile.name).parent().unwrap_or(Path::new("/"));
                     let mut link = join_link_target(parent, &pkgfile.linkto);
-                    // Follow the chain inside the devel package to the real
-                    // library (`libfoo.so -> libfoo-1_2.so -> libfoo.so.1`).
-                    // The reference records the one-hop target, which misfires
-                    // `no-library-dependency-for` on the intermediate link: no
-                    // library package can provide a link the devel ships itself.
+                    // Resolve the chain to the real library. The
+                    // reference's one-hop target misfires on the
+                    // intermediate link the devel ships itself.
                     let mut seen = HashSet::new();
                     while let Some(next) = targets.get(link.as_str()) {
                         if !seen.insert(link.clone()) {

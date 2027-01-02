@@ -1,65 +1,27 @@
-//! `AtomicUpdateCheck` — the transactional-update (atomic) requirements.
+//! `AtomicUpdateCheck` — transactional-update requirements, ported
+//! from `AtomicUpdateCheck.py`: `dir-or-file-outside-snapshot` (E),
+//! `ghost-outside-snapshot` (W), plus two crab-only findings.
 //!
-//! Ported from `rpmlint/checks/AtomicUpdateCheck.py`. Two findings:
-//! `dir-or-file-outside-snapshot` (E) and `ghost-outside-snapshot` (W).
-//! A third finding, `scriptlet-writes-outside-snapshot` (W), has no
-//! reference counterpart (issue #708, ledgered in
-//! `tests/parity/divergences.toml`): the payload findings cannot see the
-//! writes an install scriptlet performs, and on a transactional-update
-//! system those writes land outside the snapshot being installed, so
-//! they take effect immediately and vanish or turn inconsistent on a
-//! rollback; the packaging guidelines require them deferred to the
-//! first boot of the new snapshot instead.
+//! `scriptlet-writes-outside-snapshot` (W, #708, ledgered): scriptlet
+//! writes land outside the snapshot being installed, take effect at
+//! once and vanish or turn inconsistent on rollback; they must defer
+//! to the new snapshot's first boot. A target the package declares
+//! `%ghost` is exempt: the normalised target must equal a declared
+//! ghost path of the same binary package.
 //!
-//! A write target the package itself declares `%ghost` is exempt: the
-//! declared ghost is the package's own runtime file, and the scriptlet
-//! is expected to create it -- the reference even warns
-//! (`ghost-files-without-postin`) when no `%post` creates a declared
-//! ghost, so for a ghost outside the snapshot the two rules would pull
-//! against each other. The exemption is decidable from the package's
-//! own header: the lexically normalised target must equal a declared
-//! ghost path of the same (binary) package.
-//! The reference docstring also states that (re)starting daemons is not
-//! possible during a transactional update, but the reference implements
-//! no such rule; `scriptlet-service-restart` (W) implements it here: a
-//! scriptlet that invokes `systemctl`/`service`/`rc*` to (re)start a
-//! service directly, instead of going through the distribution macros
-//! (which defer via `systemd-update-helper`), silently does nothing on
-//! an atomic system, where scriptlets run inside the new snapshot with
-//! systemd offline. A `systemctl` invocation whose units are all
-//! `.timer` units stays quiet: a timer carries no daemon to (re)start,
-//! and starting it only schedules the oneshot it drives.
+//! `scriptlet-service-restart` (W): (re)starting a service directly
+//! (`systemctl`/`service`/`rc*`) instead of the distribution macros
+//! does nothing with systemd offline in the new snapshot. All-`.timer`
+//! units stay quiet: a timer has no daemon to restart.
 //!
-//! Directory entries are exempt from the error: a shipped directory
-//! carries no payload that a snapshot switch could lose or leave
-//! inconsistent, and the transactional-update guide allows directories
-//! anywhere. The reference makes no dir/file distinction, so the
-//! exemption is a ledgered fix-and-diverge (issue #711). Symlinks are
-//! not directories and still fire.
+//! Directory entries are exempt from the error (ledgered, #711):
+//! a directory carries no payload a snapshot switch could lose.
+//! Symlinks still fire. The error fires once per directory, with the
+//! file count. `/var/cache` folders warn: FHS cache is regenerable.
 //!
-//! The error fires once per directory, not once per file: the detail
-//! is the directory carrying payload outside the snapshot plus the
-//! number of files it carries there. A web application installs
-//! thousands of files under one root, and enumerating them drowns the
-//! signal the finding exists to give; the directory is the unit a
-//! packager acts on, and the count keeps its mass visible. Which
-//! entries fire is unchanged -- the same entries, judged by the same
-//! predicate. The reference fires per file, so the aggregation is a
-//! ledgered fix-and-diverge (issue #835).
-//!
-//! Folders under /var/cache fire the finding as a warning, not an
-//! error: the FHS defines /var/cache as application cache data that
-//! can be regenerated, so shipped cache payload is regenerable
-//! machine state the snapshot boundary need not hold to the error
-//! the rest of /var (state, spool and log payload) carries. The
-//! reference has no such split, so it is a ledgered severity
-//! divergence.
-//!
-//! This file hosts the transactional-update family's predicates. It also
-//! carries `usr_etc_conffile`, the predicate behind the crab-only
-//! `usr-etc-file-marked-as-conffile` warning emitted by
-//! `ConfigFilesCheck`: under the UsrEtc layout `/usr/etc` holds vendor
-//! defaults, so no file there may be marked `%config`.
+//! Also `usr_etc_conffile`: under UsrEtc, `/usr/etc` holds vendor
+//! defaults, so no file there may be marked `%config`
+//! (`usr-etc-file-marked-as-conffile`, crab-only).
 
 use super::shared::scriptlets_for;
 use crate::check::{Check, add_info};
@@ -126,7 +88,7 @@ impl AtomicUpdateCheck {
         }
     }
 
-    /// True when `path` is inside an allowed dir and not in a disallowed subdir.
+    /// True when `path` is in an allowed dir, outside disallowed subdirs.
     fn path_allowed(&self, path: &str) -> bool {
         let allowed = self.allowed_dirs.iter().any(|d| under_dir(path, d));
         let disallowed = self.disallowed_subdirs.iter().any(|d| under_dir(path, d));

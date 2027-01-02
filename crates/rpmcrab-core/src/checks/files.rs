@@ -1,20 +1,13 @@
-//! `FilesCheck`: file-level validation, ported from rpmlint's `FilesCheck.py`.
+//! `FilesCheck`: file-level validation, ported from `FilesCheck.py`:
+//! man/info compression, permissions, ownership, symlinks,
+//! hardlinks, scriptlets, per-file type dispatches. Gaps ledgered
+//! in `tests/parity/divergences.toml`.
 //!
-//! Covers the reference's `add_info` call sites: man/info page compression,
-//! permissions, ownership, symlinks, hardlinks, scriptlets, and the per-file
-//! type dispatches (normal file, directory, symlink).
-//!
-//! Deliberate gaps are ledgered in `tests/parity/divergences.toml`.
-//!
-//! Three findings have no reference counterpart: `debug-files-in-non-debug-package`
-//! (upstream feature request rpm-software-management/rpmlint#11),
-//! `systemd-preset-packaged` (preset files are distro policy, shipped only
-//! by the packages named in the `SystemdPresetPackages` config key) and
-//! `symlink-loop` (a symlink whose in-package resolution chain cycles;
-//! every open of such a link fails with ELOOP). Two more are
-//! defect-pattern finders (issue #1023): `udev-rule-world-writable-mode`
-//! and `udev-rule-world-writable-node-creator`, which read the content
-//! of shipped udev rules for world-writable device modes.
+//! Crab-only: `debug-files-in-non-debug-package` (rpmlint#11),
+//! `systemd-preset-packaged` (preset files are distro policy, only
+//! `SystemdPresetPackages` may ship them), `symlink-loop` (in-package
+//! resolution cycles; every open fails ELOOP), and the udev
+//! world-writable defect finders.
 
 #![allow(clippy::collapsible_if)]
 
@@ -668,80 +661,23 @@ fn is_python_program(program: &str) -> bool {
         .is_some_and(|rest| rest.chars().all(|ch| ch.is_ascii_digit() || ch == '.'))
 }
 
-/// Whether a non-executable file carrying an interpreter line is
-/// content the owning program consumes by reading, importing,
-/// sourcing or rendering, so the interpreter line marks data rather
-/// than a script executed in place and the missing exec bit is not a
-/// defect (issues #813, #845). Every shape is decidable from the
-/// file's path and interpreter alone, and two guards bound the
-/// shapes:
+/// Whether a non-executable interpreter-line file is data the owning
+/// program reads, imports, sources or renders, so the missing exec
+/// bit is not a defect (#813, #845). Decidable from path and
+/// interpreter alone, bounded by two guards: directly in a script
+/// directory (`/bin`, `/usr/bin`, ...) is an entry point, never
+/// data; directory-component shapes count only in the data/library
+/// trees (`/usr/src/`, `/usr/share/`, `/usr/lib{,64}/`, `/usr/etc/`,
+/// `/etc/`), so `/usr/libexec/` keeps firing.
 ///
-/// - a file installed directly in a script directory (`/bin`,
-///   `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin` or
-///   `/usr/local/sbin`) is an entry point and never counts as data;
-/// - the remaining directory-component shapes count only inside
-///   the data and library trees (`/usr/src/`, `/usr/share/`,
-///   `/usr/lib/`, `/usr/lib64/`, `/usr/etc/`, `/etc/`): a component
-///   name alone does not distinguish a module tree from an entry
-///   point, so the same components in an entry-point tree (under
-///   `/usr/libexec/`, say) keep firing.
-///
-/// The shapes:
-///
-/// - a library tree: a `site-packages`, `dist-packages`,
-///   `node_modules` or `gems` path component, or a file under the
-///   Ruby (`/usr/lib/ruby/`, `/usr/lib64/ruby/`) or Perl
-///   (`/usr/lib/perl5/`, `/usr/lib64/perl5/`) library roots — a
-///   dependency tree is consumed by import wherever it is rooted;
-/// - a language directory (inside the data and library trees): a
-///   `python` or `python3[.x]` component, a nested `lib` component
-///   (past the first two path components) holding a script-language
-///   file (`.py`, `.rb`, `.pl`, `.pm`, `.lua`, `.php`, `.sh` or
-///   `.bash`), a `bash` component holding a `.sh` or `.bash` file,
-///   or a `.py` file in a host-loaded plugin directory
-///   (`extensions`, `plugins`) or an `auto-load` directory;
-/// - a source tree (inside the data and library trees): a `src`
-///   component (the `/usr/src/` trees included);
-/// - test and example material (inside the data and library
-///   trees): a `test`, `tests`, `selftests`, `example`, `examples`,
-///   `sample` or `samples` component;
-/// - a sourced fragment: a file under `/usr/share/bash-completion/`,
-///   a `profile` or `rc` basename or a basename with a `bashrc`
-///   name segment in a sourced location (`/etc/`, `/usr/etc/`,
-///   `/usr/lib/`, `/usr/lib64/` or `/usr/share/`), or an
-///   interpreter whose basename is exactly `false`, which declares
-///   the file is never executed;
-/// - a template: a basename ending in `.in`, `.sample`, `.tmpl`,
-///   `.tpl`, `.template`, `.skel`, `.j2` or `.ex` — the installed
-///   name is the name an instantiation step rewrites, so the
-///   shipped file is the template's content, not an entry point
-///   (`.ex` is the Debian example-file suffix, dh-make's
-///   maintainer-script templates above all — except that an
-///   Elixir interpreter line takes a `.ex` file out of this arm,
-///   `.ex` being Elixir's own script extension);
-/// - a Python package directory (inside the data and library
-///   trees): a `.py` file with a Python interpreter whose own
-///   directory is a package directory — the package ships an
-///   `__init__.py` in the same directory, a fact the predicate
-///   judges itself from the package's file list (an `__init__.py`
-///   matches its own marker: it is the package's module by
-///   definition) — so the file is a module of an
-///   application-private package tree (kitty's, calibre's and
-///   hplip's module trees), imported by the owning program;
-/// - a sourced-fragment, documentation or CI directory (inside
-///   the data and library trees): an `include` or `common`
-///   component — the fragment libraries a program sources
-///   (lynis's `include/`, the blktests and xfstests `common/`
-///   helpers) — a `doc` or `docs` component (documentation-tree
-///   material, the texlive doc packages' scripts) or a `ci`
-///   component (continuous-integration harness scripts, the
-///   ceph dashboard's `ci/` runners);
-/// - an image tree: a `rootfs` component — the file is payload
-///   of a filesystem image another system boots (warewulf's
-///   node overlays), so its mode is set when the image is
-///   assembled or provisioned, not an installed entry point's
-///   defect. The component counts wherever the image tree is
-///   rooted.
+/// Shapes: a library tree (`site-packages`, `node_modules`, `gems`,
+/// Ruby/Perl roots) wherever rooted; in data/library trees, a
+/// language directory, source/test/example material, a Python
+/// package directory (`__init__.py` sibling), an `include`/`common`,
+/// `doc` or `ci` tree; a sourced fragment (bash-completion, profile/
+/// rc names, interpreter `false`); a template suffix (`.in`,
+/// `.sample`, `.tmpl`, `.tpl`, `.template`, `.skel`, `.j2`, `.ex`
+/// unless Elixir); an image tree (`rootfs` component).
 fn non_executable_script_is_data(
     fname: &str,
     interpreter: &str,
@@ -895,55 +831,24 @@ fn non_executable_script_is_data(
         && dirs[2..].contains(&"lib")
 }
 
-/// Whether a file carrying an interpreter line is test or harness
-/// payload: content a testsuite harness runs, sources or reads,
-/// rather than a script the installed system executes in place.
-/// A test package's
-/// scripts are its payload -- the harness invokes them by path,
-/// inside a test VM or a scratch tree -- so their interpreter
-/// lines and exec bits are the harness's business, not an
-/// installed entry point's defect. Every fact is decidable from
-/// the binary package's name and the file's path alone:
-///
-/// - the package's name carries a `test`, `tests` or `testsuite`
-///   hyphen component -- the package exists to carry a test suite
-///   (lvm2-testsuite, systemd-testsuite, pcp-testsuite,
-///   mercurial-tests), wherever in the tree the payload sits
-///   (pcp-testsuite's scripts live under /usr/libexec/);
-/// - a directory component names a test tree outright --
-///   `testsuite` or `testsuites`, or a component ending in
-///   `-testsuite` or `-testsuites` -- wherever the tree is rooted;
-/// - inside the data and library trees (/usr/src/, /usr/share/,
-///   /usr/lib/, /usr/lib64/, /usr/etc/, /etc/), a directory
-///   component is `test`, `tests` or `selftests`, or ends in
-///   `-tests` or `-test` -- the test directories shipped inside
-///   source and data trees (the bazel and kafka source trees,
-///   test helpers bundled inside Python packages, doc trees).
-///
-/// Two bounds keep the gate honest. A file installed directly in
-/// a script directory (/bin, /sbin, /usr/bin, /usr/sbin,
-/// /usr/local/bin or /usr/local/sbin) is an entry point and never
-/// counts as test payload, whatever the package or the tree is
-/// called: a test suite's own runner installed in /usr/bin keeps
-/// the interpreter findings. Matching folds case on both the
-/// package name and the directory components -- a packager's
-/// capitalisation carries no test fact -- where the #813
-/// data-shape gate beside it matches its path literals
-/// case-sensitively: the two gates judge different things,
-/// packager naming here, installed content shapes there. And
-/// fused names carry no fact:
-/// blktests and xfstests glue the word into a single component,
-/// so they stay outside this gate -- their `common/` fragments
-/// are covered by the data-shape gate's fragment-library shape
-/// instead --
-/// a raw suffix match would also claim non-test names
-/// (perftest, minetest) whose scripts are real entry points.
 /// Case-insensitive suffix test without allocating a lowered copy.
 fn ends_ignore_ascii_case(s: &str, suffix: &str) -> bool {
     s.len() >= suffix.len()
         && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// Whether an interpreter-line file is test payload a harness runs
+/// or reads, not a script the system executes. Decidable from
+/// package name and path: a `test`/`tests`/`testsuite` package-name
+/// component; a `testsuite(s)` directory component wherever rooted;
+/// or, in the data/library trees, a `test`/`tests`/`selftests`
+/// component or one ending `-tests`/`-test`.
+///
+/// Bounds: directly in a script directory is an entry point, never
+/// test payload. Name and component matching folds case (packager
+/// naming, unlike the #813 gate's case-sensitive content shapes).
+/// Fused names carry no fact: blktests/xfstests glue the word in,
+/// and a raw suffix match would claim perftest/minetest.
 fn script_is_test_data(pkg_name: &str, fname: &str) -> bool {
     let parent = fname.rsplit_once('/').map_or("", |(parent, _)| parent);
     if matches!(
@@ -990,49 +895,17 @@ fn script_is_test_data(pkg_name: &str, fname: &str) -> bool {
     })
 }
 
-/// Whether a file carrying an interpreter line is vendored source
-/// payload: a shipped source tree a developer or a build reads,
-/// rather than a script the installed system executes in place
-/// (the `script_is_test_data` gate family). Upstream's own build and
-/// helper scripts inside such a tree use the `env` form of the
-/// interpreter line as the portable choice for whoever unpacks the
-/// tree, so it is not an
-/// installed entry point's defect there. Every fact is decidable
-/// from the binary package's name and the file's path alone:
+/// Whether an interpreter-line file is vendored source payload a
+/// developer or build reads, not a script the system executes.
+/// Decidable from package name and path: the name ends in a source
+/// component (`src`, `source`, `sources`, case-insensitive; a
+/// component elsewhere, `source-highlight`, carries no fact), or
+/// the file is in `/usr/share/go/<version>/src/` with a digit-led
+/// version (Go's shipped source tree).
 ///
-/// - the package's name ends in a source hyphen component
-///   (`src`, `source` or `sources`; a bare such name included,
-///   matched case-insensitively -- `name_has_source_component`,
-///   the grammar the devel-package credit shares) -- the package
-///   exists to carry a source
-///   tree (the rust*-src standard-library trees, the bazel,
-///   kafka, boringssl and other -source packages, fpc-src),
-///   wherever in the tree the payload sits (the rust trees live
-///   under /usr/lib/rustlib/src/, fpc's under
-///   /usr/share/fpcsrc/). A `src` or `source` component in any
-///   other position carries no such fact: `source-highlight` is
-///   a regular tool package and `my-source-tools` a tool
-///   collection, so their scripts keep firing;
-/// - or the file sits in the Go source tree
-///   /usr/share/go/<version>/src/, with a digit-led version
-///   component -- the go1.* packages are not source-named
-///   (their payload is the toolchain), but that one directory
-///   is Go's own shipped source tree, build scripts included.
-///
-/// The bounds of the test gate apply the same way. A file
-/// installed directly in a script directory (/bin, /sbin,
-/// /usr/bin, /usr/sbin, /usr/local/bin or /usr/local/sbin) is an
-/// entry point and never counts as source payload, whatever the
-/// package is called: Go's own /usr/bin/go wrappers fall outside
-/// the Go arm by path, and a source package's /usr/bin helper
-/// keeps firing. A `%doc` file never counts either -- the caller
-/// applies this gate only to non-doc rows -- and fused names
-/// carry no fact: a package merely ending in letters like
-/// `resource` glues the word into a single component and stays
-/// outside the gate. The gate is deliberately not package-wide:
-/// the go1.* packages ship /usr/bin binaries and %doc files by
-/// design, so what is exempt is each source-tree row itself,
-/// never the package's entry points or documentation.
+/// Bounds as in the test gate: script-directory files and `%doc`
+/// files never count; fused names (`resource`) carry no fact.
+/// Per-row, never package-wide.
 fn script_is_source_data(pkg_name: &str, fname: &str) -> bool {
     let parent = fname.rsplit_once('/').map_or("", |(parent, _)| parent);
     if matches!(
@@ -3898,11 +3771,9 @@ fn env_target_names_template(target: &str, name: &str) -> bool {
     }
 }
 
-/// The paths tmpfiles.d snippet contents create or write as a file,
-/// copy or symlink (the `f`, `F`, `w`, `C` and `L` line types,
-/// trailing modifiers ignored). A sysconfig target a snippet creates at boot needs no
-/// fillup call, so the fillup-template check exempts it. Comment and
-/// blank lines are skipped; only the literal path column counts.
+/// Paths tmpfiles.d snippets create/write (`f`, `F`, `w`, `C`, `L`
+/// lines, modifiers ignored). A sysconfig target created at boot
+/// needs no fillup call. Only the literal path column counts.
 fn tmpfiles_created_paths(contents: &str) -> HashSet<&str> {
     let mut paths = HashSet::new();
     for line in contents.lines() {
@@ -4420,25 +4291,14 @@ impl FilesCheck {
         }
     }
 
-    /// Upstream rpmlint#776: scan text files for Unicode bidirectional
-    /// control characters (trojan-source, CVE-2021-42574), which can make
-    /// source code render differently from how it executes.
-    ///
-    /// Byte-level scan: the nine controls are matched as their 3-byte UTF-8
-    /// sequences with no decoding, so surrounding non-UTF-8 bytes cannot
-    /// hide them. A control stored in another encoding is a different byte
-    /// sequence and is not detected (UTF-16's 2-byte units are not the UTF-8
-    /// triples). Windows overlap by 2 bytes so a control split across a
-    /// window boundary is still seen whole. One finding per file, naming the
-    /// first control found. Only libmagic-described text files are scanned,
-    /// per the issue's scope. A description claiming text does not make
-    /// the bytes text: zip containers described as "OpenDocument Text" or
-    /// "ASCII text (Zip archive data, ...)" and compiled message catalogs
-    /// whose description echoes a package name containing "text" both carry
-    /// control-looking triples in compressed or binary data; such files are
-    /// skipped on their content signature (see `is_binary_container`).
-    /// The yudit demonstration page is likewise out of scope: its controls
-    /// are deliberate demo content in the yudit package (see `is_bidi_demo_page`).
+    /// Scan text files for Unicode bidi controls (trojan-source,
+    /// CVE-2021-42574, rpmlint#776). Byte-level: the nine controls
+    /// match as 3-byte UTF-8 sequences, no decoding; windows overlap
+    /// by 2 bytes. One finding per file, first control found. Only
+    /// libmagic-described text is scanned, and binary containers
+    /// described as text (zip, message catalogs) are skipped on
+    /// content signature (`is_binary_container`), as is the yudit
+    /// demo page (`is_bidi_demo_page`).
     fn check_bidi_controls(&self, pkg: &Pkg, out: &mut Filter) {
         let sourcerpm = pkg.tag_str(librpm::Tag::SOURCERPM);
         let source_name = sourcerpm.as_deref().map(source_pkg_name);
@@ -6436,14 +6296,9 @@ impl FilesCheck {
 }
 
 impl FilesCheck {
-    /// The text of a man page, decompressed through the probed tools
-    /// when its name carries a compression suffix. `None` when the
-    /// content cannot be obtained (unreadable file, missing or failing
-    /// decompressor): the page's references cannot be judged, so the
-    /// page is skipped rather than guessed at. A name carrying a compression suffix the
-    /// codebase recognises but has no decompressor for (`.zip`) is
-    /// skipped the same way: its bytes are compressed content, not
-    /// page text to scan.
+    /// Man page text, decompressed via the probed tools. `None`
+    /// when unobtainable (unreadable, decompressor missing/failing,
+    /// or a suffix with no decompressor, `.zip`): skip, don't guess.
     fn manpage_text(&self, pkgfile: &PkgFile) -> Option<String> {
         match self.decompressor_for(&pkgfile.name) {
             Some(tool) => {
@@ -9566,13 +9421,10 @@ impl FilesCheck {
             let postin_prog = pkg.scriptprog(librpm::Tag::POSTINPROG);
             let postun_prog = pkg.scriptprog(librpm::Tag::POSTUNPROG);
             if !is_ldconfig(&st.postin, &postin_prog) {
-                // Mirror the reference (FilesCheck._check_file_normal_file_lib):
-                // a missing scriptlet emits library-without-ldconfig-*, a
-                // present-but-ldconfig-less one emits postin-without-ldconfig.
-                // Emitting both was a port bug. A -p ldconfig interpreter
-                // satisfies the check outright via is_ldconfig above. A
-                // FileGrants entry naming this package, file and finding
-                // suppresses the emission (see parse_file_grants).
+                // Mirror the reference: missing scriptlet emits
+                // library-without-ldconfig-*, ldconfig-less emits
+                // postin-without-ldconfig, never both. A FileGrants
+                // entry suppresses the emission.
                 if st.postin.is_empty() {
                     if !self.file_granted(&pkg.name, fname, "library-without-ldconfig-postin") {
                         add_info(
@@ -10849,8 +10701,8 @@ mod tests {
         // file beneath it still fires.
         let extra = [
             ("/usr/lib/debug/.dwz", false), // the filed case: dir entry itself
-            ("/usr/lib/debug/.dwz/ucpp-1.3.6-0.x86_64", false), // file beneath, final component not hidden
-            ("/srv/data/.dwz", false), // name-exact, location-free like /.build-id
+            ("/usr/lib/debug/.dwz/ucpp-1.3.6-0.x86_64", false), // beneath, not hidden
+            ("/srv/data/.dwz", false),      // name-exact, location-free like /.build-id
             ("/usr/lib/debug/.dwz.bak", true), // suffix must be exact
             ("/usr/lib/debug/.dwz/.hidden", true), // hidden file beneath still fires
         ];
@@ -12825,7 +12677,7 @@ print("hi")
 
     #[test]
     fn normal_non_devel_typelib_in_devel_package() {
-        // .typelib in a -devel package: non-devel payload, lib half needs a .so path.
+        // .typelib in -devel: lib half needs a .so path.
         let config = test_config();
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -12853,7 +12705,8 @@ print("hi")
 
     #[test]
     fn normal_lib_versioned_so_in_devel_package() {
-        // Versioned .so in -devel: lib half fires, exact-.so symlink exemption needs a bare .so.
+        // Versioned .so in -devel: lib half fires; the exact-.so
+        // exemption needs a bare .so.
         let config = test_config();
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13222,7 +13075,7 @@ print("hi")
 
     #[test]
     fn normal_perl_dep_missing_versioned_dep() {
-        // Perl module path with no versioned perl dep: compat and version checks have nothing to match.
+        // Perl module, no versioned perl dep: nothing to match.
         let config = test_config();
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13886,12 +13739,9 @@ print("hi")
 
     #[test]
     fn file_not_utf8_removal_pinned_for_non_utf8_compressed_doc() {
-        // Removal pin (issue #883, see the divergences entry):
-        // `file-not-utf8` is deliberately not emitted anywhere --
-        // `check_utf8` emits only `filename-not-utf8` -- so this
-        // non-UTF8 compressed doc stays silent. The old name claimed
-        // the file was "flagged" while asserting absence.
-        // .zip has no decompressor so raw non-UTF8 bytes fail; NUL keeps the text path silent.
+        // `file-not-utf8` is never emitted, so
+        // this non-UTF8 doc stays silent. NUL keeps the text path
+        // silent; .zip has no decompressor.
         let config = test_config();
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let rpm = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -18684,7 +18534,7 @@ print("hi")
                 "library-without-ldconfig-postun",
             ],
         );
-        // Scriptlets present but ldconfig-less: postin/postun-without-ldconfig only.
+        // Ldconfig-less scriptlets: postin/postun findings only.
         pin(
             &run("echo hi", "echo hi"),
             &["postin-without-ldconfig", "postun-without-ldconfig"],
@@ -22884,8 +22734,7 @@ KERNEL==\"hidraw*\", MODE=\"0660\"
     fn manpage_so_ref_reads_gzipped_page_via_decompressor() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().expect("tmpdir");
-        // A stand-in gzip whose output is the payload named by the input
-        // file's stem, mirroring decompressor_branch_validates_the_child_output.
+        // Stand-in gzip emitting the payload named by the input stem.
         let payload = dir.path().join("alias.3.out");
         std::fs::write(&payload, ".so man3/popen.3\n").expect("write payload");
         let script = dir.path().join("gzip");

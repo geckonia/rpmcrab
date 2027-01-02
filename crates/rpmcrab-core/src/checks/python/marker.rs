@@ -1,49 +1,21 @@
-//! PEP 508 environment-marker parsing and evaluation.
+//! PEP 508 environment-marker parsing and evaluation, following
+//! `packaging`: boolean combinations (`and` tighter than `or`) of
+//! comparisons between variables and quoted strings. Only space/tab
+//! whitespace; keyword operators need a word boundary after them;
+//! quoted strings decode Python escapes.
 //!
-//! The parser follows the PEP 508 marker grammar as `packaging`
-//! 26.3 implements it: a marker is a boolean combination (`and`
-//! binds tighter than `or`, parentheses group) of comparisons
-//! between two operands, each a bare environment variable or a
-//! quoted string. Token boundaries come from the grammar: the
-//! only whitespace is space and tab, keyword operators (`in`,
-//! `not in`, `and`, `or`) need a word boundary after them but may
-//! sit directly against a quote, and a quoted string runs to its
-//! matching delimiter with Python string-literal escape decoding.
+//! Evaluation mirrors `packaging` operand/key rules and operator
+//! table; `python_version` builds a PEP 440 specifier, falling back
+//! to the table when invalid. Any invalid comparison makes the
+//! marker invalid (`None`).
 //!
-//! Evaluation mirrors `packaging`: when the left operand is a
-//! variable it names the environment key and the right operand
-//! contributes its value (a variable there contributes its name);
-//! when the left operand is a quoted string, the right operand's
-//! value names the key. String keys use `packaging`'s operator
-//! table (`<`/`>` always false, `<=`/`>=` string equality,
-//! `in`/`not in` substring containment, `~=`/`===` undefined);
-//! `python_version` comparisons build a PEP 440 specifier from
-//! the operator and the non-environment operand, falling back to
-//! the same table when that specifier is invalid. An invalid
-//! comparison anywhere makes the whole marker invalid (`None`),
-//! so boolean connectives cannot rescue it.
-//!
-//! Deliberate divergences from `packaging`:
-//!
-//! - Four environment keys are not evaluated
-//!   (`implementation_version`, `platform_release`,
-//!   `platform_version`, `python_full_version`): a valid
-//!   comparison against one is false rather than a guess at the
-//!   build host's value, while an invalid one stays invalid.
-//! - `extras` and `dependency_groups` parse as variables but are
-//!   absent from the metadata environment, so comparisons
-//!   against them are invalid, matching `packaging` evaluating
-//!   a requirement marker.
-//! - A lone-surrogate escape (`'\ud800'`) decodes to U+FFFD,
-//!   since a Rust `String` cannot hold it; it compares unequal
-//!   to every pinned environment value, and an extra gated on
-//!   it binds as U+FFFD in the leftover check.
-//! - Parentheses nested deeper than 128 are invalid rather
-//!   than recursing without bound on crafted metadata.
-//! - The `python_version` environment value is parsed leniently
-//!   (`_` separators, local segments) because it comes from RPM
-//!   metadata, not Python metadata; quoted operands are held to
-//!   strict PEP 440 validity.
+//! Divergences: four keys unevaluated (`implementation_version`,
+//! `platform_release`, `platform_version`, `python_full_version`):
+//! valid comparison false, invalid stays invalid. `extras` and
+//! `dependency_groups` are absent from the environment, so
+//! comparisons are invalid. Lone surrogates decode to U+FFFD.
+//! Nesting past 128 is invalid. The `python_version` environment
+//! value parses leniently; quoted operands need strict PEP 440.
 
 use pep440_rs::Version as Pep440Version;
 

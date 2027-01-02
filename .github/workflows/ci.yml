@@ -58,6 +58,7 @@ jobs:
           checks: ${{ github.event_name == 'pull_request' && 'actionlint,typos,narration,dependency-review' || (startsWith(github.ref, 'refs/tags/') && 'narration' || 'actionlint,typos,narration') }}
           shellcheck-globs: scripts/*.sh .github/workflows/*.sh
           narration-scan: both
+          narration-comment-length: "true"
           narration-allowlist-file: .narration-allowlist
           narration-base: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'HEAD^' }}
           dependency-review-fail-on-severity: high

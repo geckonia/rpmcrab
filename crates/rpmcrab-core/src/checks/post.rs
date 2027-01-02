@@ -1296,17 +1296,12 @@ impl PostCheck {
             }
             finish(rest.chars().take_while(|c| !is_stop(*c)).collect()).map(|w| (w, strip_tabs))
         }
-        // Byte offsets of the live `<<` operators on `line`, plus
-        // whether a quote is still open at the end of the line.
-        // The one scanner shared by `delimiters_in_line` and
-        // `last_live_opener`: a `<<` inside single/double quotes,
-        // inside a `#` comment, or inside a `$((...))` arithmetic
-        // expansion (where it is the left-shift operator) is not a
-        // heredoc operator, and `<<<` is a herestring, not a
-        // heredoc. A quote open at the end means a Single or
-        // Double frame is still on the stack; an unclosed
-        // substitution or arithmetic frame alone does not count,
-        // Unlike the old quote-only scan, quotes do not pair across a substitution boundary: a quote opened outside is not closed by one inside, and vice versa.
+        // Byte offsets of live `<<` operators on `line`, plus
+        // whether a quote is open at line end. Shared by
+        // `delimiters_in_line` and `last_live_opener`: `<<` in
+        // quotes, a `#` comment or `$((...))` is not heredoc;
+        // `<<<` is a herestring. Quotes do not pair across a
+        // substitution boundary.
         fn live_opener_offsets(line: &str) -> (Vec<usize>, bool) {
             // Context stack: a `$(...)` or backtick substitution
             // re-enters code even inside double quotes, so a heredoc

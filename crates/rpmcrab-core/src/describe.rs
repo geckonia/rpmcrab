@@ -677,25 +677,25 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
     /// be enumerated by static source parsing. Each entry has a one-line
     /// comment giving the construction site and why the ID varies.
     const DYNAMIC_FINDING_PATTERNS: &[&str] = &[
-        // menu.rs: `format!("{typ}-icon-not-in-package")`, `typ` from the config `IconPath` table.
+        // menu.rs: `{typ}-icon-not-in-package`, typ from IconPath.
         "*-icon-not-in-package",
-        // tags.rs: `format!("no-epoch-in-{tagname}")`; concrete IDs get in-code descriptions.
+        // tags.rs: `no-epoch-in-{tagname}`; IDs described in code.
         "no-epoch-in-*",
-        // fhs.rs: `format!("non-standard-dir-in-{dir_type}")`; concrete IDs get in-code descriptions.
+        // fhs.rs: `non-standard-dir-in-{dir_type}`; IDs in code.
         "non-standard-dir-in-*",
-        // files.rs: `format!("dir-or-file-in-{}")` from config `DisallowedDirs`; concrete IDs get in-code descriptions.
+        // files.rs: `dir-or-file-in-{}` from DisallowedDirs.
         "dir-or-file-in-*",
         // filelist.rs: `Message` from the config `[[Check]]` list.
         "filelist-forbidden*",
-        // file_digest.rs: `format!("{check_type}-file-{kind}")`, `check_type` from config `FileDigestLocation` tables.
+        // file_digest.rs: `{check_type}-file-{kind}` from config.
         "*-file-digest-mismatch",
         "*-file-ghost",
         "*-file-symlink",
         "*-file-unauthorized",
         "*-file-parse-error",
-        // i18n.rs: `format!("incorrect-i18n-tag-{correct}")`; concrete IDs get in-code descriptions per `INCORRECT_LOCALES`.
+        // i18n.rs: `incorrect-i18n-tag-{correct}`; IDs in code.
         "incorrect-i18n-tag-*",
-        // i18n.rs: `format!("incorrect-locale-{correct}")`; concrete IDs get in-code descriptions per `INCORRECT_LOCALES`.
+        // i18n.rs: `incorrect-locale-{correct}`; IDs in code.
         "incorrect-locale-*",
     ];
 
@@ -703,7 +703,7 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
     /// (unusual patterns: struct fields, `out.push`, match arms). Each entry
     /// names the pattern so a future refactor can drop it from this list.
     const STATICALLY_OPAQUE_LIVE_IDS: &[&str] = &[
-        // i18n.rs: struct field `invalid: ...then_some("invalid-lc-messages-dir")`.
+        // i18n.rs: `invalid-lc-messages-dir` struct field.
         "invalid-lc-messages-dir",
         // i18n.rs: struct field for man dir locale.
         "invalid-locale-man-dir",
@@ -719,16 +719,15 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
         "python-tests-in-site-packages",
         // alternatives.rs: variable ID from helper.
         "update-alternatives-post-call-missing",
-        // filelist.rs: `Message` from bundled `[[Check]]` config (not the default `filelist-forbidden*` family).
+        // filelist.rs: `Message` from bundled [[Check]] config.
         "wrong-suse-capitalisation",
         // bashisms.rs: `out.push("...")` into a findings vec.
         "bin-sh-syntax-error",
         "potential-bashisms",
-        // configfiles.rs: `out.push("...")` into a findings vec, emitted via variable.
-        // spec.rs: `format!("no-%{sec}-section")` loop over prep/build/install/check;
-        // the parser sees only `&check`, not the IDs.
+        // configfiles.rs: variable ID from findings vec.
         "conffile-without-noreplace-flag",
         "non-etc-or-var-file-marked-as-conffile",
+        // spec.rs: format! over prep/build/install/check.
         "no-%prep-section",
         "no-%build-section",
         "no-%install-section",
@@ -1035,10 +1034,9 @@ pub fn build(name: &str, config: &Config) -> Option<Box<dyn Check>> {
         None
     }
 
-    /// Finding IDs from `("kebab-id", ...)` string-first 2-tuples inside the
-    /// finding-collector helper bodies: literals emitted later through a
-    /// variable (`PAMModulesCheck::findings`, ...). A `(` following an identifier is
-    /// a call's argument list, not a tuple (`dep("name", 0)`).
+    /// Finding IDs from string-first 2-tuples in collector helper
+    /// bodies, emitted later via variable. `(` after an identifier
+    /// is a call, not a tuple.
     fn string_tuple_literals(src: &str) -> Vec<String> {
         let bytes = src.as_bytes();
         let mut out = Vec::new();

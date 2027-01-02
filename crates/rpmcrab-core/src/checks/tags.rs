@@ -236,9 +236,8 @@ struct ObsoleteState {
     builds: HashMap<String, ObsoleteBuild>,
 }
 
-/// One deferred `spelling-error` candidate: the finding text is built
-/// at check time, but the verdict waits for `after_checks`, where the
-/// sibling program, library-stem and source-name credits are judged (plusky/rpmcrab#1481, #1527).
+/// Deferred `spelling-error` candidate: verdict waits for
+/// `after_checks` sibling credits (#1481, #1527).
 struct SpellingCandidate {
     pkg_name: String,
     arch: String,
@@ -510,7 +509,7 @@ impl TagsCheck {
             self.check_obsolete_not_provided(pkg, out, &prov_names);
         }
 
-        // Obsoletes are probed for unexpanded macros in check_forbidden_controlchar.
+        // Obsoletes: probed in check_forbidden_controlchar.
         self.check_useless_provides(pkg, out);
         self.check_forbidden_controlchar(pkg, out);
         self.check_self_obsoletion(pkg, out);
@@ -706,7 +705,7 @@ impl TagsCheck {
                         &[&leaf_value],
                     );
                 }
-                // Issue #1443/#1444: check every requirement, not just the first.
+                // #1443/#1444: check every requirement.
                 for req in &self.invalid_requires {
                     if is_match(req, &leaf.name) {
                         add_info(out, Level::Error, pkg, "invalid-dependency", &[&leaf.name]);
@@ -749,58 +748,20 @@ impl TagsCheck {
                         add_info(out, Level::Error, pkg, "devel-dependency", &[&leaf.name]);
                         devel_depend = true;
                     }
-                    // Deliberate narrowing of the #1091 fuzzy lib heuristic:
-                    // the reference's unanchored suffix alternative fires on
-                    // any name ending in "lib" (e.g. appstream-glib), which
-                    // is not a library. openSUSE names library packages
-                    // lib*, so only lib*-prefixed names count here; this
-                    // knowingly silences non-lib* true positives like
-                    // Requires: zlib, where the reference is right.
-                    // Component-shaped devel requirers are devel packages,
-                    // so their lib requirements must not trip this either.
-                    // Capability names are not library package names either:
-                    // symbol capabilities in the SUSE
-                    // lib<name>__<symbol> namespace (libuuid1 provides
-                    // libuuid__uuid_generate_time_cont, which uuidd
-                    // requires to restart against the new libuuid after an
-                    // update — a deliberate ABI pin, not a package rpm
-                    // should be left to find), and qualified capabilities
-                    // such as libzypp(econf) or libclc(llvm23). The
-                    // separators are decidable: plain library package
-                    // names contain neither "__" nor "(", and carry no
-                    // qualifier — the qualifier reaches the check
-                    // structured on the leaf, so a capability embedded
-                    // in a rich expression is recognised the same way
-                    // as a top-level one. The reference fires on both
-                    // forms.
-                    // The harm the finding names is redundancy:
-                    // an explicit requirement is only unneeded when the
-                    // package's own binaries already generate a soname
-                    // dependency on the same library. The generated
-                    // dependencies sit in the same header (marked
-                    // RPMSENSE_FIND_REQUIRES) and the library package
-                    // they belong to follows the shared-library naming
-                    // convention, so the duplication is decidable here:
-                    // the explicit name must be a conventional package
-                    // name for one of the generated sonames. Everything
-                    // else is load-bearing: ctypes-loaded libraries
-                    // generate no soname dependency at all, and tool,
-                    // data and flavour companion packages (-tools,
-                    // -data, libopenblas_pthreads0) are not the
-                    // conventional name of the library they accompany,
-                    // so they stay silent. The reference fires on all
-                    // of them.
-                    // A generated soname dependency the package itself
-                    // provides is not a dependency on the library
-                    // package: rpm resolves it against the package's
-                    // own provides, so an explicit requirement naming
-                    // that package is the only expression of it and
-                    // cannot duplicate the generated one (the
-                    // libptscotch MPI flavours ship the serial
-                    // libscotch in their own prefix, provide its
-                    // soname, and still name libscotch7_0 for the
-                    // system copy). Names derived only from such
-                    // self-provided sonames are credited.
+                    // Narrowing of #1091: only lib*-prefixed names
+                    // count (the reference fires on any "lib" suffix,
+                    // e.g. appstream-glib); non-lib* true positives
+                    // like `Requires: zlib` are knowingly silenced.
+                    // Devel requirers' lib requirements don't trip
+                    // this. Capability names (`lib<name>__<symbol>`,
+                    // `libzypp(econf)`) are not package names: plain
+                    // names contain neither "__" nor "(".
+                    //
+                    // Harm is redundancy: the explicit name must be
+                    // a conventional package name for a generated
+                    // soname dependency in the same header. Ctypes
+                    // libraries and companion packages are
+                    // load-bearing. Self-provided sonames credit.
                     if !requirer_is_component_devel
                         && leaf.flags == 0
                         && leaf.qualifier.is_none()
@@ -1040,50 +1001,17 @@ fn family_requirer(name: &str) -> FamilyRequirer {
 
 impl FamilyRequirer {
     /// Whether `leaf` is this requirer's target sys-root devel
-    /// package (issue #861). The `devel-dependency` harm model is a
-    /// runtime package dragging host development files onto end
-    /// systems; within one cross toolchain family the direction is
-    /// reversed, because the target sys-root devel package is the
-    /// compiler's runtime data.
+    /// package: within a cross family, that package is the
+    /// compiler's runtime data, not dragged-in host files.
     ///
-    /// The credit is narrow — a genuine sys-root leaf only:
-    /// - For a cross requirer the leaf is that target's sys-root
-    ///   package, `cross-<target>-<libc>-devel` with libc `glibc` or
-    ///   `newlib`. The bare-metal `-elf` spelling (the measured
-    ///   family is riscv64-elf) spells the target with a trailing
-    ///   `-elf` component the sys-root packages drop (riscv64-elf
-    ///   pairs with riscv64); the strip mirrors that leaf-side
-    ///   spelling, so it applies by spelling, not by measured
-    ///   family, and `-none` is never stripped — the sys-root
-    ///   packages keep it in the target
-    ///   (`cross-arm-none-newlib-devel`), so an `arm` leaf never
-    ///   pairs with an `arm-none` requirer. The `-elf` spelling is
-    ///   the newlib toolchain, so for `-elf` requirers the libc is
-    ///   part of the pair: the stripped form credits only a newlib
-    ///   leaf, and `cross-riscv64-elf-gcc13` on
-    ///   `cross-riscv64-glibc-devel` keeps firing. A requirer name
-    ///   without the `-elf` spelling carries no libc component, so
-    ///   its matching is on the target alone and either libc leaf
-    ///   on that target credits: `cross-riscv64-gcc13` on
-    ///   `cross-riscv64-newlib-devel` stays silent alongside its
-    ///   glibc leaf. Both libc spellings occur among the
-    ///   non-`-elf` families (glibc for the Linux targets, newlib
-    ///   for amdgcn, arm-none, nvptx and rx), so the target alone
-    ///   is the decidable predicate there; the collision is pinned
-    ///   by `devel_dependency_cross_family_non_elf_libc_collision_is_silent`.
-    /// - MinGW requirers pair only with the same bitness family's
-    ///   sys-root leaves: `<bitness>-headers` and
-    ///   `<bitness>-winpthreads-devel`.
+    /// - Cross: `cross-<target>-<libc>-devel`, libc `glibc`/`newlib`.
+    ///   Bare-metal `-elf` strips (newlib only); `-none` never does.
+    ///   Without `-elf`, match on target alone, either libc.
+    /// - MinGW: same-bitness `<bitness>-headers` /
+    ///   `<bitness>-winpthreads-devel` only.
     ///
-    /// Everything else keeps firing: any other same-target devel
-    /// match (a library's `-devel`/`-static`, binutils-devel, the
-    /// compiler's own devel package), a runtime package requiring
-    /// its own devel package, a different target's sys-root devel
-    /// package, the wrong libc's sys-root package for an `-elf`
-    /// requirer, a host devel package required by a cross package, a
-    /// cross devel package required by a host package, a cross
-    /// requirer on a MinGW leaf, a MinGW requirer on a cross leaf,
-    /// and the other MinGW bitness.
+    /// Everything else fires: own devel package, wrong target/libc,
+    /// host/cross boundary, MinGW cross-bitness.
     fn credits(&self, leaf: &str) -> bool {
         match self {
             FamilyRequirer::Cross { target, libc } => {
@@ -1508,10 +1436,8 @@ impl TagsCheck {
             && crate::spellcheck::spellcheckable_language(lang)
         {
             let found = checker.check(summary, &pkg.name, ignored);
-            // Deferred: the verdict waits for `after_checks`, where
-            // the sibling program, library-stem and source-name credits are judged
-            // (plusky/rpmcrab#1481, #1527); emitting here would credit only
-            // the packages already checked, in run order.
+            // Deferred to `after_checks` sibling credits
+            // (#1481, #1527); emitting now credits run order only.
             for (word, suggestions) in found {
                 let sug = if suggestions.is_empty() {
                     String::new()
@@ -1672,8 +1598,7 @@ impl TagsCheck {
             && crate::spellcheck::spellcheckable_language(lang)
         {
             let found = checker.check(description, &pkg.name, ignored);
-            // Deferred, as in `check_summary`: the verdict waits for
-            // `after_checks` and its sibling program, library-stem and source-name credits.
+            // Deferred to `after_checks` sibling credits.
             for (word, suggestions) in found {
                 let sug = if suggestions.is_empty() {
                     String::new()
@@ -2797,12 +2722,9 @@ mod tests {
             .as_secs() as i64
     }
 
-    /// The #126 fix, comparison half: 1h ahead of now is a timezone artifact,
-    /// so the rolled-back comparison stays quiet through the real emission path.
-    /// The positive control shares the emission code path: the same fixture
-    /// patched 30h ahead must emit exactly one changelog-time-in-future. If
-    /// the emission branch ever dies, the control fails instead of the quiet
-    /// assertion passing vacuously.
+    /// #126, comparison half: 1h ahead is a timezone artifact and
+    /// stays quiet; the 30h-ahead control must fire, so a dead
+    /// emission branch fails instead of passing vacuously.
     #[test]
     fn changelog_one_hour_ahead_emits_nothing() {
         let (_tmp, tmp) = patch_changelog_time("w6-tmpfiles-1.0-1.noarch.rpm", wall_now() + 3600);
@@ -2825,8 +2747,7 @@ mod tests {
         assert_eq!(hits.len(), 1, "positive control failed: {hits:?}");
     }
 
-    /// The #126 fix, detail half: the emitted finding pins name, level and the
-    /// rolled-back date. 30h ahead fires; the detail is the timestamp minus 26h.
+    /// #126, detail half: name, level, rolled-back date pinned.
     #[test]
     fn changelog_time_in_future_pins_name_level_and_detail() {
         let first = wall_now() + 30 * 3600;
@@ -3078,7 +2999,7 @@ mod tests {
             range_compare(&obs, &prov),
             "unversioned obsoletes must match"
         );
-        // Provides: higher = 1.6.1, Obsoletes: higher <= 2.0 -> match (range covers package)
+        // Provides = 1.6.1, Obsoletes <= 2.0: range covers, match.
         let prov = DepInfo {
             name: "higher".to_string(),
             flags: RPMSENSE_EQUAL,
@@ -3676,7 +3597,7 @@ mod tests {
 
     #[test]
     fn invalid_license_spellcheck_matches_upstream_example() {
-        // The #818 reporter's own example: "Apache 2" should point at Apache-2.0.
+        // #818: "Apache 2" should point at Apache-2.0.
         let results = license_findings("Apache 2");
         assert_eq!(
             results
@@ -5196,8 +5117,7 @@ mod tests {
     /// catch a re-add.
     #[test]
     fn killed_devel_package_with_non_devel_group_stays_absent() {
-        // tags-group-devel is grouped as System/Libraries; the old emission fired
-        // on exactly this shape.
+        // tags-group-devel is System/Libraries; old emission fired here.
         let (_tmp, pkg) = fixture_pkg("tags-group-devel-1.0-1.noarch.rpm");
         let results = run_check(&pkg);
         assert!(

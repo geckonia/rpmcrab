@@ -1,44 +1,29 @@
-//! `PythonCheck` — Python packaging checks.
-//!
-//! Ported from `rpmlint/checks/PythonCheck.py`. Findings:
+//! `PythonCheck` — Python packaging, ported from `PythonCheck.py`:
 //! `python-doc-in-package`, `python-sphinx-doctrees-leftover`,
 //! `python-egg-info-distutils-style`, `python-tests-in-site-packages`,
 //! `python-doc-in-site-packages`, `python-src-in-site-packages`,
 //! `python-pyc-multiple-versions`, `python-missing-require`,
 //! `python-leftover-require`.
 //!
-//! The require/metadata coherence tags — `python-unflavoured-require`,
+//! The require/metadata coherence tags are crab-only (#1024,
+//! ledgered): `python-unflavoured-require`,
 //! `python-dist-info-version-mismatch`,
 //! `python-require-floor-below-metadata`,
-//! `python-require-unversioned-despite-metadata-floor` and
-//! `python-require-upper-bound-contradicts-metadata`, plus the
-//! `python-missing-require` satisfaction changes they ride on — are
-//! crab-only (#1024, ledgered in
-//! `data/divergences/PythonCheck.toml`): the package's own
-//! `python3.Xdist()` Provides satisfy its declared requirements, a
-//! requirement met only by a bare `python-<name>` Require is reported
-//! under its own tag, the shipped dist-info version is compared against
-//! the RPM version under PEP 440, and an RPM Require that carries
-//! no version, or whose floor sits below the floor the shipped
-//! metadata declares, is reported under its own tag.
+//! `python-require-unversioned-despite-metadata-floor`,
+//! `python-require-upper-bound-contradicts-metadata`. Own
+//! `python3.Xdist()` Provides satisfy declared
+//! requirements; a bare `python-<name>` satisfaction, dist-info vs
+//! RPM version (PEP 440), unversioned and below-floor Requires each
+//! report under their own tag.
 //!
-//! Requirement metadata is read from `egg-info/requires.txt` or
-//! `dist-info/METADATA` natively (no `importlib.metadata`); environment
-//! markers are evaluated for the common `python_version` / `sys_platform`
-//! cases.
-//!
-//! `python-leftover-require` is computed once per package over the
-//! union of all its dist-infos and resolved after the whole run has
-//! been checked: a leftover is suppressed when the package's shipped
-//! code provably imports the dependency — an exact dotted module
-//! path, with string literals, comments and `/usr/share/doc`
-//! examples not counting as code — and a package shipping no
-//! Python code never produces one. A requirement the package's
-//! own metadata declares under a named extra also counts as declared
-//! once that extra is requested, so an RPM Require for it is not a
-//! leftover even though the marker does not hold with no extra
-//! requested (deliberate divergence from the reference, ledgered in
-//! `data/divergences/PythonCheck.toml`).
+//! Metadata reads natively from `egg-info/requires.txt` or
+//! `dist-info/METADATA`; markers evaluate for `python_version` /
+//! `sys_platform`. `python-leftover-require` resolves after the run
+//! over all dist-infos: suppressed when shipped code provably
+//! imports the dependency (exact dotted path; literals, comments
+//! and doc examples don't count), never for a package shipping no
+//! Python code. A requirement declared under a requested extra
+//! counts as declared (ledgered divergence).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

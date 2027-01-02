@@ -55,46 +55,9 @@ enum CrcOutcome {
     Unreadable(String),
 }
 
-/// Read one entry of the CRC pass into `sink`, capped at
-/// `MAX_ENTRY_BYTES + 1` inflated bytes, opening it by its
-/// central-directory position (`by_index`) rather than by name.
-///
-/// Positional opening is what makes the pass exact:
-///
-/// - A legacy-encoded name (cp437 without the UTF-8 flag) decodes to a
-///   string that does not re-encode to the raw central-directory
-///   bytes, so a by-name lookup cannot address the entry at all.
-/// - Two distinct raw names can decode to the same string (the same
-///   name stored once as cp437 bytes and once as UTF-8 bytes); a
-///   by-name lookup re-encodes the decoded string and resolves both
-///   positions to the one raw entry matching it, so that entry would
-///   be verified twice and the other never.
-/// - A name that fails to decode has no by-name address at all.
-///
-/// The reference's `testzip()` likewise reaches its entries by walking
-/// `filelist` in central-directory order. `name` is kept only as the
-/// identifier a failure is reported under. (Entries sharing the exact
-/// same raw name are collapsed into one position by the zip reader
-/// itself, before this pass runs.)
-///
-/// The read happens inside this call rather than returning the opened
-/// entry: a returned `ZipFile` would keep the archive borrowed while
-/// the caller works through the entries, which the borrow checker
-/// rejects (NLL problem case 3).
-///
-/// A password-protected entry surfaces as
-/// `UnsupportedArchive(PASSWORD_REQUIRED)` (zip 9 reports it at open,
-/// not at read); like the reference's `RuntimeError` path it aborts
-/// the file instead of naming an entry. An entry whose compression
-/// method the reader cannot inflate aborts the file the same way:
-/// since lazy decompression that failure surfaces on first read and
-/// is mapped below, while `map_open_error` keeps the open-time
-/// branch for readers that still fail at open.
-/// Whether a read-time io error is the lazy-decompression form of an
-/// unsupported compression method: kind `Unsupported` carrying zip's
-/// own "compression method not supported: {id}" text. Any other
-/// `Unsupported` source falls through to the caller's bad-entry
-/// outcome instead of downgrading to unable-to-read (issue #1425).
+/// Whether a read error is lazy decompression hitting an
+/// unsupported method (`Unsupported`, zip's own text). Other
+/// `Unsupported` sources fall through to bad-entry.
 fn is_unsupported_compression(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::Unsupported
         && e.to_string()
@@ -102,6 +65,18 @@ fn is_unsupported_compression(e: &std::io::Error) -> bool {
             .is_some_and(|id| !id.is_empty())
 }
 
+/// Read one CRC-pass entry into `sink`, capped at
+/// `MAX_ENTRY_BYTES + 1`, opened by central-directory position.
+///
+/// Positional opening is exact: legacy-encoded names don't
+/// re-encode to raw bytes, distinct raw names can decode alike,
+/// undecodable names have no by-name address. The reference walks
+/// `filelist` in directory order likewise. `name` only labels
+/// failures; exact raw-name duplicates collapse in the reader.
+///
+/// The read stays in this call: a returned `ZipFile` would borrow
+/// the archive across the caller's loop. Password-protected and
+/// uninflatable entries abort the file, as the reference does.
 fn read_entry(
     archive: &mut ZipArchive<File>,
     index: usize,
@@ -110,7 +85,7 @@ fn read_entry(
 ) -> Result<std::io::Result<usize>, CrcOutcome> {
     match archive.by_index(index) {
         Ok(entry) => {
-            // zip 9.1 instantiates decompressors lazily, so an
+            // The zip reader instantiates decompressors lazily, so an
             // unsupported compression method no longer fails at open:
             // it surfaces on first read as an Unsupported-kind io
             // error carrying zip's own "compression method not
@@ -426,7 +401,7 @@ mod tests {
             archive.write_all(data).unwrap();
         }
         if let Some(text) = manifest {
-            // zip 8 defaults FileOptions to deflate; the manifest must stay stored.
+            // zip 8 defaults to deflate; manifest must stay stored.
             let options =
                 SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             archive.start_file("META-INF/MANIFEST.MF", options).unwrap();
@@ -704,8 +679,8 @@ mod tests {
 
     #[test]
     fn check_binary_entry_point_reports_bad_crc() {
-        // Kills the neutered-`check_binary` mutant: the glue (name filter +
-        // `path.is_file()` + iteration) must run for the finding to reach `Filter`.
+        // Kills the neutered-`check_binary` mutant: the glue must
+        // run for the finding to reach `Filter`.
         let dir = tempfile::tempdir().unwrap();
         let mut bytes = build_zip(
             &[("a.txt", b"hello world", zip::CompressionMethod::Stored)],

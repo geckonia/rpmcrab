@@ -1,72 +1,33 @@
-//! `SharedLibraryPolicyCheck` — shared library packaging policy.
-//!
-//! Ported from `rpmlint/checks/SharedLibraryPolicyCheck.py`. Findings:
-//! `shlib-policy-missing-lib`, `readelf-failed`, `shlib-unversioned-lib`,
-//! `shlib-fixed-dependency`, `shlib-policy-excessive-dependency`,
-//! `shlib-policy-obsoletes-sibling`, `shlib-policy-etc-payload`,
-//! `shlib-policy-truncated-soname-path`,
+//! `SharedLibraryPolicyCheck` — shared library packaging policy,
+//! ported from `SharedLibraryPolicyCheck.py`: `shlib-policy-missing-lib`,
+//! `readelf-failed`, `shlib-unversioned-lib`, `shlib-fixed-dependency`,
+//! `shlib-policy-excessive-dependency`, `shlib-policy-obsoletes-sibling`,
+//! `shlib-policy-etc-payload`, `shlib-policy-truncated-soname-path`,
 //! `shlib-policy-wrong-library-version`.
 //!
-//! One deliberate divergence in an existing finding:
-//! `shlib-policy-excessive-dependency` is not charged for a SONAME that
-//! no file in the package links against when one of the shipped library
-//! files imports the dynamic loader and embeds that exact SONAME - the
-//! dlopen-shim shape (a library reimplementing another and loading it by
-//! name at runtime, e.g. sdl2-compat, libusb-compat). The reference
-//! charges it: its walk collects only DT_NEEDED entries, so a runtime
-//! load is invisible to it. See the ledger entry.
+//! Divergence (ledgered): excessive-dependency is not charged for a
+//! SONAME no shipped file links against when a shipped library
+//! imports the loader and embeds it (dlopen shim); the reference
+//! collects only DT_NEEDED.
 //!
-//! One finding has no reference counterpart: `shlib-devel-unversioned-requires`
-//! (Warning). The shared library packaging policy asks a library `-devel`
-//! package to require its shared library package with a version constraint.
-//! The pairing is cross-package: `check_binary` records every binary package
-//! and `after_checks` groups the records by source package (`SOURCERPM`);
-//! packages built from different sources never pair, however their names
-//! look. A sibling is a package in the same source set whose name matches
-//! the policy naming scheme (`lib<name><number>`, a `-32bit`/`-64bit` suffix
-//! normalised away) and that ships a versioned shared library file
-//! (`.so.<number>`). The `-devel` package paired with it is
-//! `lib<name><number>-devel` or `lib<name>-devel`. The finding fires on the
-//! `-devel` package when none of its requires names the sibling — under the
-//! sibling's own name or one of its `lib`-prefixed non-SONAME provides
-//! names — with a version relation. SONAME provides (`libfoo.so.1()(64bit)`) never count:
-//! they are the automatic file dependencies, not the package pairing.
-//! Sibling candidates are grouped by their normalised base: the base
-//! package and its `-32bit`/`-64bit` flavours (`libfoo1`,
-//! `libfoo1-32bit`) form one group, a versioned require naming any member
-//! satisfies the whole group (a `-devel` package must not be made to drag
-//! in the 32-bit flavour), and the check emits at most one finding per
-//! (`-devel`, group), naming the group's canonical base name.
-//! Rich (boolean) requires are read through their leaves: a leaf naming the
-//! sibling with a version relation satisfies the rule, a bare leaf does not.
+//! `shlib-devel-unversioned-requires` (W, crab-only): a library
+//! `-devel` must require its library package versioned. Pairing is
+//! by source (`SOURCERPM`), scheme naming (`lib<name><number>`,
+//! `-32bit`/`-64bit` normalised), sibling shipping a versioned
+//! library. Fires when no versioned require names the sibling, by
+//! name or `lib`-prefixed non-SONAME provides; SONAME provides
+//! never count. Flavours are one group, one finding per group;
+//! rich requires read through leaves.
 //!
-//! One more finding has no reference counterpart:
-//! `shlib-policy-wrong-library-version` (Error). A versioned shared
-//! library package's own library files must be versioned and carry
-//! a DT_SONAME: a bare `.so` regular ELF file, or a versioned file
-//! with no DT_SONAME (the libiio.so.0 shape: built NO_SONAME and
-//! shipped in libiio1), fires. The filename version is not compared
-//! against the package number: the real file is commonly named for
-//! the release version while the SONAME carries the generation
-//! (libFcitx5Config.so.5.1.23 under SONAME libFcitx5Config.so.6 in
-//! libFcitx5Config6, libdolphinvcs.so.26.12.0 in libdolphinvcs6,
-//! libHYPRE.so.3.1.0 in libHYPRE301), and the package number itself
-//! may encode a product version rather than the SONAME generation.
-//! A SONAME that mismatches the package name stays with
-//! `shlib-policy-name-error`. The scan is deliberately narrow: only
-//! scheme-named library packages, only files whose library stem
-//! equals the package stem, and %ghost entries and debug paths stay
-//! quiet.
+//! `shlib-policy-wrong-library-version` (E, crab-only): a versioned
+//! library package's files must be versioned with DT_SONAME; bare
+//! `.so` or missing SONAME fires. Filename version is not compared
+//! with the package number. Narrow: scheme names, matching stem,
+//! `%ghost`/debug quiet.
 //!
-//! `shlib-fixed-dependency` is likewise deferred: a versioned library
-//! package pinning a dependency at `=` is version lockstep, not a policy
-//! violation, when the pinned name resolves within the run to a package
-//! built from the same source RPM. `check_binary` captures each candidate
-//! and `after_checks` resolves it against the run's provider index (exact
-//! name, then provides — which also covers arch-qualified names like
-//! `libdnf5_2(x86-64)` and virtuals like `gio-branding`); a candidate with
-//! no provider in the run, or no same-source provider, still fires, so
-//! single-package runs are unchanged.
+//! `shlib-fixed-dependency` defers when the `=`-pinned name
+//! resolves in-run to a same-source package (lockstep), by exact
+//! name then provides; no provider still fires.
 
 use std::collections::{HashMap, HashSet};
 
@@ -747,23 +708,14 @@ impl Check for SharedLibraryPolicyCheck {
             }
         }
 
-        // A versioned library package ships nothing but the libraries
-        // themselves: payload under /etc (or its vendor-default
-        // counterpart /usr/etc) is shipped identically by the sibling
-        // package for the next SONAME generation, and the two conflict
-        // at file level. Directory entries are shared by design and
-        // %ghost entries are not shipped payload, so only
-        // non-directory, non-ghost entries are candidates. Two shapes stay quiet:
-        // a scheme-shaped name on a package shipping no versioned
-        // library is not a SONAME generation, and a file named after
-        // the package itself (or its lib-stem) belongs to this
-        // generation — the next generation's package has a different
-        // name and ships a differently-named file.
-        // The finding itself is deferred to `after_checks`: the
-        // conflict the Warning describes materialises only when a
-        // sibling SONAME generation ships the same path, which a
-        // single package's payload cannot show. A lone generation
-        // shipping /etc payload stays quiet.
+        // A versioned library package ships only libraries:
+        // /etc and /usr/etc payload conflicts with the next
+        // SONAME generation.
+        // Directories and %ghost entries are not candidates. Quiet:
+        // scheme name shipping no versioned library, and files named
+        // after the package or its lib-stem. Deferred to
+        // `after_checks`: the conflict needs a sibling generation
+        // shipping the same path; a lone generation stays quiet.
         if is_match(&self.re_soname_pkg, &pkg.name)
             && self.ships_versioned_library(pkg)
             && let Some((stem, number)) = soname_package_parts(&self.re_soname_pkg, &pkg.name)
@@ -982,9 +934,8 @@ impl Check for SharedLibraryPolicyCheck {
                     continue;
                 }
                 if dep.flags & (RPMSENSE_GREATER | RPMSENSE_EQUAL) == RPMSENSE_EQUAL {
-                    // Like the reference's formatRequire: `name`, a space, the
-                    // operator from the flags, a space, then the EVR — which may
-                    // be empty, leaving the trailing space.
+                    // formatRequire shape: name, operator, EVR
+                    // (possibly empty, trailing space kept).
                     let mut op = String::new();
                     if dep.flags & RPMSENSE_LESS != 0 {
                         op.push('<');
@@ -2071,10 +2022,8 @@ mod tests {
 
     #[test]
     fn excessive_dependency_credits_dlopen_shim() {
-        // The shipped library loads libbar.so.2 by name at runtime: it
-        // imports the dynamic loader, embeds the exact SONAME, and
-        // nothing in the package has a DT_NEEDED entry for it. The explicit require is
-        // the library's own runtime dependency, not an excessive one.
+        // Dlopen shim: imports the loader, embeds the SONAME, no
+        // DT_NEEDED. The require is its own runtime dependency.
         let lib = loader_elf(
             Some("libfoo.so"),
             &["libc.so.6"],

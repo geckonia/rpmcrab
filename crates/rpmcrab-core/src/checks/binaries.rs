@@ -1,11 +1,7 @@
-//! `BinariesCheck`: ELF binary validation, ported from rpmlint's `BinariesCheck.py`.
-//!
-//! Covers the reference's `add_info` call sites: ELF section/header analysis
-//! via `goblin`, dependency analysis via `goblin`, DWARF producer extraction
-//! via `gimli`, forbidden functions via `strings`, and archive analysis via
-//! `ar`.
-//!
-//! Deliberate gaps are ledgered in `tests/parity/divergences.toml`.
+//! `BinariesCheck`: ELF validation, ported from `BinariesCheck.py`.
+//! ELF/dependency analysis via `goblin`, DWARF producer via `gimli`,
+//! forbidden functions via `strings`, archives via `ar`. Deliberate
+//! gaps are ledgered in `tests/parity/divergences.toml`.
 
 #![allow(clippy::collapsible_if)]
 
@@ -167,68 +163,34 @@ pub(crate) fn soname_name_match_parts(
         .strip_suffix("-32bit")
         .or_else(|| pkgname.strip_suffix("-64bit"))
         .unwrap_or(pkgname);
-    // A name matches when either limb accepts
-    // it:
+    // A name matches when either limb accepts it:
     //
-    // (A) It equals a name derived from the
-    // SONAME itself, per the SLPP construction:
-    // the stem ('.' folded to '_') plus the
-    // version, glued (libfoo.so.1 -> libfoo1)
-    // or dash-separated (libbz2.so.1 ->
-    // libbz2-1); stem + '-' + soversion when
-    // the SONAME carries a -<pkgversion>
-    // (libgame2-1.9.so.10.0.0 ->
-    // libgame2-1_9-10_0_0). Comparing whole
-    // derived names is what tells a digit that
-    // belongs to the stem (libx11.so.1 ->
-    // libx111) from a longer version run
-    // (libkdecorations3private11 for .so.1,
-    // bsc#1237372).
+    // (A) A name derived from the SONAME (SLPP): stem ('.' -> '_')
+    // plus version, glued (libfoo.so.1 -> libfoo1) or dashed
+    // (libbz2.so.1 -> libbz2-1); stem + '-' + soversion when the
+    // SONAME carries -<pkgversion> (libgame2-1.9.so.10.0.0 ->
+    // libgame2-1_9-10_0_0). Whole-name comparison tells a stem digit
+    // (libx11.so.1 -> libx111) from a longer version run
+    // (libkdecorations3private11 for .so.1, bsc#1237372).
     //
-    // (B) It ends with the expected suffix at a
-    // non-digit boundary: the trailing version
-    // run matches as a whole, but the stem is
-    // not policed. A package legitimately ships
-    // libraries whose stems its name does not
-    // derive from (libopenssl3 ships
-    // libssl.so.3, libicu73 ships
-    // libicuuc.so.73), and the reference stays
-    // quiet there.
+    // (B) The expected suffix at a non-digit boundary; the stem is
+    // not policed. libopenssl3 ships libssl.so.3 and libicu73 ships
+    // libicuuc.so.73 legitimately; the reference stays quiet.
     //
-    // Both limbs are tried on the name as-is and
-    // once more with a trailing
-    // -<letters><digits> flavour segment
-    // (libgfortran5-gcc15, libnetcdf22-openmpi5)
-    // stripped: the version sits before the
-    // flavour tail, which is not part of the
-    // name.
+    // Both limbs also try stripping a trailing -<letters><digits>
+    // flavour segment (libgfortran5-gcc15): the version sits before
+    // the flavour tail.
     //
-    // Two further derived forms are credited on
-    // limb A only (the stripped or reduced name
-    // must equal a SONAME-derived name exactly;
-    // limb B's stem-blind suffix is not enough):
+    // Limb A only, exact derived-name equality:
     //
-    // (C) A trailing flavour segment of letters
-    // only (-opencl, -mini, -dummy): the same
-    // flavour shape as above with no digit in
-    // the tail (libarmnn36-opencl ships
-    // libarmnn.so.36, libuna1-mini ships
-    // libuna.so.1). Limb A only, so a name whose
-    // own stem merely ends in the version
-    // (libqt5-qtwebengine for libQt5WebEngine.so.5)
-    // still fires.
+    // (C) A letters-only flavour segment (-opencl, -mini, -dummy):
+    // libarmnn36-opencl ships libarmnn.so.36. A stem merely ending
+    // in the version (libqt5-qtwebengine) still fires.
     //
-    // (D) A SONAME version whose trailing
-    // components are all zero, with the zeros
-    // elided: libprotobuf.so.3.21.12.0 is
-    // packaged as libprotobuf3_21_12 and
-    // libCppMicroServices.so.4.0.0 as
-    // libCppMicroServices4. A dropped zero
-    // carries no ABI discrimination — any
-    // non-zero change to the elided components
-    // re-fires — while a partially elided form
-    // (libfoo4_0 for libfoo.so.4.0.0) still
-    // fires.
+    // (D) Trailing zero version components elided: libprotobuf.so.
+    // 3.21.12.0 as libprotobuf3_21_12, libCppMicroServices.so.4.0.0
+    // as libCppMicroServices4. Partial elision (libfoo4_0 for
+    // libfoo.so.4.0.0) still fires.
     let stem = match soname.split_once(".so") {
         Some((head, _)) => head,
         None => soname,
@@ -1642,18 +1604,14 @@ impl ReadelfInfo {
     }
 }
 
-/// True when the ELF was produced by the Rust toolchain. No single
-/// signal survives every strip level, so several are combined:
-/// `.rustc` section (only rustc emits it; gone after any strip),
-/// Rust runtime symbols, `.debug_gdb_scripts` containing "rust" as a
-/// token component (rustc's GDB pretty-printer hook; gone after `strip -g`), and
-/// `.rodata` containing `panicked at` (rustc's panic location format,
-/// which survives even a full strip). Conservative on purpose: an
-/// unrecognized binary is treated as C, so a missed detection only
-/// keeps the current behavior.
-/// A Rust toolchain symbol: runtime entry points, never emitted for
-/// C/C++ code. `_ZN` alone is not enough (Itanium C++ mangling shares
-/// the prefix), so only unambiguous Rust runtime names count here.
+/// True when the ELF was produced by the Rust toolchain. Signals are
+/// combined, none surviving every strip level: `.rustc` section,
+/// Rust runtime symbols, `.debug_gdb_scripts` naming rust, and
+/// `.rodata` containing `panicked at` (survives a full strip).
+/// Conservative: unrecognized means C, so a miss only keeps current
+/// behaviour.
+/// A Rust runtime symbol. `_ZN` alone is Itanium C++ mangling too,
+/// so only unambiguous Rust runtime names count.
 fn is_rust_symbol(name: &str) -> bool {
     // Strip a @VERSION suffix like is_fortify_symbol does: .dynsym names
     // may carry one, and the base name is what identifies the runtime.
@@ -2059,10 +2017,9 @@ struct VendoredCrate {
     /// The crate version from `.dep-v0`, build metadata included
     /// (e.g. `2.1.0+zstd.1.5.7`).
     crate_version: String,
-    /// The C library's version, where the map names a source for it:
-    /// a standalone version string embedded in the binary (sqlite) or
-    /// the crate version's build metadata (zstd, openssl-src, libgit2). `None` where the
-    /// map has no source (aws-lc, libssh2, onig_sys).
+    /// The C library's version, where the map names a source: an
+    /// embedded version string (sqlite) or crate build metadata
+    /// (zstd, openssl-src, libgit2). `None` otherwise.
     c_version: Option<String>,
     /// The map entry's witness bytes occur in the file: the C code is
     /// linked into this binary, not merely resolved in its crate
@@ -4897,15 +4854,11 @@ fn is_fortify_symbol(name: &str) -> bool {
     base.starts_with("__") && base.ends_with("_chk")
 }
 
-/// A pure dynamic-loader shim: every undefined function import is a
-/// dynamic-loader entry point (`dlopen`, `dlsym`, `dlclose`, `dlerror`,
-/// `dladdr`) or CRT boilerplate (`__cxa_finalize`, `_ITM_*`,
-/// `__gmon_start__`). Such a binary only forwards calls into libraries
-/// loaded at runtime; it implements no logic of its own and therefore has
-/// no stack buffers for `-fstack-protector` to protect. `missing-stack-protector`
-/// stays quiet for these. A binary with no undefined imports at all (e.g.
-/// static) is not a shim. Symbol names may carry a `@VERSION` suffix in
-/// `.dynsym`; strip it before matching.
+/// A pure dynamic-loader shim: every undefined import is a loader
+/// entry point (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`)
+/// or CRT boilerplate. It only forwards into runtime-loaded
+/// libraries, so `missing-stack-protector` stays quiet. No undefined
+/// imports (static) is not a shim. Strip `@VERSION` suffixes first.
 fn is_pure_loader_shim(undefined_functions: &[String]) -> bool {
     // No undefined imports at all (e.g. a static binary) is not a shim:
     // it has real code, just no external calls.
@@ -5699,44 +5652,23 @@ fn usr_share_binary_is_foreign_target(pkgfile: &PkgFile, arch: &str) -> bool {
     }
 }
 
-/// Whether a binary-class file in a noarch package is a GRUB module:
-/// an `ET_REL` object for a host machine carrying GRUB's
-/// `.module_license` ABI section and not defining the `grub_main`
-/// entry point. A GRUB module is loadable only inside GRUB itself --
-/// it is the bootloader's payload, not host code -- so the
-/// foreign-target gate's host-machine rule, which guards runnable
-/// and linkable host binaries, does not reach it: a module is
-/// neither. The signature is the measured one over the grub2
-/// family's 2,682 module files in the Factory corpus: every module,
-/// the final `.mod` files and the debug packages' `.module`
-/// intermediates alike, is a host-machine relocatable carrying
-/// `.module_license`, the ABI section GRUB's build stamps into each
-/// module object. The sibling ABI sections cannot serve: `.modname`
-/// and `.moddeps` are added only when a module is finalised (the
-/// debug intermediates carry neither), and `.moddeps` is present
-/// only on modules that have dependencies. GRUB's linked kernel
-/// images are the one other relocatable output carrying the
-/// section -- the EFI platform kernels are ET_REL -- and they
-/// define `grub_main`, which no module defines, so a file defining
-/// it keeps firing; so do the ET_EXEC core images, the section-less
-/// intermediate objects (efiemu's) and an ordinary host `.o`, which
-/// carries no GRUB section at all. The exemption takes the full
-/// signature from the payload bytes; a file that cannot be read or
-/// parsed keeps firing.
+/// Whether a noarch binary-class file is a GRUB module: a host
+/// `ET_REL` object carrying `.module_license` and not defining
+/// `grub_main`. It loads only inside GRUB, so the foreign-target
+/// host-machine rule does not reach it. The signature is measured
+/// over the grub2 corpus (`.mod` finals and `.module` intermediates
+/// alike); `.modname`/`.moddeps` cannot serve, being added only at
+/// finalisation or only on modules with dependencies. EFI kernels
+/// define `grub_main` and keep firing, as do ET_EXEC images,
+/// section-less intermediates, ordinary host `.o` files, and files
+/// that cannot be read or parsed.
 ///
-/// The signature's parts are exact, not nominal: the license
-/// section must be a `PROGBITS` section with content (the stamp
-/// GRUB's build emits carries the licence string), and the
-/// not-defining test must be decidable -- it reads the symbol
-/// table, so a file with no `SHT_SYMTAB` fails closed and keeps
-/// firing, with one exception: an object carrying no executable
-/// content at all cannot define an entry point, symtab or not.
-/// The corpus's three symtab-less modules (the `all_video`
-/// aggregators and `linuxefi`) are that shape -- link-only modules
-/// whose `.text` is empty. A defined `grub_main` is recognised in
-/// the symtab and the dynsym alike, under its plain name and under
-/// a versioned spelling (`grub_main@...`); an undefined import of
-/// the name is not a definition and does not block the credit.
+/// Exact parts: the license section is `PROGBITS` with content; the
+/// not-defining test reads the symbol table, so no `SHT_SYMTAB`
+/// fails closed — except an object with no executable content,
+/// which cannot define an entry point. `grub_main` counts defined
+/// in symtab or dynsym, plain or versioned; an undefined import
+/// does not block the credit.
 fn noarch_binary_is_grub_module(pkgfile: &PkgFile) -> bool {
     let Ok(data) = std::fs::read(&pkgfile.path) else {
         return false;
@@ -7056,15 +6988,11 @@ impl BinariesCheck {
             if self
                 .pie_exec_regexes
                 .get_or_init(|| {
-                    // The reference matches each PieExecutables pattern with
-                    // `regex.fullmatch(bin_name)`, so anchor the compiled patterns:
-                    // an unanchored search would also charge paths that merely
-                    // contain a listed name (e.g. /usr/bin/ssh-authorized-keys
-                    // containing /usr/bin/ssh, or /usr/bin/susedialog containing
-                    // /usr/bin/su) at error severity instead of the suggestion.
-                    // `\A`/`\z` rather than `^`/`$`: `\A` and `\z` always anchor to
-                    // the whole path, regardless of multiline mode. An embedded `(?m)`
-                    // stays scoped to its group and never loosens the anchors.
+                    // Anchor PieExecutables patterns (`fullmatch` in
+                    // the reference): an unanchored search would
+                    // charge /usr/bin/ssh-authorized-keys as
+                    // /usr/bin/ssh. `\A`/`\z`, not `^`/`$`, so
+                    // multiline mode cannot loosen the anchors.
                     self.pie_exec_patterns
                         .iter()
                         .filter_map(|r| Regex::new(&format!(r"\A(?:{r})\z")).ok())
@@ -7232,8 +7160,8 @@ impl BinariesCheck {
         if !self.is_archive {
             return;
         }
-        // GHC archives carry no .text; skip them.
-        // (The reference checks comment sections; we approximate via readelf -p .comment.)
+        // GHC archives carry no .text; skip them (approximated via
+        // readelf -p .comment, where the reference reads sections).
         let stem = Path::new(&pkgfile.name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -7246,17 +7174,11 @@ impl BinariesCheck {
         {
             return;
         }
-        // The finding charges an archive built with LTO but without
-        // -ffat-lto-objects, so candidacy requires LTO content among
-        // the members: a `.gnu.lto_.` or `.gnu.debuglto_.` section
-        // (GCC), an LTO marker symbol (`__gnu_lto_v1` /
-        // `__gnu_lto_slim`, exact or dot-suffixed), or an `.llvmbc` embedded-bitcode
-        // section (LLVM) in an ELF member. An archive
-        // whose ELF members carry no LTO content -- a plain library of
-        // data-only objects, such as the GUID libraries wine ships for
-        // its Unix side -- has no text to miss. Members in other object
-        // formats neither confer nor block candidacy (see
-        // `parse_archive`): the ELF members decide.
+        // Candidacy requires LTO content among the members: a
+        // `.gnu.lto_.`/`.gnu.debuglto_.` section, an LTO marker
+        // symbol, or an `.llvmbc` section in an ELF member. A plain
+        // data-only archive (wine's GUID libraries) has no text to
+        // miss. Non-ELF members neither confer nor block candidacy.
         let has_lto_content = info
             .sections
             .iter()
@@ -20973,8 +20895,8 @@ description = "explicit priority string bypasses the system crypto policy"
 
     #[test]
     fn non_executable_shlib_stays_quiet() {
-        // shared-library-not-executable was deliberately dropped (upstream rpmlint#596):
-        // a 0644 shared library must stay quiet through the full emission path.
+        // shared-library-not-executable was dropped (rpmlint#596):
+        // a 0644 shared library must stay quiet.
         let dir = tempfile::TempDir::new().expect("tmpdir");
         let rpm_path = fixture_path("rpmcrab-binaries-fixture-1.0-1.aarch64.rpm");
         let mut pkg =
@@ -28101,11 +28023,9 @@ description = "explicit priority string bypasses the system crypto policy"
             "findings must be identical under 1-thread and 4-thread pre-pass"
         );
     }
-    /// Negative pins for the deleted autobuild-redundant findings
-    /// (`executable-in-library-package`, `non-versioned-file-in-library-package`):
-    /// the fixture carries a real shared library plus an executable and an
-    /// unversioned data file -- the shape that fired pre-removal -- so
-    /// re-adding either emission fails here under plain `cargo test`.
+    /// Negative pins for the deleted autobuild-redundant findings:
+    /// the fixture shape fired pre-removal, so re-adding either
+    /// emission fails here.
     #[test]
     fn killed_library_package_findings_stay_absent() {
         let dir = tempfile::tempdir().expect("tmpdir");

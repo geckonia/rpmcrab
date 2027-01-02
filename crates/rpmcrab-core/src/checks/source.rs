@@ -2830,11 +2830,9 @@ pub(crate) mod prebuilt {
             .collect::<Result<Vec<char>, _>>()
             .ok()
     }
-    /// Whether an archive member is outside the bidi scan: a `.git`
-    /// path component, a `.desktop` or `.txt` suffix, a `Changelog`
-    /// or `NEWS` basename, case-folded (with or without a dotted suffix), or one
-    /// of the excluded text formats (`.po`, `.tex`, `.html`, `.htm`,
-    /// `.roff`).
+    /// Whether a member is outside the bidi scan: `.git` component,
+    /// `.desktop`/`.txt` suffix, `Changelog`/`NEWS` basename
+    /// (case-folded), or an excluded text format.
     fn bidi_excluded(name: &str) -> bool {
         if name.split('/').any(|part| part == ".git") {
             return true;
@@ -3099,7 +3097,8 @@ pub(crate) mod prebuilt {
         }
         None
     }
-    /// The member name without one compression suffix (`.gz`, `.xz`, `.zst`, `.zstd`, `.bz2`, case-insensitive), or the name unchanged.
+    /// Member name without one compression suffix (`.gz`, `.xz`,
+    /// `.zst`, `.zstd`, `.bz2`; case-insensitive), else unchanged.
     fn strip_compression_suffix(name: &str) -> &str {
         // ASCII-only lowercasing preserves byte length, so slicing
         // the original name by the stripped length is exact.
@@ -3180,8 +3179,7 @@ fn parse_octal(s: &str) -> Option<u128> {
     let mut value: u128 = 0;
     // An underscore may follow the prefix or a digit, never anything else.
     let mut underscore_ok = after_prefix;
-    // u64: the counter now runs past saturation over the whole string,
-    // so a u32 could overflow (and panic a debug build) on an absurdly long entry.
+    // u64: a u32 could overflow on an absurdly long entry.
     let mut digits = 0u64;
     // Once the magnitude overflows u128 the value saturates, but every
     // remaining digit is still validated: the reference raises ValueError
@@ -3236,82 +3234,82 @@ fn unicode_octal_digit(c: char) -> Option<u32> {
 fn unicode_decimal_value(c: char) -> Option<u32> {
     let c = c as u32;
     let base = match c {
-        0x0030..=0x0039 => 0x0030,    // ASCII
-        0x0660..=0x0669 => 0x0660,    // Arabic-Indic
-        0x06F0..=0x06F9 => 0x06F0,    // Extended Arabic-Indic
-        0x07C0..=0x07C9 => 0x07C0,    // NKo
-        0x0966..=0x096F => 0x0966,    // Devanagari
-        0x09E6..=0x09EF => 0x09E6,    // Bengali
-        0x0A66..=0x0A6F => 0x0A66,    // Gurmukhi
-        0x0AE6..=0x0AEF => 0x0AE6,    // Gujarati
-        0x0B66..=0x0B6F => 0x0B66,    // Oriya
-        0x0BE6..=0x0BEF => 0x0BE6,    // Tamil
-        0x0C66..=0x0C6F => 0x0C66,    // Telugu
-        0x0CE6..=0x0CEF => 0x0CE6,    // Kannada
-        0x0D66..=0x0D6F => 0x0D66,    // Malayalam
-        0x0DE6..=0x0DEF => 0x0DE6,    // Sinhala Lith
-        0x0E50..=0x0E59 => 0x0E50,    // Thai
-        0x0ED0..=0x0ED9 => 0x0ED0,    // Lao
-        0x0F20..=0x0F29 => 0x0F20,    // Tibetan
-        0x1040..=0x1049 => 0x1040,    // Myanmar
-        0x1090..=0x1099 => 0x1090,    // Myanmar Shan
-        0x17E0..=0x17E9 => 0x17E0,    // Khmer
-        0x1810..=0x1819 => 0x1810,    // Mongolian
-        0x1946..=0x194F => 0x1946,    // Limbu
-        0x19D0..=0x19D9 => 0x19D0,    // New Tai Lue
-        0x1A80..=0x1A89 => 0x1A80,    // Tai Tham Hora
-        0x1A90..=0x1A99 => 0x1A90,    // Tai Tham Tham
-        0x1B50..=0x1B59 => 0x1B50,    // Balinese
-        0x1BB0..=0x1BB9 => 0x1BB0,    // Sundanese
-        0x1C40..=0x1C49 => 0x1C40,    // Lepcha
-        0x1C50..=0x1C59 => 0x1C50,    // Ol Chiki
-        0xA620..=0xA629 => 0xA620,    // Vai
-        0xA8D0..=0xA8D9 => 0xA8D0,    // Saurashtra
-        0xA900..=0xA909 => 0xA900,    // Kayah Li
-        0xA9D0..=0xA9D9 => 0xA9D0,    // Javanese
-        0xA9F0..=0xA9F9 => 0xA9F0,    // Myanmar Tai Laing
-        0xAA50..=0xAA59 => 0xAA50,    // Cham
-        0xABF0..=0xABF9 => 0xABF0,    // Meetei Mayek
-        0xFF10..=0xFF19 => 0xFF10,    // Fullwidth
-        0x104A0..=0x104A9 => 0x104A0, // Osmanya
-        0x10D30..=0x10D39 => 0x10D30, // Hanifi Rohingya
-        0x10D40..=0x10D49 => 0x10D40, // Garay
-        0x11066..=0x1106F => 0x11066, // Brahmi
-        0x110F0..=0x110F9 => 0x110F0, // Sora Sompeng
-        0x11136..=0x1113F => 0x11136, // Chakma
-        0x111D0..=0x111D9 => 0x111D0, // Sharada
-        0x112F0..=0x112F9 => 0x112F0, // Khudawadi
-        0x11450..=0x11459 => 0x11450, // Newa
-        0x114D0..=0x114D9 => 0x114D0, // Tirhuta
-        0x11650..=0x11659 => 0x11650, // Modi
-        0x116C0..=0x116C9 => 0x116C0, // Takri
-        0x116D0..=0x116D9 => 0x116D0, // Myanmar Pao
-        0x116DA..=0x116E3 => 0x116DA, // Myanmar Eastern Pwo Karen
-        0x11730..=0x11739 => 0x11730, // Ahom
-        0x118E0..=0x118E9 => 0x118E0, // Warang Citi
-        0x11950..=0x11959 => 0x11950, // Dives Akuru
-        0x11BF0..=0x11BF9 => 0x11BF0, // Sunuwar
-        0x11C50..=0x11C59 => 0x11C50, // Bhaiksuki
-        0x11D50..=0x11D59 => 0x11D50, // Masaram Gondi
-        0x11DA0..=0x11DA9 => 0x11DA0, // Gunjala Gondi
-        0x11F50..=0x11F59 => 0x11F50, // Kawi
-        0x16130..=0x16139 => 0x16130, // Gurung Khema
-        0x16A60..=0x16A69 => 0x16A60, // Mro
-        0x16AC0..=0x16AC9 => 0x16AC0, // Tangsa
-        0x16B50..=0x16B59 => 0x16B50, // Pahawh Hmong
-        0x16D70..=0x16D79 => 0x16D70, // Kirat Rai
-        0x1CCF0..=0x1CCF9 => 0x1CCF0, // Outlined
-        0x1D7CE..=0x1D7D7 => 0x1D7CE, // Mathematical Bold
-        0x1D7D8..=0x1D7E1 => 0x1D7D8, // Mathematical Double-Struck
-        0x1D7E2..=0x1D7EB => 0x1D7E2, // Mathematical Sans-Serif
-        0x1D7EC..=0x1D7F5 => 0x1D7EC, // Mathematical Sans-Serif Bold
-        0x1D7F6..=0x1D7FF => 0x1D7F6, // Mathematical Monospace
-        0x1E140..=0x1E149 => 0x1E140, // Nyiakeng Puachue Hmong
-        0x1E2F0..=0x1E2F9 => 0x1E2F0, // Wancho
-        0x1E4F0..=0x1E4F9 => 0x1E4F0, // Nag Mundari
-        0x1E5F1..=0x1E5FA => 0x1E5F1, // Ol Onal
-        0x1E950..=0x1E959 => 0x1E950, // Adlam
-        0x1FBF0..=0x1FBF9 => 0x1FBF0, // Segmented
+        0x0030..=0x0039 => 0x0030,
+        0x0660..=0x0669 => 0x0660,
+        0x06F0..=0x06F9 => 0x06F0,
+        0x07C0..=0x07C9 => 0x07C0,
+        0x0966..=0x096F => 0x0966,
+        0x09E6..=0x09EF => 0x09E6,
+        0x0A66..=0x0A6F => 0x0A66,
+        0x0AE6..=0x0AEF => 0x0AE6,
+        0x0B66..=0x0B6F => 0x0B66,
+        0x0BE6..=0x0BEF => 0x0BE6,
+        0x0C66..=0x0C6F => 0x0C66,
+        0x0CE6..=0x0CEF => 0x0CE6,
+        0x0D66..=0x0D6F => 0x0D66,
+        0x0DE6..=0x0DEF => 0x0DE6,
+        0x0E50..=0x0E59 => 0x0E50,
+        0x0ED0..=0x0ED9 => 0x0ED0,
+        0x0F20..=0x0F29 => 0x0F20,
+        0x1040..=0x1049 => 0x1040,
+        0x1090..=0x1099 => 0x1090,
+        0x17E0..=0x17E9 => 0x17E0,
+        0x1810..=0x1819 => 0x1810,
+        0x1946..=0x194F => 0x1946,
+        0x19D0..=0x19D9 => 0x19D0,
+        0x1A80..=0x1A89 => 0x1A80,
+        0x1A90..=0x1A99 => 0x1A90,
+        0x1B50..=0x1B59 => 0x1B50,
+        0x1BB0..=0x1BB9 => 0x1BB0,
+        0x1C40..=0x1C49 => 0x1C40,
+        0x1C50..=0x1C59 => 0x1C50,
+        0xA620..=0xA629 => 0xA620,
+        0xA8D0..=0xA8D9 => 0xA8D0,
+        0xA900..=0xA909 => 0xA900,
+        0xA9D0..=0xA9D9 => 0xA9D0,
+        0xA9F0..=0xA9F9 => 0xA9F0,
+        0xAA50..=0xAA59 => 0xAA50,
+        0xABF0..=0xABF9 => 0xABF0,
+        0xFF10..=0xFF19 => 0xFF10,
+        0x104A0..=0x104A9 => 0x104A0,
+        0x10D30..=0x10D39 => 0x10D30,
+        0x10D40..=0x10D49 => 0x10D40,
+        0x11066..=0x1106F => 0x11066,
+        0x110F0..=0x110F9 => 0x110F0,
+        0x11136..=0x1113F => 0x11136,
+        0x111D0..=0x111D9 => 0x111D0,
+        0x112F0..=0x112F9 => 0x112F0,
+        0x11450..=0x11459 => 0x11450,
+        0x114D0..=0x114D9 => 0x114D0,
+        0x11650..=0x11659 => 0x11650,
+        0x116C0..=0x116C9 => 0x116C0,
+        0x116D0..=0x116D9 => 0x116D0,
+        0x116DA..=0x116E3 => 0x116DA,
+        0x11730..=0x11739 => 0x11730,
+        0x118E0..=0x118E9 => 0x118E0,
+        0x11950..=0x11959 => 0x11950,
+        0x11BF0..=0x11BF9 => 0x11BF0,
+        0x11C50..=0x11C59 => 0x11C50,
+        0x11D50..=0x11D59 => 0x11D50,
+        0x11DA0..=0x11DA9 => 0x11DA0,
+        0x11F50..=0x11F59 => 0x11F50,
+        0x16130..=0x16139 => 0x16130,
+        0x16A60..=0x16A69 => 0x16A60,
+        0x16AC0..=0x16AC9 => 0x16AC0,
+        0x16B50..=0x16B59 => 0x16B50,
+        0x16D70..=0x16D79 => 0x16D70,
+        0x1CCF0..=0x1CCF9 => 0x1CCF0,
+        0x1D7CE..=0x1D7D7 => 0x1D7CE,
+        0x1D7D8..=0x1D7E1 => 0x1D7D8,
+        0x1D7E2..=0x1D7EB => 0x1D7E2,
+        0x1D7EC..=0x1D7F5 => 0x1D7EC,
+        0x1D7F6..=0x1D7FF => 0x1D7F6,
+        0x1E140..=0x1E149 => 0x1E140,
+        0x1E2F0..=0x1E2F9 => 0x1E2F0,
+        0x1E4F0..=0x1E4F9 => 0x1E4F0,
+        0x1E5F1..=0x1E5FA => 0x1E5F1,
+        0x1E950..=0x1E959 => 0x1E950,
+        0x1FBF0..=0x1FBF9 => 0x1FBF0,
         _ => return None,
     };
     Some(c - base)
@@ -3635,7 +3633,7 @@ ValidSrcPerms = ["0o644", "0o755"]
 
     #[test]
     fn tgz_counts_as_compressed_for_gz() {
-        // `endswith("gz")`: the reference accepts `.tgz` for `CompressExtension = "gz"`.
+        // The reference accepts `.tgz` for CompressExtension "gz".
         let c = checker();
         let found = c.file_findings("foo.tgz", 0o100644, "gzip compressed data");
         assert!(found.is_empty(), "{found:?}");
@@ -3822,8 +3820,8 @@ ValidSrcPerms = ["0o644", "0o755"]
     #[test]
     #[should_panic(expected = "CompressExtension must be a string")]
     fn missing_compress_extension_panics() {
-        // The reference raises KeyError on `config.configuration['CompressExtension']`;
-        // defaulting to "" would render a mangled description.
+        // Missing CompressExtension is a KeyError in the reference;
+        // defaulting to "" would mangle the description.
         let table: toml::Table =
             toml::from_str("ValidSrcPerms = [\"0o644\"]").expect("parse test config");
         let config = Config {

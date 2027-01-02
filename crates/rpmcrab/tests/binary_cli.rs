@@ -601,9 +601,8 @@ fn overlapping_directory_and_file_count_once_in_footer() {
 /// lines is identical. Strip the timestamp (like the footer duration below)
 /// and sort before comparing.
 fn strip_timestamp(line: &str) -> &str {
-    // tracing's default fmt layer renders `{timestamp} {LEVEL} {target}: message`.
-    // Cut before the level token, whatever the level, so neither the timestamp
-    // nor a level change breaks the comparison.
+    // Cut before the level token: neither timestamp nor a
+    // level change then breaks the comparison.
     let mut cut = None;
     for level in ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"] {
         let token = format!(" {level} ");
@@ -2154,14 +2153,10 @@ fn strict_reenables_warning_only_checks_under_errors_only() {
     );
 }
 
-/// `--errors-only` with a `[SeverityOverrides]` promotion: `bin-sh-syntax-error`
-/// is a Warning from BashismsCheck, so the check is skipped by default — but
-/// the override raises the tag to E, and the filter keeps the check, so the
-/// promoted finding runs and the exit code is 64.
-///
-/// The Mac's `dash` accepts `[[ ]]`, so `dash -n` never fails there and the
-/// finding can never fire with the real tool: the run uses a fake `dash` on
-/// PATH that fails exactly when the file contains `[[`.
+/// `--errors-only` with a `[SeverityOverrides]` promotion:
+/// `bin-sh-syntax-error` rises Warning -> E, the filter keeps
+/// the check, exit code 64. A fake `dash` on PATH fails on
+/// `[[`, which the Mac's real dash accepts.
 #[test]
 #[cfg(unix)]
 fn errors_only_severity_override_promotion_rescues_bashisms_check() {
@@ -2799,7 +2794,7 @@ fn rpmlintrc_discovery_without_any_rc_is_a_no_op_830() {
     assert_eq!(out.status.code(), Some(64), "stdout: {stdout}");
 }
 
-/// `--explain`: staged `AlternativesCheck.toml` resolves `alternative-generic-name-not-symlink` instead of "Unknown message".
+/// `--explain`: `alternative-generic-name-not-symlink` resolves.
 #[test]
 fn explain_staged_alternatives_check() {
     let out = rpmcrab(&["-e", "alternative-generic-name-not-symlink"]);
@@ -2813,7 +2808,7 @@ fn explain_staged_alternatives_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `AppDataCheck.toml` resolves `invalid-appdata-file` instead of "Unknown message".
+/// `--explain`: `invalid-appdata-file` resolves.
 #[test]
 fn explain_staged_appdata_check() {
     let out = rpmcrab(&["-e", "invalid-appdata-file"]);
@@ -2827,7 +2822,7 @@ fn explain_staged_appdata_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `BashismsCheck.toml` resolves `bin-sh-syntax-error` instead of "Unknown message".
+/// `--explain`: `bin-sh-syntax-error` resolves.
 #[test]
 fn explain_staged_bashisms_check() {
     let out = rpmcrab(&["-e", "bin-sh-syntax-error"]);
@@ -2841,7 +2836,7 @@ fn explain_staged_bashisms_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `ShellSyntaxCheck.toml` resolves `bash-syntax-error` instead of "Unknown message".
+/// `--explain`: `bash-syntax-error` resolves.
 #[test]
 fn explain_staged_shell_syntax_check() {
     let out = rpmcrab(&["-e", "bash-syntax-error"]);
@@ -2855,7 +2850,7 @@ fn explain_staged_shell_syntax_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `BrandingPolicyCheck.toml` resolves `branding-conflicts-missing` instead of "Unknown message".
+/// `--explain`: `branding-conflicts-missing` resolves.
 #[test]
 fn explain_staged_branding_policy_check() {
     let out = rpmcrab(&["-e", "branding-conflicts-missing"]);
@@ -2885,7 +2880,7 @@ fn explain_branding_requires_unversioned() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `BuildRootAndDateCheck.toml` resolves `file-contains-current-date` instead of "Unknown message".
+/// `--explain`: `file-contains-current-date` resolves.
 #[test]
 fn explain_staged_build_root_and_date_check() {
     let out = rpmcrab(&["-e", "file-contains-current-date"]);
@@ -2899,7 +2894,7 @@ fn explain_staged_build_root_and_date_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `CheckForXinetd.toml` resolves `obsolete-xinetd-requirement` instead of "Unknown message".
+/// `--explain`: `obsolete-xinetd-requirement` resolves.
 #[test]
 fn explain_staged_check_for_xinetd() {
     let out = rpmcrab(&["-e", "obsolete-xinetd-requirement"]);
@@ -2913,7 +2908,7 @@ fn explain_staged_check_for_xinetd() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `DBusPolicyCheck.toml` resolves `dbus-policy-allow-without-destination` instead of "Unknown message".
+/// `--explain`: `dbus-policy-allow-without-destination` resolves.
 #[test]
 fn explain_staged_dbus_policy_check() {
     let out = rpmcrab(&["-e", "dbus-policy-allow-without-destination"]);
@@ -2927,7 +2922,7 @@ fn explain_staged_dbus_policy_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `DocCheck.toml` resolves `executable-docs` instead of "Unknown message".
+/// `--explain`: `executable-docs` resolves.
 #[test]
 fn explain_staged_doc_check() {
     let out = rpmcrab(&["-e", "executable-docs"]);
@@ -2940,7 +2935,7 @@ fn explain_staged_doc_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `DuplicatesCheck.toml` resolves `files-duplicate` instead of "Unknown message".
+/// `--explain`: `files-duplicate` resolves.
 #[test]
 fn explain_staged_duplicates_check() {
     let out = rpmcrab(&["-e", "files-duplicate"]);
@@ -2954,7 +2949,7 @@ fn explain_staged_duplicates_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `ErlangCheck.toml` resolves `beam-compile-info-missed` instead of "Unknown message".
+/// `--explain`: `beam-compile-info-missed` resolves.
 #[test]
 fn explain_staged_erlang_check() {
     let out = rpmcrab(&["-e", "beam-compile-info-missed"]);
@@ -2968,7 +2963,7 @@ fn explain_staged_erlang_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `FileDigestCheck.toml` resolves `cron-file-unauthorized` instead of "Unknown message".
+/// `--explain`: `cron-file-unauthorized` resolves.
 #[test]
 fn explain_staged_file_digest_check() {
     let out = rpmcrab(&["-e", "cron-file-unauthorized"]);
@@ -2982,7 +2977,7 @@ fn explain_staged_file_digest_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `FileMetadataCheck.toml` resolves `device-unauthorized-file` instead of "Unknown message".
+/// `--explain`: `device-unauthorized-file` resolves.
 #[test]
 fn explain_staged_file_metadata_check() {
     let out = rpmcrab(&["-e", "device-unauthorized-file"]);
@@ -2996,7 +2991,7 @@ fn explain_staged_file_metadata_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `FilelistCheck.toml` resolves `filelist-forbidden` instead of "Unknown message".
+/// `--explain`: `filelist-forbidden` resolves.
 #[test]
 fn explain_staged_filelist_check() {
     let out = rpmcrab(&["-e", "filelist-forbidden"]);
@@ -3009,7 +3004,7 @@ fn explain_staged_filelist_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `FilesCheck.toml` resolves the port-only `sysconfig-fillup-usage` instead of "Unknown message".
+/// `--explain`: `sysconfig-fillup-usage` resolves.
 #[test]
 fn explain_staged_sysconfig_fillup_usage() {
     let out = rpmcrab(&["-e", "sysconfig-fillup-usage"]);
@@ -3038,7 +3033,7 @@ fn explain_retired_fillup_usage_discouraged_is_unknown() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `FilesCheck.toml` resolves `non-ghost-file` instead of "Unknown message".
+/// `--explain`: `non-ghost-file` resolves.
 #[test]
 fn explain_staged_files_check() {
     let out = rpmcrab(&["-e", "non-ghost-file"]);
@@ -3051,7 +3046,7 @@ fn explain_staged_files_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `KMPPolicyCheck.toml` resolves `kmp-missing-requires` instead of "Unknown message".
+/// `--explain`: `kmp-missing-requires` resolves.
 #[test]
 fn explain_staged_kmp_policy_check() {
     let out = rpmcrab(&["-e", "kmp-missing-requires"]);
@@ -3065,7 +3060,7 @@ fn explain_staged_kmp_policy_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `LogrotateCheck.toml` resolves `logrotate-log-dir-not-packaged` instead of "Unknown message".
+/// `--explain`: `logrotate-log-dir-not-packaged` resolves.
 #[test]
 fn explain_staged_logrotate_check() {
     let out = rpmcrab(&["-e", "logrotate-log-dir-not-packaged"]);
@@ -3079,7 +3074,7 @@ fn explain_staged_logrotate_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `MenuCheck.toml` resolves `non-file-in-menu-dir` instead of "Unknown message".
+/// `--explain`: `non-file-in-menu-dir` resolves.
 #[test]
 fn explain_staged_menu_check() {
     let out = rpmcrab(&["-e", "non-file-in-menu-dir"]);
@@ -3093,7 +3088,7 @@ fn explain_staged_menu_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `MenuXDGCheck.toml` resolves `invalid-desktopfile` instead of "Unknown message".
+/// `--explain`: `invalid-desktopfile` resolves.
 #[test]
 fn explain_staged_menu_xdg_check() {
     let out = rpmcrab(&["-e", "invalid-desktopfile"]);
@@ -3107,7 +3102,7 @@ fn explain_staged_menu_xdg_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `PkgConfigCheck.toml` resolves `invalid-pkgconfig-file` instead of "Unknown message".
+/// `--explain`: `invalid-pkgconfig-file` resolves.
 #[test]
 fn explain_staged_pkg_config_check() {
     let out = rpmcrab(&["-e", "invalid-pkgconfig-file"]);
@@ -3121,7 +3116,7 @@ fn explain_staged_pkg_config_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `PolkitCheck.toml` resolves `polkit-user-privilege` instead of "Unknown message".
+/// `--explain`: `polkit-user-privilege` resolves.
 #[test]
 fn explain_staged_polkit_check() {
     let out = rpmcrab(&["-e", "polkit-user-privilege"]);
@@ -3135,7 +3130,7 @@ fn explain_staged_polkit_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `PythonCheck.toml` resolves `python-doc-in-package` instead of "Unknown message".
+/// `--explain`: `python-doc-in-package` resolves.
 #[test]
 fn explain_staged_python_check() {
     let out = rpmcrab(&["-e", "python-doc-in-package"]);
@@ -3149,7 +3144,8 @@ fn explain_staged_python_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SELinuxIndependentModuleCheck.toml` resolves `selinux-incorrect-if-file-location` instead of "Unknown message".
+/// `--explain`: staged `SELinuxIndependentModuleCheck.toml` resolves
+/// `selinux-incorrect-if-file-location` instead of "Unknown message".
 #[test]
 fn explain_staged_selinux_independent_module_check() {
     let out = rpmcrab(&["-e", "selinux-incorrect-if-file-location"]);
@@ -3163,7 +3159,7 @@ fn explain_staged_selinux_independent_module_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SUIDPermissionsCheck.toml` resolves `permissions-symlink` instead of "Unknown message".
+/// `--explain`: `permissions-symlink` resolves.
 #[test]
 fn explain_staged_suid_permissions_check() {
     let out = rpmcrab(&["-e", "permissions-symlink"]);
@@ -3177,7 +3173,7 @@ fn explain_staged_suid_permissions_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves `shlib-policy-missing-lib` instead of "Unknown message".
+/// `--explain`: `shlib-policy-missing-lib` resolves.
 #[test]
 fn explain_staged_shared_library_policy_check() {
     let out = rpmcrab(&["-e", "shlib-policy-missing-lib"]);
@@ -3191,7 +3187,7 @@ fn explain_staged_shared_library_policy_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves `shlib-policy-obsoletes-sibling` instead of "Unknown message".
+/// `--explain`: `shlib-policy-obsoletes-sibling` resolves.
 #[test]
 fn explain_staged_shlib_policy_obsoletes_sibling() {
     let out = rpmcrab(&["-e", "shlib-policy-obsoletes-sibling"]);
@@ -3205,7 +3201,8 @@ fn explain_staged_shlib_policy_obsoletes_sibling() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves the port-only `shlib-policy-etc-payload` instead of "Unknown message".
+/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves the port-only
+/// `shlib-policy-etc-payload` instead of "Unknown message".
 #[test]
 fn explain_staged_shlib_policy_etc_payload() {
     let out = rpmcrab(&["-e", "shlib-policy-etc-payload"]);
@@ -3219,7 +3216,8 @@ fn explain_staged_shlib_policy_etc_payload() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves the port-only `shlib-devel-unversioned-requires` instead of "Unknown message".
+/// `--explain`: staged `SharedLibraryPolicyCheck.toml` resolves the port-only
+/// `shlib-devel-unversioned-requires` instead of "Unknown message".
 #[test]
 fn explain_staged_shlib_devel_unversioned_requires() {
     let out = rpmcrab(&["-e", "shlib-devel-unversioned-requires"]);
@@ -3233,7 +3231,7 @@ fn explain_staged_shlib_devel_unversioned_requires() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SpecCheck.toml` resolves `no-spec-file` instead of "Unknown message".
+/// `--explain`: `no-spec-file` resolves.
 #[test]
 fn explain_staged_spec_check() {
     let out = rpmcrab(&["-e", "no-spec-file"]);
@@ -3247,7 +3245,7 @@ fn explain_staged_spec_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SysVInitOnSystemdCheck.toml` resolves `obsolete-insserv-requirement` instead of "Unknown message".
+/// `--explain`: `obsolete-insserv-requirement` resolves.
 #[test]
 fn explain_staged_sysv_init_on_systemd_check() {
     let out = rpmcrab(&["-e", "obsolete-insserv-requirement"]);
@@ -3261,7 +3259,8 @@ fn explain_staged_sysv_init_on_systemd_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SystemdInstallCheck.toml` resolves `systemd-service-without-service_add_pre` instead of "Unknown message".
+/// `--explain`: staged `SystemdInstallCheck.toml` resolves
+/// `systemd-service-without-service_add_pre` instead of "Unknown message".
 #[test]
 fn explain_staged_systemd_install_check() {
     let out = rpmcrab(&["-e", "systemd-service-without-service_add_pre"]);
@@ -3275,7 +3274,7 @@ fn explain_staged_systemd_install_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `SystemdTmpfilesCheck.toml` resolves `systemd-tmpfile-ghost` instead of "Unknown message".
+/// `--explain`: `systemd-tmpfile-ghost` resolves.
 #[test]
 fn explain_staged_systemd_tmpfiles_check() {
     let out = rpmcrab(&["-e", "systemd-tmpfile-ghost"]);
@@ -3289,7 +3288,7 @@ fn explain_staged_systemd_tmpfiles_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `TagsCheck.toml` resolves `summary-ended-with-dot` instead of "Unknown message".
+/// `--explain`: `summary-ended-with-dot` resolves.
 #[test]
 fn explain_staged_tags_check() {
     let out = rpmcrab(&["-e", "summary-ended-with-dot"]);
@@ -3302,7 +3301,7 @@ fn explain_staged_tags_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: staged `TmpFilesCheck.toml` resolves `pre-with-tmpfile-creation` instead of "Unknown message".
+/// `--explain`: `pre-with-tmpfile-creation` resolves.
 #[test]
 fn explain_staged_tmpfiles_check() {
     let out = rpmcrab(&["-e", "pre-with-tmpfile-creation"]);
@@ -3316,7 +3315,7 @@ fn explain_staged_tmpfiles_check() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `AlternativesCheck.toml` entry `update-alternatives-postun-call-missing` pins the fixed wording.
+/// `--explain`: `update-alternatives-postun-call-missing` wording.
 #[test]
 fn explain_reworded_update_alternatives_postun_call_missing() {
     let out = rpmcrab(&["-e", "update-alternatives-postun-call-missing"]);
@@ -3330,7 +3329,7 @@ fn explain_reworded_update_alternatives_postun_call_missing() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `KMPPolicyCheck.toml` entry `kmp-missing-supplements` pins the fixed wording.
+/// `--explain`: `kmp-missing-supplements` reworded entry pins wording.
 #[test]
 fn explain_reworded_kmp_missing_supplements() {
     let out = rpmcrab(&["-e", "kmp-missing-supplements"]);
@@ -3344,7 +3343,7 @@ fn explain_reworded_kmp_missing_supplements() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `SharedLibraryPolicyCheck.toml` entry `shlib-fixed-dependency` pins the fixed wording.
+/// `--explain`: `shlib-fixed-dependency` reworded entry pins wording.
 #[test]
 fn explain_reworded_shlib_fixed_dependency() {
     let out = rpmcrab(&["-e", "shlib-fixed-dependency"]);
@@ -3358,7 +3357,7 @@ fn explain_reworded_shlib_fixed_dependency() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `MenuXDGCheck.toml` entry `desktopfile-without-binary` pins the fixed wording.
+/// `--explain`: `desktopfile-without-binary` reworded entry pins wording.
 #[test]
 fn explain_reworded_desktopfile_without_binary() {
     let out = rpmcrab(&["-e", "desktopfile-without-binary"]);
@@ -3372,7 +3371,7 @@ fn explain_reworded_desktopfile_without_binary() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `MenuCheck.toml` entry `use-of-launcher-in-menu-but-no-requires-on` pins the fixed wording.
+/// `--explain`: `use-of-launcher-in-menu-but-no-requires-on` wording.
 #[test]
 fn explain_reworded_use_of_launcher_in_menu_but_no_requires_on() {
     let out = rpmcrab(&["-e", "use-of-launcher-in-menu-but-no-requires-on"]);
@@ -3386,7 +3385,7 @@ fn explain_reworded_use_of_launcher_in_menu_but_no_requires_on() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `PythonCheck.toml` entry `python-leftover-require` pins the fixed wording.
+/// `--explain`: `python-leftover-require` reworded entry pins wording.
 #[test]
 fn explain_reworded_python_leftover_require() {
     let out = rpmcrab(&["-e", "python-leftover-require"]);
@@ -3400,7 +3399,7 @@ fn explain_reworded_python_leftover_require() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilesCheck.toml` entry `zero-perms` pins the fixed wording.
+/// `--explain`: `zero-perms` reworded entry pins wording.
 #[test]
 fn explain_reworded_zero_perms() {
     let out = rpmcrab(&["-e", "zero-perms"]);
@@ -3414,7 +3413,7 @@ fn explain_reworded_zero_perms() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilelistCheck.toml` entry `filelist-forbidden-perl-dir` pins the fixed wording.
+/// `--explain`: `filelist-forbidden-perl-dir` reworded entry pins wording.
 #[test]
 fn explain_reworded_filelist_forbidden_perl_dir() {
     let out = rpmcrab(&["-e", "filelist-forbidden-perl-dir"]);
@@ -3428,7 +3427,7 @@ fn explain_reworded_filelist_forbidden_perl_dir() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `AlternativesCheck.toml` entry `libalternatives-conf-not-found` pins the fixed wording.
+/// `--explain`: `libalternatives-conf-not-found` reworded entry pins wording.
 #[test]
 fn explain_reworded_libalternatives_conf_not_found() {
     let out = rpmcrab(&["-e", "libalternatives-conf-not-found"]);
@@ -3442,7 +3441,7 @@ fn explain_reworded_libalternatives_conf_not_found() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `PythonCheck.toml` entry `python-sphinx-doctrees-leftover` pins the fixed wording.
+/// `--explain`: `python-sphinx-doctrees-leftover` reworded entry pins wording.
 #[test]
 fn explain_reworded_python_sphinx_doctrees_leftover() {
     let out = rpmcrab(&["-e", "python-sphinx-doctrees-leftover"]);
@@ -3456,7 +3455,7 @@ fn explain_reworded_python_sphinx_doctrees_leftover() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilesCheck.toml` entry `missing-dependency-to-crontabs` pins the fixed wording.
+/// `--explain`: `missing-dependency-to-crontabs` reworded entry pins wording.
 #[test]
 fn explain_reworded_missing_dependency_to_crontabs() {
     let out = rpmcrab(&["-e", "missing-dependency-to-crontabs"]);
@@ -3470,7 +3469,7 @@ fn explain_reworded_missing_dependency_to_crontabs() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilesCheck.toml` entry `tcl-extension-file` pins the fixed wording.
+/// `--explain`: `tcl-extension-file` reworded entry pins wording.
 #[test]
 fn explain_reworded_tcl_extension_file() {
     let out = rpmcrab(&["-e", "tcl-extension-file"]);
@@ -3484,7 +3483,7 @@ fn explain_reworded_tcl_extension_file() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilesCheck.toml` entry `missing-dependency-to-logrotate` pins the fixed wording.
+/// `--explain`: `missing-dependency-to-logrotate` reworded entry pins wording.
 #[test]
 fn explain_reworded_missing_dependency_to_logrotate() {
     let out = rpmcrab(&["-e", "missing-dependency-to-logrotate"]);
@@ -3498,7 +3497,7 @@ fn explain_reworded_missing_dependency_to_logrotate() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FilesCheck.toml` entry `pem-private-key` pins the fixed wording.
+/// `--explain`: `pem-private-key` reworded entry pins wording.
 #[test]
 fn explain_reworded_pem_private_key() {
     let out = rpmcrab(&["-e", "pem-private-key"]);
@@ -3512,7 +3511,7 @@ fn explain_reworded_pem_private_key() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `FileDigestCheck.toml` entry `dbus-file-parse-error` pins the fixed wording.
+/// `--explain`: `dbus-file-parse-error` reworded entry pins wording.
 #[test]
 fn explain_reworded_dbus_file_parse_error() {
     let out = rpmcrab(&["-e", "dbus-file-parse-error"]);
@@ -3526,7 +3525,7 @@ fn explain_reworded_dbus_file_parse_error() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: `SpecCheck.toml` entry `macro-in-comment` pins the #1026 wording.
+/// `--explain`: `macro-in-comment` resolves.
 #[test]
 fn explain_reworded_macro_in_comment() {
     let out = rpmcrab(&["-e", "macro-in-comment"]);
@@ -3540,7 +3539,7 @@ fn explain_reworded_macro_in_comment() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `SpecCheck.toml` entry `patch-fuzz-is-changed` pins the fixed wording.
+/// `--explain`: `patch-fuzz-is-changed` reworded entry pins wording.
 #[test]
 fn explain_reworded_patch_fuzz_is_changed() {
     let out = rpmcrab(&["-e", "patch-fuzz-is-changed"]);
@@ -3554,7 +3553,7 @@ fn explain_reworded_patch_fuzz_is_changed() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `SpecCheck.toml` entry `shared-dir-glob-in-files` pins the fixed wording.
+/// `--explain`: `shared-dir-glob-in-files` reworded entry pins wording.
 #[test]
 fn explain_reworded_shared_dir_glob_in_files() {
     let out = rpmcrab(&["-e", "shared-dir-glob-in-files"]);
@@ -3568,7 +3567,7 @@ fn explain_reworded_shared_dir_glob_in_files() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `MenuCheck.toml` entry `version-in-menu-longtitle` pins the fixed wording.
+/// `--explain`: `version-in-menu-longtitle` reworded entry pins wording.
 #[test]
 fn explain_reworded_version_in_menu_longtitle() {
     let out = rpmcrab(&["-e", "version-in-menu-longtitle"]);
@@ -3582,7 +3581,7 @@ fn explain_reworded_version_in_menu_longtitle() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `MenuCheck.toml` entry `version-in-menu-title` pins the fixed wording.
+/// `--explain`: `version-in-menu-title` reworded entry pins wording.
 #[test]
 fn explain_reworded_version_in_menu_title() {
     let out = rpmcrab(&["-e", "version-in-menu-title"]);
@@ -3596,7 +3595,7 @@ fn explain_reworded_version_in_menu_title() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `LogrotateCheck.toml` entry `logrotate-duplicate` pins the fixed wording.
+/// `--explain`: `logrotate-duplicate` reworded entry pins wording.
 #[test]
 fn explain_reworded_logrotate_duplicate() {
     let out = rpmcrab(&["-e", "logrotate-duplicate"]);
@@ -3610,7 +3609,7 @@ fn explain_reworded_logrotate_duplicate() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `KMPPolicyCheck.toml` entry `kmp-excessive-supplements` pins the fixed wording.
+/// `--explain`: `kmp-excessive-supplements` reworded entry pins wording.
 #[test]
 fn explain_reworded_kmp_excessive_supplements() {
     let out = rpmcrab(&["-e", "kmp-excessive-supplements"]);
@@ -3624,7 +3623,7 @@ fn explain_reworded_kmp_excessive_supplements() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `SystemdTmpfilesCheck.toml` entry `systemd-tmpfile-parse-error` pins the fixed wording.
+/// `--explain`: `systemd-tmpfile-parse-error` reworded entry pins wording.
 #[test]
 fn explain_reworded_systemd_tmpfile_parse_error() {
     let out = rpmcrab(&["-e", "systemd-tmpfile-parse-error"]);
@@ -3638,7 +3637,7 @@ fn explain_reworded_systemd_tmpfile_parse_error() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `PythonCheck.toml` entry `python-missing-require` pins the fixed wording.
+/// `--explain`: `python-missing-require` reworded entry pins wording.
 #[test]
 fn explain_reworded_python_missing_require() {
     let out = rpmcrab(&["-e", "python-missing-require"]);
@@ -3652,7 +3651,7 @@ fn explain_reworded_python_missing_require() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `PythonCheck.toml` entry `python-pyc-multiple-versions` pins the fixed wording.
+/// `--explain`: `python-pyc-multiple-versions` reworded entry pins wording.
 #[test]
 fn explain_reworded_python_pyc_multiple_versions() {
     let out = rpmcrab(&["-e", "python-pyc-multiple-versions"]);
@@ -3666,7 +3665,7 @@ fn explain_reworded_python_pyc_multiple_versions() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `SharedLibraryPolicyCheck.toml` entry `shlib-policy-excessive-dependency` pins the fixed wording.
+/// `--explain`: `shlib-policy-excessive-dependency` wording.
 #[test]
 fn explain_reworded_shlib_policy_excessive_dependency() {
     let out = rpmcrab(&["-e", "shlib-policy-excessive-dependency"]);
@@ -3680,7 +3679,7 @@ fn explain_reworded_shlib_policy_excessive_dependency() {
     assert!(out.stderr.is_empty());
 }
 
-/// `--explain`: reworded `TagsCheck.toml` entry `no-changelogname-tag` pins the fixed wording.
+/// `--explain`: `no-changelogname-tag` reworded entry pins wording.
 #[test]
 fn explain_reworded_no_changelogname_tag() {
     let out = rpmcrab(&["-e", "no-changelogname-tag"]);

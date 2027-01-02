@@ -1,74 +1,31 @@
-//! `SpecCheck`: spec-file validation, ported from rpmlint's `SpecCheck.py`.
+//! `SpecCheck`: spec validation, ported from `SpecCheck.py`.
+//! Per-line checks (sections, buildroot, `%setup` family, patches,
+//! preamble tags, dependencies, changelog/files, deprecated grep,
+//! `Group`, macros in comments, python helpers, control characters)
+//! and whole-package checks, plus rpm/parser checks (`specfile-error`,
+//! `specfile-warning`, `invalid-url`) skipped in mini mode.
+//! Divergences ledgered in `tests/parity/divergences.toml`.
 //!
-//! Covers the reference's `add_info` call sites: the per-line checks (sections,
-//! buildroot usage, `%setup`/`%autosetup`/`%autopatch`, applied patches,
-//! preamble tags, dependencies, changelog/files-section rules,
-//! deprecated grep, `Group` validity, macros in comments, the
-//! python helpers, forbidden control characters, the
-//! `update-desktop-files` deprecation) and the whole-package checks
-//! (`BuildRoot` tag, missing sections, superfluous `%clean`, multiple
-//! `%changelog`, depgen, patch fuzz,
-//! `%ifarch`-applied and unapplied patches), plus the two
-//! checks that need the `rpm` tool or the spec parser (`specfile-error`,
-//! `specfile-warning`, `invalid-url`), skipped in mini mode.
+//! Upstream fixes ship fixed: #1600 (trailing continuation on
+//! `BuildArch: noarch`), #1601 (quote-aware `#`). `macro-in-comment`
+//! errors on every unescaped macro mention: rpm expands macros on a
+//! comment line first, so a multi-line expansion leaks its tail into
+//! live text. Effectful expansions (shell, Lua, macro-file loading,
+//! executing directives, `%{expand:...}`-made-live) are the sharp
+//! end; keywords, `%%` and `%{?name:text}` stay quiet. OpenSUSE
+//! suse-version checks are implemented; `sle-version-check` audits
+//! `%sle_version`/`%sles_version` comparisons.
 //!
-//! Two upstream fixes ship as fixed behaviour: `#1600` (a trailing
-//! line-continuation `\` on `BuildArch: noarch`) and `#1601` (quote-aware
-//! `#` comment detection for `macro-in-comment`). `macro-in-comment`
-//! (`#442`, `#482`) errors on every unescaped macro mention in a
-//! comment, plain references included: rpm expands macros on a comment
-//! line before treating it as a comment, so a mention whose expansion
-//! runs to several lines leaks its tail into live spec text or shell.
-//! The effectful expansions rpm performs while parsing — shell
-//! (`%(...)`), Lua (`%{lua:...}`), macro-file (`%{load:...}`) and the
-//! executing directives (`%define`, `%global`, `%undefine`, `%lua`,
-//! `%load` and the braced `%{define:...}`, `%{global:...}`,
-//! `%{undefine:...}`, `%{error:...}` forms), including ones an enclosing
-//! `%{expand:...}` makes live by re-expanding escaped `%%` runs — are
-//! the sharp end of the same hazard. Spec-syntax keywords (section
-//! headers, `%files` directives, conditional keywords) are not macro
-//! mentions and stay quiet, as do `%%` escapes and the
-//! conditional-with-text form `%{?name:text}`. The
-//! openSUSE-only
-//! `obsolete-suse-version-check` / `invalid-suse-version-check` are part of
-//! the reference flavour and are implemented. Deliberate divergences are
-//! ledgered in `tests/parity/divergences.toml`. `sle-version-check` is a
-//! port-only audit flag over `%sle_version` / `%sles_version`
-//! comparisons (geckonia/rpmcrab#1648): the reference has no such check.
-//!
-//! Eleven findings have no reference counterpart: `translated-description` for
-//! `%description -l <lang>` (upstream feature request
-//! rpm-software-management/rpmlint#2), `sle-version-check` for
-//! `%sle_version` / `%sles_version` comparisons, `update-desktop-files-in-requires-post` for `update-desktop-files` in
-//! `Requires(post)`, `python-pytest-without-pytest-arch` for
-//! a plain `%pytest` in the `%check` section of an archful Python
-//! package,
-//! `dead-configure-flag` for known-dead `%configure` flags,
-//! `obsolete-scriptlet-macro` for obsolete desktop/mime/icon-cache
-//! scriptlet macros, `suse-version-gt-guard` for bare `>`
-//! guards on the current `%suse_version` series and on
-//! `%sle_version` / `%sles_version`,
-//! and `parse-time-construct-in-tag` for parse-time constructs in
-//! preamble tag values, and `buildroot-write-in-check` for
-//! buildroot mutations in `%check`, and
-//! `rust-tier1-arches-empty-fallback` for empty/undefined fallbacks
-//! around `%{rust_tier1_arches}`, and
-//! `redundant-gcc-cxx-with-kf6-extra-cmake-modules` for a `gcc-c++`
-//! BuildRequires made redundant by `kf6-extra-cmake-modules`. Two
-//! more are rpmcrab-new: `patch-version-macro`, a `Patch:` file name
-//! carrying `%{version}` in any spelling that expands to the version, and
-//! `patch-tag`, the `PATCH-*` tag above a `Patch:` line missing, not naming
-//! the file, or citing no reference for an UPSTREAM tag. Both are whole-file:
-//! unlike the geectl commit gate they replace, they fire on every offending
-//! line, pre-existing ones included. Two more read the sources (#1659,
-//! #1660): `qtsql-driver-without-requires` for a `QSqlDatabase::addDatabase`
-//! driver without its matching `qt6-sql-*` `Requires:`, and
-//! `qml-import-without-requires` for a QML import without its
-//! `qt6qmlimport()` `Requires:`, minus the package's own module. Both run on
-//! the SRPM's sources only — loose files and archive members, one nesting
-//! level, test directories skipped — so a bare spec stays quiet: it has no
-//! sources to grep.
-//!
+//! Crab-only findings include `translated-description`,
+//! `sle-version-check`, `update-desktop-files-in-requires-post`,
+//! `python-pytest-without-pytest-arch`, `dead-configure-flag`,
+//! `obsolete-scriptlet-macro`, `suse-version-gt-guard`,
+//! `parse-time-construct-in-tag`, `buildroot-write-in-check`,
+//! `rust-tier1-arches-empty-fallback`,
+//! `redundant-gcc-cxx-with-kf6-extra-cmake-modules`, `patch-version-macro`,
+//! `patch-tag`, and source-reading `qtsql-driver-without-requires` /
+//! `qml-import-without-requires` (SRPM sources, one level, test dirs
+//! skipped; a bare spec stays quiet).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -372,46 +329,21 @@ fn qt_line_continues(line: &str) -> bool {
     line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
 }
 
-/// Classify every line for the Qt collectors
-/// (`collect_plain_requires`, `collect_own_qml_uris`), the one
-/// section walk both share (#1797, #1800).
+/// Classify every line for the Qt collectors, the one section walk
+/// both share (#1797, #1800). Headers go through `qt_section`;
+/// conditionals are the spec model's exact-case family at any
+/// indent: opener saves section classes, sibling arm restores,
+/// `%endif` merges arm endings (plus the opener's without `%else`).
+/// Unmatched/duplicated branches fail closed: nothing after is
+/// collected.
 ///
-/// Section headers go through `qt_section` (column zero,
-/// case-insensitive, rpm's whole set). Conditional directives
-/// are the spec model's exact-case family (`%IF` is no
-/// conditional, as in rpm) at any indent: the opener saves
-/// the section classes, a sibling arm restores them, and
-/// `%endif` merges every arm's ending classes (plus the
-/// opener's, when no `%else` arm ran). An unmatched or
-/// duplicated branch is rpm-invalid and fails closed: nothing
-/// from it on is collected.
-///
-/// Macro bodies are body text, never section or conditional
-/// directives, however header-shaped: the continued body of
-/// a `%define`/`%global` (only those two parser directives
-/// take a continued body; `%undefine`, `%bcond_with` and
-/// `%dnl` continuations swallow nothing in rpm), and a line
-/// a multiline macro span opened on an earlier line still
-/// covers — but only when that span opened on a
-/// `%define`/`%global` line, as a braced
-/// `%{define:`/`%{global:` span, or on a continued
-/// definition body line, judged by the spec model's
-/// `macro_spans` opener; a continuation on a body line
-/// carries past the span's closing brace, so the line
-/// after `foo}\` is still definition body even when the
-/// opener line did not itself continue. A bare
-/// multiline span (`%{expand:` on its own line) swallows
-/// nothing in rpm: the lines it covers are live spec text, so a
-/// `Requires:` there is reported, a `%package` there opens
-/// its preamble, a qmldir path there is a `%files` entry
-/// and a conditional there is a live conditional, as
-/// `rpmspec -q` reads them. A line whose model context is
-/// inexact (the exotic span fallback) fails closed the same
-/// way. The bound: a conditional line inside a continued
-/// `%define` body is body text even when the definition
-/// stands in an arm rpm would skip and would therefore read
-/// the `%else`/`%endif` as live — the collectors read every
-/// arm as declared, so the definition reads as executed.
+/// Macro bodies are body text, never directives: continued
+/// `%define`/`%global` bodies and lines a multiline macro span
+/// covers, when the span opened on a definition line, as a braced
+/// `%{define:`/`%{global:` span, or on a continued body line. A bare
+/// `%{expand:` span swallows nothing. Inexact model context fails
+/// closed. Bound: a conditional in a continued `%define` body reads
+/// as executed in every arm.
 fn qt_line_states(lines: &[String]) -> Vec<QtLineState> {
     let text: String = lines.concat();
     let document = parse_document(&text);
@@ -1001,44 +933,21 @@ const SPEC_SYNTAX_KEYWORDS: &[&str] = &[
     "include",
 ];
 
-/// The macro mentions in a spec comment that `macro-in-comment`
-/// reports: every unescaped reference, plain (`%name`, `%{name}`,
-/// `%{?name}`) or effectful. The effectful forms are the expansions
-/// rpm performs while parsing: shell expansion (`%(...)`), Lua
-/// (`%{lua:...}`), macro-file loading (`%{load:...}`) and the executing
-/// directives, bare (`%define`, `%global`, `%undefine`, `%lua`,
-/// `%load`) and braced (`%{define:...}`, `%{global:...}`,
-/// `%{undefine:...}`, `%{error:...}`). Returns the source span of each
-/// live occurrence.
+/// Macro mentions `macro-in-comment` reports: every unescaped
+/// reference, plain or effectful (shell, Lua, macro-file loading,
+/// executing directives bare and braced). Returns each live span.
 ///
-/// Verified against rpm 4.20.1 (`rpmspec -P` over crafted specs): all
-/// of the effectful forms execute, define, load or abort from inside a
-/// comment, at parse time in the preamble and at build-script
-/// generation in scriptlets, and plain references expand there too —
-/// rpm expands macros on a comment line before treating it as a
-/// comment, so an expansion that runs to several lines leaves only
-/// its first line commented and the tail becomes live spec text or
-/// shell. `%[...]` / `%{expr:...}` / `%{getenv:...}` evaluate pure
-/// expressions, `%{shell:...}` and `%{eval:...}` do not exist, and
-/// conditional keywords in comments are never honoured.
+/// Verified against rpm: all effectful forms execute from inside a
+/// comment, plain references expand too, and a multi-line expansion
+/// leaves its tail as live text. Pure expressions (`%[...]`,
+/// `%{expr:...}`, `%{getenv:...}`) and conditional keywords stay
+/// quiet; `%{shell:...}`/`%{eval:...}` do not exist.
 ///
-/// Whether a `%` run is live follows rpm's expansion passes: the text
-/// is expanded once, plus once more per enclosing `%{expand:...}`. On
-/// each pass an odd run before an introducer expands (and executes)
-/// while an even run collapses to half its length, so `%%(` stays inert
-/// but `%%(` inside one `%{expand:...}` executes. Other braced
-/// constructs expand their argument in place (even `%{quote:...}`), so
-/// their contents are scanned with the surrounding pass budget. A
-/// conditional-with-text branch's text expands only when the branch is
-/// taken: on rpm 4.20.1 the `%{error:...}`, `%{lua:...}` and `%(...)`
-/// forms nested in `%{?name:...}` execute when the guard macro is
-/// defined and never when it is not (likewise for a nested untaken
-/// branch inside a taken one). Taken-ness turns on the macro state at
-/// that point of the parse, which the scan does not decide, so
-/// effectful forms in the text are reported, while plain mentions in
-/// the text stay quiet. A `%{lua:...}` body reaches the
-/// interpreter unexpanded, so it is opaque: the construct itself is the
-/// finding and its body is not scanned.
+/// Liveness follows rpm's passes: once, plus once per enclosing
+/// `%{expand:...}`; odd `%` runs expand, even collapse. Other braced
+/// constructs scan their argument with the surrounding budget.
+/// Conditional-with-text: effectful forms reported, plain quiet.
+/// A `%{lua:...}` body is opaque: the construct is the finding.
 fn comment_macro_mentions(comment: &str) -> Vec<&str> {
     let mut found = Vec::new();
     scan_comment_text(comment, 0, 0, false, &mut found);
@@ -4861,42 +4770,20 @@ impl SpecCheck {
         self.scan_manual_strip_logical(pkg, out, &pending, start, cond_empty);
     }
 
-    /// The net parenthesis change across `text`, skipping a `)`
-    /// that ends a `case` pattern (#1675 follow-up): a pattern `)`
-    /// closes no subshell, so it must not drain the carried paren
-    /// depth -- otherwise a subshell holding a `case` loses the
-    /// depth and its `fi` can close an outer `if`. `record_at`
-    /// lists byte offsets (ascending) to report the net change
-    /// before, so the caller can tell the paren depth at an
-    /// `if`/`fi` word; the return is those values plus the total
-    /// change. `in_offs` are the
-    /// byte offsets of the `in` opening each pattern list in this
-    /// statement, in order, if any: a `)` before one still closes
-    /// a group (`case $(foo) in`), one at or after it ends a
-    /// pattern. The
-    /// pattern `)` is the first `)` at pattern position with no
-    /// unmatched `(` since the pattern list opened, so `(foo)` and
-    /// `$(foo))` still balance. A `)` glued to its pattern word
-    /// counts too, so a second pattern still counts when the `;;`
-    /// re-arming it was cut away by the statement split. A `;;` or
-    /// `;&` outside quotes ends
-    /// an arm, so the next pattern re-arms the pattern position;
-    /// an `esac` word in command position ends the `case`, unless
-    /// it sits inside a `$(...)` -- then it belongs to a case
-    /// opened inside that substitution and ends nothing unless it
-    /// closes that tracked inner case (#1699, #1702). A `)` glued
-    /// to `esac` closes the subshell after the case, never a
-    /// pattern. `case_offs` are the byte offsets of the `case`
-    /// words in command position in this statement, in order:
-    /// the enclosing level's (pattern, arm) state is
-    /// saved as it stands at each word, after any outer pattern
-    /// on the line has been recorded. A `case` that is the first
-    /// command inside a `$(...)` is tracked like any nested case;
-    /// a bare `esac` word inside a substitution, with no
-    /// case of its own there, still ends nothing. Backslash escapes and
-    /// quotes hide their parens the way `split_statements` hides
-    /// them; braces are not parens -- an `if` inside a `{ ...; }`
-    /// group still pairs with a top-level `fi`.
+    /// Net parenthesis change across `text`, skipping a `)` ending a
+    /// `case` pattern: it closes no subshell and must not drain the
+    /// carried depth. `record_at` offsets report the net change
+    /// before each; `in_offs` are the pattern-list `in` offsets: a
+    /// `)` before one closes a group, at/after it ends a pattern.
+    ///
+    /// The pattern `)` is the first at pattern position with no
+    /// unmatched `(` since the list opened; glued to its word counts.
+    /// `;;`/`;&` outside quotes re-arms pattern position; `esac` in
+    /// command position ends the case unless inside a `$(...)` whose
+    /// inner case it closes (#1699, #1702); `)` glued to `esac`
+    /// closes the subshell. `case_offs` save (pattern, arm) state at
+    /// each `case` word. Escapes/quotes hide parens as in
+    /// `split_statements`; braces are not parens.
     fn case_paren_delta(
         &mut self,
         text: &str,
@@ -10416,14 +10303,10 @@ fn soundness_block(
     for c in &cmds {
         let mut row = Vec::with_capacity(c.stmts.len());
         for s in &c.stmts {
-            // `set -o pipefail` enables protection; `set +o
-            // pipefail` disables it again (and a later `-o`
-            // re-enables). Bundled forms count the same way: a
-            // token ending in `o` (`-euo`) enables when the next
-            // word is `pipefail`, and an attached `-*opipefail`
-            // token enables on its own; the `+o` forms disable
-            // symmetrically. A bare `pipefail` mention is neither.
-            // A `--` ends option scanning: words after it are operands, not options.
+            // `set -o pipefail` enables, `set +o pipefail` disables;
+            // bundled `-euo pipefail` and attached `-*opipefail`
+            // count, `+o` forms symmetrically. A bare mention is
+            // neither; `--` ends option scanning.
             if command_word(&s.text).as_deref() == Some("set") {
                 let mut prev = "";
                 for tok in s.text.split_whitespace().skip(1) {
@@ -12309,8 +12192,7 @@ mod tests {
 
     #[test]
     fn suse_version_braced_form_is_checked() {
-        // Deliberate improvement over the reference: its `%({\?)?suse_version}?`
-        // misses the common `%{suse_version}` form; we match it too.
+        // Improvement: the reference misses `%{suse_version}`; match it.
         let results = run_mini("Name: foo\n%if %{suse_version} < 1000\n%endif\n");
         assert!(has(&results, "obsolete-suse-version-check"), "{results:?}");
     }
@@ -16798,7 +16680,7 @@ exit 1"#,
             run_mini("Name: foo\n%if %{suse_version} > 1600\nBuildRequires: bar\n%endif\n");
         let found = lines_for(&results, "suse-version-gt-guard");
         assert!(found[0].contains("> 1600"), "line: {}", found[0]);
-        // A compound guard mixing macro families flags each bare `>` comparison.
+        // Mixed macro families: each bare `>` comparison flags.
         let results = run_mini(
             "Name: foo\n%if %{suse_version} > 1600 && %{sle_version} > 15\nBuildRequires: bar\n%endif\n",
         );
