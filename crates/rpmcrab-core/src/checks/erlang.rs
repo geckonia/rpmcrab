@@ -712,7 +712,8 @@ mod tests {
         t.extend_from_slice(bytes);
     }
 
-    /// External term for `[{options, [debug_info]}, {source, <<"/home/abuild/rpmbuild/BUILD/foo">>}]`
+    /// External term for `[{options, [debug_info]}, {source,
+    /// <<"/home/abuild/rpmbuild/BUILD/foo">>}]`
     /// with every atom encoded via `atom_tag`.
     fn compile_info_term(atom_tag: u8) -> Vec<u8> {
         let mut t = vec![131];
@@ -1308,7 +1309,8 @@ mod tests {
         );
     }
 
-    /// External term for `[{options, [warn_unused_vars]}, {source, <<"/home/abuild/rpmbuild/BUILD/foo">>}]`:
+    /// External term for `[{options, [warn_unused_vars]}, {source,
+    /// <<"/home/abuild/rpmbuild/BUILD/foo">>}]`:
     /// compile info whose options do NOT record `debug_info`.
     fn compile_info_term_without_debug_info() -> Vec<u8> {
         let mut t = vec![131];

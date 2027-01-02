@@ -110,7 +110,8 @@ pub fn macro_regex() -> &'static Regex {
 /// underscore) is what differs per regex.
 const DEVEL_KEYWORDS: &str = "debug(info|source)?|devel|headers|source|static|prof";
 
-/// `FilesCheck.devel_regex`: `(.*)-(debug(info|source)?|devel|headers|source|static|prof)$`.
+/// `FilesCheck.devel_regex`, matching devel-style name suffixes:
+/// `(.*)-(debug(info|source)?|devel|headers|source|static|prof)$`.
 static DEVEL_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn devel_regex() -> &'static Regex {
     DEVEL_REGEX
@@ -144,7 +145,8 @@ pub fn devel_underscore_regex() -> &'static Regex {
 /// what differs (see `explicit_lib_package_regex`).
 const LIB_NAME_PREFIX: &str = r"^(?:compat-)?lib.*?(\.so.*)?";
 
-/// `lib_package_regex`: `(?:^(?:compat-)?lib.*?(\.so.*)?|libs?[\d-]*)$`, case-insensitive.
+/// `lib_package_regex` (case-insensitive), matching library
+/// package names: `(?:^(?:compat-)?lib.*?(\.so.*)?|libs?[\d-]*)$`.
 static LIB_PACKAGE_REGEX: OnceLock<Regex> = OnceLock::new();
 pub fn lib_package_regex() -> &'static Regex {
     LIB_PACKAGE_REGEX.get_or_init(|| {
@@ -538,16 +540,11 @@ pub(crate) fn has_dispatchable_script(pkg: &Pkg, is_script: impl Fn(&str) -> boo
         .any(|pkgfile| script_dispatch_eligible(pkg, pkgfile, &is_script))
 }
 
-/// Shared dispatch for the shell-script checks (`BashismsCheck`,
-/// `ShellSyntaxCheck`): the shared prologue -- drop ghost files,
-/// count the file, skip non-regular files, gate on the libmagic
-/// description, skip generator templates, cache by md5 with the
-/// polyglot-wrapper short-circuit -- with only the magic predicate,
-/// the scan, and the emission differing per check. The
-/// template/polyglot predicates live in this module, next to the
-/// helper, which reuses them. Returns the number of non-ghost files seen, so the
-/// caller can credit its `checked_files` count (the reference counts
-/// every non-ghost file, even ones the later gates skip).
+/// Shared dispatch for the shell-script checks: drop ghosts, count,
+/// skip non-regular files, gate on libmagic, skip templates, cache
+/// by md5 with the polyglot short-circuit. Only the magic predicate,
+/// scan and emission differ per check. Returns non-ghost files
+/// seen, for the caller's `checked_files` credit.
 pub(crate) fn dispatch_script_files<T>(
     pkg: &Pkg,
     is_script: impl Fn(&str) -> bool,
@@ -701,50 +698,24 @@ pub(crate) fn class_header_detail(head: &[u8]) -> Option<String> {
     }
 }
 
-/// The shape of a URL string, parsed by the `url` crate (WHATWG URL).
+/// The shape of a URL string, parsed by the `url` crate. One parser
+/// for `TagsCheck::check_url`, `SpecCheck::check_invalid_url` and
+/// `SourceCheck::source_url_files`:
 ///
-/// This is the one URL parser for the checks: `TagsCheck::check_url`,
-/// `SpecCheck::check_invalid_url` and `SourceCheck::source_url_files`
-/// all judge the same parse, instead of each splitting `scheme://netloc`
-/// by hand. The variants name what each check's rule needs:
+/// * `NotAUrl` — no scheme: spec skips, source counts local, tags
+///   warns.
+/// * `NoHost` — scheme, no host (`file:///tmp/x`): both URL checks
+///   warn.
+/// * `WithHost` — non-empty host, judged by the tags check.
+/// * `Malformed` — authority unparsable (bad port/IPv6/domain):
+///   tags warns, spec silent (netloc present), source counts a URL.
 ///
-/// * `NotAUrl` — no scheme (`RelativeUrlWithoutBase`, or no `://` at
-///   all): a bare filename, not a URL. The spec check skips it, the
-///   source check counts it as local, the tags check warns (a `URL`
-///   tag must be a URL).
-/// * `NoHost` — a scheme is present but no host (`EmptyHost`, or a
-///   parsed URL with an empty host such as `file:///tmp/x`): malformed,
-///   both URL checks warn.
-/// * `WithHost` — parsed with a non-empty host: the scheme and host the
-///   tags check judges (allowlist, dotted host).
-/// * `Malformed` — the scheme parsed but the authority did not (bad
-///   port, bad IPv6 literal, bad domain characters): the tags check
-///   warns (the URL is unusable), the spec check stays silent (its
-///   rule is netloc presence only, and the reference's text netloc is
-///   non-empty there), the source check counts it as a URL.
-///
-/// Deliberate divergences from the reference's text splits, pinned by
-/// the tests below — all on malformed inputs, all in the direction of
-/// warning on a URL no parser accepts:
-/// * `http://example.com:99999/`, `http://example.com:abc/` (bad port)
-///   and `http://exa mple.com/` (space in the host) do not pass the
-///   tags check silent: the reference's text netloc carries a dot.
-/// * `http://?x.y/`, `http://#a.b/` do not pass silent either: the
-///   reference's text netloc is the query/fragment text itself.
-/// * `http://:80/`, `http://@/`, `http://user@:80/` (authority with
-///   no host) warn in the spec check: the reference's text netloc
-///   (`:80`, `@`) is non-empty.
-/// * `http://example%2Ecom/` does not warn in the tags check: the
-///   percent-decoded host is `example.com`, genuinely dotted.
-/// * `https:example.com/?next=https://other.org/` is not a URL at all:
-///   the `://` must follow the scheme directly, so a nested URL in the
-///   query cannot supply the separator.
-/// * `http:///127.0.0.999/…` (a leading slash after `://` whose parse
-///   fails) is `NoHost`, not `Malformed`: the netloc is empty.
-/// * `http://2130706433/`, `http://0x7f000001/` and
-///   `http://example。com/` pass the tags check: WHATWG normalises
-///   them to dotted hosts (`127.0.0.1`, `example.com`), where the
-///   reference's text netloc carries no dot.
+/// Divergences from the reference's text splits, pinned by tests,
+/// all on malformed inputs: bad ports, host spaces and
+/// `http://?x.y/` warn in tags; authority-no-host warns in spec;
+/// `http://example%2Ecom/` is dotted once decoded; a nested query
+/// URL supplies no separator; `http:///127.0.0.999/` is `NoHost`;
+/// WHATWG-normalised dotted hosts pass tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UrlShape {
     NotAUrl,

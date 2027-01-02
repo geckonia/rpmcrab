@@ -1,56 +1,26 @@
-//! Severity inventory guard.
+//! Severity inventory guard. Levels are compile-time literals and
+//! badness lives in vendored `[Scoring]` tables (DESIGN §8), so this
+//! test derives the whole inventory mechanically and diffs it
+//! against `tests/data/severity-inventory.txt`: deliberate
+//! recalibration updates the snapshot; accidental drift fails.
 //!
-//! Finding levels are compile-time literals at the emission sites and
-//! badness lives in the vendored `[Scoring]` tables — deliberately no
-//! runtime severity table (DESIGN §8). The price of that choice is that a
-//! level or scoring change is invisible unless something diffs the whole
-//! inventory, so this test derives it mechanically and compares it to the
-//! checked-in snapshot in `tests/data/severity-inventory.txt`: a deliberate
-//! recalibration updates the snapshot in the same diff, and an accidental
-//! one fails here instead of drifting silently.
+//! Emissions: static scan of `src/**/*.rs` for emission entry
+//! points; the level literal precedes the tag, so a call window
+//! yields (level, tag) pairs. Comments and `#[cfg(test)]` excluded.
+//! Variable tags resolve via the producing function. A window with
+//! no tag is recorded under `[unresolved-sites]`, so a new shape
+//! fails until resolved or ratified.
 //!
-//! Derivation, emissions: a static scan of `src/**/*.rs` for the emission
-//! entry points (`add_info`, `add_info_at`, `spec_add_info`, `make_finding`,
-//! and the spec check's `info` helper). In every shape the level literal
-//! precedes the tag literal inside the call, so a call window yields
-//! (level, tag) pairs. Every tag-shaped literal passed as a direct argument
-//! of the call counts, not just the first, so an `if`/`else` pair sharing
-//! one window contributes both tags. Comments and `#[cfg(test)]` blocks are
-//! excluded.
+//! Scoring: every `[Scoring]`/`[SeverityOverrides]` table under
+//! `data/`. Regenerate after an intentional change with
+//! `UPDATE_SEVERITY_INVENTORY=1` on the severity_inventory test.
 //!
-//! Variable-tag sites are resolved by following the producing function,
-//! the same indirection `scripts/audit-reference-coverage.py` draws for
-//! its dynamic sites: `bashisms.rs`'s `warning` from the literals pushed
-//! in `classify_bashisms`, `alternatives.rs`'s `finding` from the `Err(..)`
-//! literals in `check_post_phase`, `systemd_install.rs`'s `finding` from
-//! the tag-shaped literals in `check_unit`, and the `(Level, tag)` tuple
-//! producers `parse_desktop` (`menu_xdg.rs`) and `describe`
-//! (`duplicates.rs`), whose tuples carry their own level. A call window
-//! that still yields no tag — format!-built families such as
-//! `no-%{sec}-section` and `{check_type}-file-*`, data-driven tags or
-//! levels, filelist `rule.message` — is NOT dropped silently: it is
-//! recorded in the snapshot's `[unresolved-sites]` section, so the
-//! snapshot never reads as a complete inventory and any new unresolved
-//! shape fails here until it is resolved or ratified in the snapshot.
-//!
-//! Derivation, scoring: every `[Scoring]` and `[SeverityOverrides]`
-//! table under `data/` (the built-in defaults and the vendored distro
-//! layers) — both are per-tag level knobs, so a shipped override that
-//! flips a tag's level fails here just like a scoring change.
-//!
-//! Regenerate the snapshot after an intentional change:
-//!     UPDATE_SEVERITY_INVENTORY=1 cargo test -p rpmcrab-core --test severity_inventory
-//!
-//! Attribution: emissions are also attributed to their check, by source
-//! file (`checks/<module>.rs` → the `*Check` struct it defines, verified
-//! against the registry in `check::build`). The snapshot's
-//! `[check-max-level]` section records each check's maximum emitted level,
-//! and `check_max_severity_matches_inventory` asserts the declared
-//! `max_severity()` equals that maximum for fully resolvable checks, and
-//! is at least that maximum for checks with unresolvable sites. The same
-//! derivation renders the generated `src/check_tags_generated.rs` table
-//! the `--errors-only` selection reads at runtime, so a promoted tag
-//! keeps its check.
+//! Attribution is by source file to its `*Check` struct, verified
+//! against the registry. `[check-max-level]` records each check's
+//! maximum level: `max_severity()` must equal it, or be at
+//! least it when sites are unresolvable. The same
+//! derivation renders `src/check_tags_generated.rs` for
+//! `--errors-only` selection.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -449,7 +419,7 @@ fn collect_toml(dir: &PathBuf, out: &mut Vec<PathBuf>) {
 /// (file, tag variable, producing function, extractor kind)
 #[derive(Clone, Copy, PartialEq)]
 enum ProducerKind {
-    /// Literals in `Err("...")` / `Err((Level::.., "..."))` (`fn_err_literals`).
+    /// Literals in `Err(...)` tuples (`fn_err_literals`).
     Err,
     /// Every tag-shaped literal in the producer body (`fn_finding_literals`).
     TagShapedBody,

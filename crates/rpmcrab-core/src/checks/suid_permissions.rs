@@ -1,54 +1,26 @@
-//! `SUIDPermissionsCheck` — restrict setuid/setgid bits and capabilities.
-//!
-//! Ported from `rpmlint/checks/SUIDPermissionsCheck.py` (221 lines) plus the
-//! profile parser in `rpmlint/permissions.py`. Findings:
+//! `SUIDPermissionsCheck` — setuid/setgid bits and capabilities,
+//! ported from `SUIDPermissionsCheck.py` and `permissions.py`:
 //! `permissions-directory-setuid-bit`, `permissions-file-setuid-bit`,
 //! `permissions-dir-without-slash`, `permissions-file-as-dir`,
-//! `permissions-incorrect`, `permissions-fscaps`, `permissions-incorrect-owner`,
-//! `permissions-missing-postin`, `permissions-missing-verifyscript`,
-//! `permissions-symlink`, `permissions-missing-requires`, `permissions-parse-error`.
+//! `permissions-incorrect`, `permissions-fscaps`,
+//! `permissions-incorrect-owner`, `permissions-missing-postin`,
+//! `permissions-missing-verifyscript`, `permissions-symlink`,
+//! `permissions-missing-requires`, `permissions-parse-error`.
+//! Profiles parse natively.
 //!
-//! Parses the permissions profiles (`/usr/share/permissions/permissions`,
-//! `permissions.secure`, and per-package `permissions.d/` drop-ins) natively.
+//! Exact verification judges mode/owner against the secure
+//! composition (bases replaced per path by `permissions.secure`,
+//! extended by the package's drop-ins). `easy`/`paranoid` compose
+//! without drop-ins. Demotion needs a secure mismatch first: an
+//! exact match with another profile reports the two
+//! exact-verification findings at warning level, suffixed
+//! ` (matches the {level} profile)` (`easy` wins ties); mismatch
+//! everywhere stays error. Malformed `easy`/`paranoid` files skip:
+//! the reference never reads them.
 //!
-//! The exact-verification findings (`permissions-incorrect`,
-//! `permissions-incorrect-owner`) judge the packaged mode and owner
-//! against the secure profile, as in the reference — more precisely
-//! against the secure composition (the `permissions` bases replaced
-//! per path by `permissions.secure`, over `/usr/share/permissions`
-//! and `/etc`) as extended and overridden by the package's own
-//! drop-ins: the drop-in-extended secure baseline. The other shipped
-//! profiles are read as well — `permissions.easy` and
-//! `permissions.paranoid`, each composed file-for-file the same way
-//! (both `permissions` bases replaced per path by the level file from
-//! both bases), but without the drop-ins, which are the package's own
-//! registration statement, not a shipped profile. The demotion has a
-//! secure-mismatch precondition: it is consulted only for a finding
-//! that fires against the secure baseline entry (packaged values
-//! matching the secure entry exactly fire nothing, at any level).
-//! When the packaged mode AND owner — the owner compared as the one
-//! `user:group` string — exactly match another profile's entry for
-//! the path, that finding, and only the two exact-verification
-//! findings, reports at warning level instead of error, its detail
-//! gaining the verbatim suffix ` (matches the {level} profile)`
-//! naming the matched profile (`easy` is consulted first and wins
-//! when both match); a mismatch with
-//! every shipped profile stays an error. A malformed `easy` or
-//! `paranoid` file is skipped rather than aborting the run: the
-//! reference never reads those profiles, so their parse failures
-//! must not fail a run the secure data would have carried.
-//!
-//! The setuid/setgid verdicts (`permissions-file-setuid-bit`,
-//! `permissions-directory-setuid-bit`) are claims about that registration
-//! data, so they are emitted only when at least one central profile was
-//! read at construction; a profile that reads as empty still establishes
-//! the registration set. Per-package drop-ins extend the set but do not
-//! establish it — the registrations that acquit the canonical setuid set
-//! live in the central data. With no central profile read, whether a
-//! file is registered is a fact about the lint host's installed data,
-//! not about the package. Packaged capabilities are rejected outright
-//! in every data state: that verdict is decidable from the package
-//! alone.
+//! Setuid/setgid verdicts emit only when a central profile was read
+//! (drop-ins extend, never establish); otherwise registration is a
+//! lint-host fact. Capabilities reject in every data state.
 
 use std::collections::HashMap;
 use std::fs;

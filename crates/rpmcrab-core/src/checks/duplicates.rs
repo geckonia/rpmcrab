@@ -1,62 +1,25 @@
-//! `DuplicatesCheck` — find duplicated files in the package.
+//! `DuplicatesCheck` — duplicated files, ported from
+//! `DuplicatesCheck.py` with upstream PR #1603 adopted: hardlink
+//! reporting is per `(rdev, inode)` group inside each md5 group.
 //!
-//! Ported from `rpmlint/checks/DuplicatesCheck.py`, adopting the fix
-//! proposed in upstream PR #1603 (unmerged; fixes #349): hardlink reporting
-//! is evaluated per `(rdev, inode)` group inside each md5 group. The
-//! reference at the pinned commit misattributes hardlinks in mixed
-//! hardlink/duplicate groups, reporting the wrong file pair (ledgered).
+//! `hardlink-across-partition` diverges from the reference trigger
+//! (upstream #771): first-two-directories differing false-positives
+//! on `/usr/bin` vs `/usr/lib64` post-usr-merge, and device metadata
+//! cannot replace it (rpmbuild flattens FILERDEVS/FILEDEVICES). The
+//! port keeps a top-level-directory heuristic: only hardlinks
+//! spanning separable trees (`/usr` vs `/var`) report. The
+//! `files-duplicate` suppression and `files-duplicated-waste` total
+//! share that definition (ledgered).
 //!
-//! `hardlink-across-partition` deliberately diverges from the reference's
-//! trigger (upstream #771): the reference warns whenever the first two
-//! path directories differ, which false-positives on e.g. `/usr/bin` vs
-//! `/usr/lib64` — inseparable post-usr-merge. Device metadata cannot
-//! replace the heuristic: rpmbuild flattens it on purpose (FILERDEVS is
-//! `st_rdev`, 0 for regular files; FILEDEVICES is `1` for every file —
-//! rpm's `build/files.c` stores `fl_dev ? 1 : 0`, verified as `1 1 1` on
-//! a real package; FILEINODES are remapped to filelist order preserving
-//! only hardlink identity), so no per-device signal survives in the
-//! package. The port therefore keeps a path heuristic but narrows it to
-//! the top-level directory: only hardlinks spanning genuinely separable
-//! trees (`/usr` vs `/var`) are reported. The `files-duplicate`
-//! cross-directory suppression shares this narrowed definition — the
-//! same "can't be hardlinked anyway" assumption — and because
-//! `files-duplicated-waste` accumulates the same suppressed `diff`,
-//! its total shifts in lockstep: the port reports it with a larger
-//! total where the reference's two-level suppression keeps the
-//! package under the threshold (ledgered as a `behaviour` divergence).
+//! Suppressed: an all-bytecode-variant md5 group (same directory
+//! and stem, differing in cache tag, `.opt-N`, `.pyc`/`.pyo`) is
+//! standard bytecompile output and adds nothing to waste; mixed
+//! groups report as before. An all-`%config` group is unreported,
+//! but hardlinks between config files still fire
+//! `hardlink-across-config-files`. A `DuplicatesWhitelistPairs`
+//! pair counts toward neither `diff` nor waste.
 //!
-//! One md5 group shape is suppressed outright (issue #518): when every
-//! member is a bytecode variant of one module — same directory and stem,
-//! differing only in interpreter cache tag, `.opt-N` level or
-//! `.pyc`/`.pyo` extension — the group is the standard bytecompile
-//! output emitted at several optimisation levels. The distro's macros
-//! generate every level unconditionally, and neither the dedicated
-//! hardlink brp (not wired into the build) nor `%fdupes` links the
-//! variants, so no packager action reclaims the space: the group is not
-//! reported and contributes nothing to the waste total (ledgered as a
-//! `behaviour` divergence). Mixed groups — variants plus a real file, or
-//! bytecode of different modules or directories — report as before.
-//! A duplicate group whose members are all %config files is not
-//! reported either: every copy is meant to be edited independently
-//! after install (per-version copies, a live file beside its
-//! example or default template), so hardlinking any two would
-//! couple edits that must stay separate. The group contributes
-//! nothing to the waste total. Existing hardlinks between config
-//! files still fire `hardlink-across-config-files`: an
-//! already-hardlinked pair is a hazard regardless of whether the
-//! group itself is reported.
-//! A duplicate that forms a pair listed in the `DuplicatesWhitelistPairs`
-//! config key does not count toward the same `diff`: both directories of
-//! a whitelisted pair are exacted by different tooling, so neither copy
-//! can be dropped and the duplication is not actionable. The bundled
-//! defaults pair the `*.dist-info/licenses` embed the Python stack
-//! requires (PEP 639) -- or the licence file at the `*.dist-info` root
-//! in the pre-PEP 639 layout -- with the `%license` copy SUSE policy
-//! requires in `/usr/share/licenses`, or the `%docdir` copy under
-//! `/usr/share/doc/packages`. The pair likewise stays out of the
-//! `files-duplicated-waste` total, which accumulates the same `diff`.
-//!
-//! Four findings: `hardlink-across-partition` (E),
+//! Findings: `hardlink-across-partition` (E),
 //! `hardlink-across-config-files` (E), `files-duplicate` (W),
 //! `files-duplicated-waste` (W).
 
@@ -279,16 +242,11 @@ impl DuplicatesCheck {
         Some((dir, stem))
     }
 
-    /// Pure core: group files by (digest, mode, filecaps) and emit findings. `is_config` reports
-    /// whether a filename is a config file; `is_ghost` for ghost files;
-    /// `is_whitelisted_pair` whether two filenames sit one under each
-    /// directory of a `DuplicatesWhitelistPairs` pair.
-    ///
-    /// Implements the #1603 fix: within each md5 group, files are further
-    /// grouped by `(rdev, inode)` so hardlinked files are told apart from
-    /// genuine duplicates, and hardlink findings are reported per inode
-    /// group even in mixed groups. `hardlink-across-partition` fires only
-    /// when a hardlink group's paths span top-level directories.
+    /// Pure core: group by (digest, mode, filecaps), emit findings.
+    /// Within each md5 group, `(rdev, inode)` subgroups tell
+    /// hardlinks from duplicates; hardlink findings report
+    /// per inode group. `hardlink-across-partition` fires only when
+    /// paths span top-level directories.
     fn find_duplicates(
         files: &[&PkgFile],
         min_size: u64,
